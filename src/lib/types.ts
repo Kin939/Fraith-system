@@ -493,6 +493,7 @@ export type CampaignWsEventType =
   | 'chat:session_updated'
   | 'chat:emojis_updated'
   | 'party:avatars_updated'
+  | 'chat:mention'
   | 'chat:typing';
 
 export interface CustomCampaignEmoji {
@@ -587,6 +588,8 @@ export interface ChatMessage {
   pollId: number | null;
   poll: ChatPoll | null;
   reactions: ChatReactionSummary[];
+  /** id участников, которых пинганули через «@» в этом сообщении */
+  mentions: number[];
   isPinned: boolean;
   editedAt: string | null;
   createdAt: string;

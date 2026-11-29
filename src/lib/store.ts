@@ -55,6 +55,19 @@ export interface OnlineMember {
   playerId: number | null;
 }
 
+/** Всплывающее уведомление «вас упомянули в чате». */
+export interface MentionAlert {
+  id: string;
+  messageId: number;
+  senderUserId: number;
+  senderName: string;
+  senderAvatarUrl: string | null;
+  senderRole: 'dm' | 'player';
+  senderPlayerId: PlayerId | null;
+  excerpt: string;
+  createdAt: number;
+}
+
 export interface ToastNotice {
   id: string;
   title: string;
@@ -94,8 +107,14 @@ interface CampaignState {
   customEmojis: CustomCampaignEmoji[];
   nextSession: NextSessionBanner | null;
   unreadChatCount: number;
+  /** Участники стола — нужны подсказке упоминаний через «@» */
+  partyMembers: AuthUser[];
   typingUsers: TypingMember[];
   toasts: ToastNotice[];
+  /** Всплывающие уведомления об упоминаниях (в любой вкладке, кроме мессенджера) */
+  mentionAlerts: MentionAlert[];
+  /** Сообщение, к которому нужно прокрутить мессенджер после перехода из уведомления */
+  focusChatMessageId: number | null;
 
   setUser: (user: AuthUser | null) => void;
   setAuthReady: (ready: boolean) => void;
@@ -141,6 +160,18 @@ interface CampaignState {
   setRolls: (rolls: RollLogEntry[]) => void;
 
   setChatMessages: (messages: ChatMessage[]) => void;
+  setPartyMembers: (members: AuthUser[]) => void;
+  setUnreadChatCount: (count: number) => void;
+  /** Отметить общий чат прочитанным (сервер запоминает позицию) */
+  markChatRead: () => Promise<void>;
+  /** Перечитать счётчик непрочитанных с сервера (после переподключения сокета) */
+  refreshChatUnread: () => Promise<void>;
+  pushMentionAlert: (alert: Omit<MentionAlert, 'id' | 'createdAt'>) => void;
+  dismissMentionAlert: (id: string) => void;
+  dismissAllMentionAlerts: () => void;
+  /** Перейти в чат и подсветить конкретное сообщение */
+  focusChatMessage: (messageId: number) => void;
+  clearFocusChatMessage: () => void;
   setCustomEmojis: (emojis: CustomCampaignEmoji[]) => void;
   upsertChatMessage: (message: ChatMessage, isIncomingFromOther?: boolean) => void;
   removeChatMessage: (messageId: number) => void;
@@ -186,8 +217,11 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
   customEmojis: [],
   nextSession: null,
   unreadChatCount: 0,
+  partyMembers: [],
   typingUsers: [],
   toasts: [],
+  mentionAlerts: [],
+  focusChatMessageId: null,
 
   setUser: (user) => {
     applyThemeToDocument(user?.theme ?? DEFAULT_ANIME_THEME, getUserThemeSlot(user));
@@ -206,6 +240,9 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
         nextSession: null,
         unreadChatCount: 0,
         typingUsers: [],
+        mentionAlerts: [],
+        focusChatMessageId: null,
+        partyMembers: [],
       });
       return;
     }
@@ -216,11 +253,17 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
     }));
   },
   setAuthReady: (authReady) => set({ authReady }),
-  setActiveTab: (activeTab) =>
+  setActiveTab: (activeTab) => {
     set((s) => ({
       activeTab,
       unreadChatCount: activeTab === 'chat' ? 0 : s.unreadChatCount,
-    })),
+      // В самом мессенджере всплывашки не нужны — сообщение и так на экране.
+      mentionAlerts: activeTab === 'chat' ? [] : s.mentionAlerts,
+    }));
+    if (activeTab === 'chat') {
+      void get().markChatRead().catch(() => undefined);
+    }
+  },
   setDmSelectedPlayerId: (dmSelectedPlayerId) => set({ dmSelectedPlayerId }),
 
   jumpToSpellInCatalog: (spellId) => set({ activeTab: 'spells', highlightedSpellId: spellId }),
@@ -336,6 +379,70 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
 
   setChatMessages: (chatMessages) => set({ chatMessages }),
   setCustomEmojis: (customEmojis) => set({ customEmojis }),
+  setPartyMembers: (partyMembers) => set({ partyMembers }),
+
+  setUnreadChatCount: (unreadChatCount) =>
+    set({ unreadChatCount: Math.max(0, Math.trunc(unreadChatCount)) }),
+
+  markChatRead: async () => {
+    const user = get().user;
+    if (!user) return;
+    // Оптимистично гасим кружок, затем сверяемся с сервером.
+    set({ unreadChatCount: 0 });
+    try {
+      const res = await apiFetch<{ unreadCount: number }>('/api/chat/read', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (typeof res?.unreadCount === 'number') {
+        set({ unreadChatCount: Math.max(0, res.unreadCount) });
+      }
+    } catch {
+      // Сеть недоступна — оставим ноль до следующего события.
+    }
+  },
+
+  refreshChatUnread: async () => {
+    if (!get().user) return;
+    try {
+      const res = await apiFetch<{ unreadCount: number }>('/api/chat/unread');
+      if (typeof res?.unreadCount === 'number') {
+        set({ unreadChatCount: Math.max(0, res.unreadCount) });
+      }
+    } catch {
+      // Тихо: следующий сокет-коннект попробует снова.
+    }
+  },
+
+  pushMentionAlert: (alert) => {
+    const id = `${alert.messageId}-${Date.now()}`;
+    set((s) => {
+      if (s.mentionAlerts.some((item) => item.messageId === alert.messageId)) return s;
+      return {
+        mentionAlerts: [...s.mentionAlerts.slice(-2), { ...alert, id, createdAt: Date.now() }],
+      };
+    });
+    window.setTimeout(() => {
+      set((s) => ({ mentionAlerts: s.mentionAlerts.filter((item) => item.id !== id) }));
+    }, 15000);
+  },
+
+  dismissMentionAlert: (id) =>
+    set((s) => ({ mentionAlerts: s.mentionAlerts.filter((item) => item.id !== id) })),
+
+  dismissAllMentionAlerts: () => set({ mentionAlerts: [] }),
+
+  focusChatMessage: (messageId) => {
+    set({
+      activeTab: 'chat',
+      focusChatMessageId: messageId,
+      unreadChatCount: 0,
+      mentionAlerts: [],
+    });
+    void get().markChatRead().catch(() => undefined);
+  },
+
+  clearFocusChatMessage: () => set({ focusChatMessageId: null }),
 
   upsertChatMessage: (message, isIncomingFromOther = false) =>
     set((s) => {
@@ -466,11 +573,13 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
         nextSession: NextSessionBanner | null;
         partyUsers?: AuthUser[];
         customEmojis?: CustomCampaignEmoji[];
+        unreadCount?: number;
       }>('/api/chat').catch(() => ({
         messages: [] as ChatMessage[],
         nextSession: null as NextSessionBanner | null,
         partyUsers: [] as AuthUser[],
         customEmojis: [] as CustomCampaignEmoji[],
+        unreadCount: 0,
       })),
       apiFetch<{ npcs: CampaignNpc[] }>('/api/npcs').catch(() => ({
         npcs: [] as CampaignNpc[],
@@ -518,6 +627,10 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
       chatMessages: chatRes.messages,
       customEmojis: chatRes.customEmojis ?? [],
       nextSession: chatRes.nextSession,
+      partyMembers: chatRes.partyUsers ?? s.partyMembers,
+      // Кружок непрочитанных живёт на сервере — переживает перезагрузку страницы.
+      unreadChatCount:
+        typeof chatRes.unreadCount === 'number' ? Math.max(0, chatRes.unreadCount) : s.unreadChatCount,
       charactersById: { ...s.charactersById, ...charMap },
       journalsById: { ...s.journalsById, ...journalMap },
       learnedSpellsById: { ...s.learnedSpellsById, ...learnedMap },

@@ -99,6 +99,85 @@
     min-height: 100vh;
   }
 
+  /* ------------------------------------------------------------------------
+     ВЫДЕЛЕНИЕ ТЕКСТА
+     Системная подсветка на тёмном фоне почти не видна, поэтому выделение
+     красится цветами темы пользователя: заливка из --primary + контрастный
+     текст. Ниже — базовый вариант на случай браузеров без color-mix() и
+     аккуратный полупрозрачный поверх него.
+     ------------------------------------------------------------------------ */
+  html,
+  body {
+    -webkit-user-select: text;
+    user-select: text;
+    caret-color: var(--primary);
+  }
+
+  ::selection {
+    background-color: var(--primary);
+    color: var(--bg-deep);
+    text-shadow: none;
+  }
+
+  ::-moz-selection {
+    background-color: var(--primary);
+    color: var(--bg-deep);
+    text-shadow: none;
+  }
+
+  input::selection,
+  textarea::selection {
+    background-color: var(--primary);
+    color: var(--bg-deep);
+  }
+
+  input::-moz-selection,
+  textarea::-moz-selection {
+    background-color: var(--primary);
+    color: var(--bg-deep);
+  }
+
+  @supports (background-color: color-mix(in srgb, red 50%, transparent)) {
+    /* Полупрозрачная заливка читается мягче и не «выжигает» строку. */
+    ::selection {
+      background-color: color-mix(in srgb, var(--primary) 45%, transparent);
+      color: var(--text);
+    }
+
+    ::-moz-selection {
+      background-color: color-mix(in srgb, var(--primary) 45%, transparent);
+      color: var(--text);
+    }
+
+    input::selection,
+    textarea::selection {
+      background-color: color-mix(in srgb, var(--primary) 55%, transparent);
+      color: var(--text);
+    }
+
+    input::-moz-selection,
+    textarea::-moz-selection {
+      background-color: color-mix(in srgb, var(--primary) 55%, transparent);
+      color: var(--text);
+    }
+  }
+
+  /* Внутри акцентных плашек (упоминания, бейджи, ссылки) инвертируем заливку,
+     чтобы выделение оставалось заметным. */
+  .chat-mention::selection,
+  .chat-mention *::selection,
+  a::selection {
+    background-color: var(--primary);
+    color: var(--bg-deep);
+  }
+
+  .chat-mention::-moz-selection,
+  .chat-mention *::-moz-selection,
+  a::-moz-selection {
+    background-color: var(--primary);
+    color: var(--bg-deep);
+  }
+
   h1, h2, h3, h4, .font-anime {
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
     font-weight: 500;
@@ -211,6 +290,18 @@
 
   .anime-input::placeholder {
     color: var(--text-muted);
+  }
+
+  /* Упоминание «@Имя» в сообщении: акцентная плашка цвета темы */
+  .chat-mention {
+    display: inline;
+    padding: 0 0.25rem;
+    border-radius: 2px;
+    background-color: color-mix(in srgb, var(--primary) 20%, transparent);
+    border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
+    color: color-mix(in srgb, var(--primary) 82%, var(--text));
+    font-weight: 500;
+    white-space: nowrap;
   }
 
   .anime-input:focus {

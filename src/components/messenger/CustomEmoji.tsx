@@ -4,6 +4,7 @@ import {
   tokenizeRichEmojiText,
   useEmojiPack,
 } from '../../lib/emojiPack';
+import { buildMentionRegex } from '../../lib/mentions';
 import { useCampaignStore } from '../../lib/store';
 
 interface CustomEmojiGlyphProps {
@@ -48,15 +49,62 @@ interface RichEmojiTextProps {
   text: string;
   allowJumbo?: boolean;
   inlineOnly?: boolean;
+  /** Имена участников стола: `@Имя` в тексте подсвечивается как упоминание */
+  highlightMentions?: boolean;
 }
 
 export const RichEmojiText: React.FC<RichEmojiTextProps> = ({
   text,
   allowJumbo = false,
   inlineOnly = false,
+  highlightMentions = false,
 }) => {
   const { ready } = useEmojiPack();
   const customEmojis = useCampaignStore((s) => s.customEmojis);
+  const partyMembers = useCampaignStore((s) => s.partyMembers);
+
+  const mentionRegex = useMemo(
+    () => (highlightMentions ? buildMentionRegex(partyMembers) : null),
+    [highlightMentions, partyMembers]
+  );
+
+  /**
+   * Режет обычный текстовый сегмент на «до упоминания / @Имя / после»,
+   * чтобы `@`-токены получили акцентную плашку.
+   */
+  const renderPlainText = (chunk: string, keyPrefix: string): React.ReactNode => {
+    if (!mentionRegex || !chunk.includes('@')) {
+      return <React.Fragment key={keyPrefix}>{chunk}</React.Fragment>;
+    }
+    mentionRegex.lastIndex = 0;
+    const parts: React.ReactNode[] = [];
+    let cursor = 0;
+    let match: RegExpExecArray | null;
+    let guard = 0;
+    while ((match = mentionRegex.exec(chunk)) !== null && guard < 200) {
+      guard += 1;
+      if (match.index > cursor) {
+        parts.push(
+          <React.Fragment key={`${keyPrefix}-t${cursor}`}>
+            {chunk.slice(cursor, match.index)}
+          </React.Fragment>
+        );
+      }
+      parts.push(
+        <span key={`${keyPrefix}-m${match.index}`} className="chat-mention">
+          {match[0]}
+        </span>
+      );
+      cursor = match.index + match[0].length;
+      if (match[0].length === 0) mentionRegex.lastIndex += 1;
+    }
+    if (cursor < chunk.length) {
+      parts.push(
+        <React.Fragment key={`${keyPrefix}-t${cursor}`}>{chunk.slice(cursor)}</React.Fragment>
+      );
+    }
+    return <React.Fragment key={keyPrefix}>{parts}</React.Fragment>;
+  };
 
   const parsed = useMemo(
     () => tokenizeRichEmojiText(text, customEmojis),
@@ -119,7 +167,7 @@ export const RichEmojiText: React.FC<RichEmojiTextProps> = ({
             />
           );
         }
-        return <React.Fragment key={idx}>{seg.value}</React.Fragment>;
+        return renderPlainText(seg.value, `s${idx}`);
       })}
     </>
   );

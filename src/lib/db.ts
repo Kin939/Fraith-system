@@ -1905,6 +1905,25 @@ async function hydrateChatMessageRows(
     emojiMap.set(r.emoji, uids);
   }
 
+  // Упоминания «@Имя» (migration 0016)
+  const { results: mentionRows } = await db
+    .prepare(
+      `SELECT message_id, user_id
+       FROM chat_message_mentions
+       WHERE message_id BETWEEN ? AND ?
+       ORDER BY user_id ASC`
+    )
+    .bind(minMsgId, maxMsgId)
+    .all<{ message_id: number; user_id: number }>();
+
+  const mentionsByMessage = new Map<number, number[]>();
+  for (const row of mentionRows ?? []) {
+    if (!msgIdSet.has(row.message_id)) continue;
+    const list = mentionsByMessage.get(row.message_id) ?? [];
+    list.push(row.user_id);
+    mentionsByMessage.set(row.message_id, list);
+  }
+
   // Reply previews
   const replyIds = Array.from(
     new Set(rows.map((r) => r.reply_to_id).filter((id): id is number => id !== null && id > 0))
@@ -2009,11 +2028,142 @@ async function hydrateChatMessageRows(
       pollId: row.poll_id,
       poll: row.poll_id ? pollsMap.get(row.poll_id) ?? null : null,
       reactions,
+      mentions: mentionsByMessage.get(row.id) ?? [],
       isPinned: Boolean(row.is_pinned),
       editedAt: row.edited_at,
       createdAt: row.created_at,
     };
   });
+}
+
+/**
+ * Упоминания в сообщении (`@Имя`) и состояние прочитанности — см. migration 0016.
+ */
+export async function listMentionCandidates(
+  db: D1Database
+): Promise<Array<{ id: number; username: string; displayName: string }>> {
+  const { results } = await db
+    .prepare(`SELECT id, username, display_name FROM users ORDER BY id ASC`)
+    .all<{ id: number; username: string; display_name: string }>();
+  return (results ?? []).map((row) => ({
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name,
+  }));
+}
+
+async function replaceChatMentions(
+  db: D1Database,
+  messageId: number,
+  userIds: number[]
+): Promise<void> {
+  const unique = Array.from(new Set(userIds.filter((id) => Number.isFinite(id) && id > 0)));
+  const statements = [db.prepare(`DELETE FROM chat_message_mentions WHERE message_id = ?`).bind(messageId)];
+  for (const userId of unique) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO chat_message_mentions (message_id, user_id, created_at)
+           VALUES (?, ?, datetime('now'))`
+        )
+        .bind(messageId, userId)
+    );
+  }
+  await db.batch(statements);
+}
+
+export async function setChatMessageMentions(
+  db: D1Database,
+  messageId: number,
+  userIds: number[]
+): Promise<void> {
+  await replaceChatMentions(db, messageId, userIds);
+}
+
+/** Кто упомянут в сообщении (id пользователей). */
+export async function getChatMessageMentionIds(
+  db: D1Database,
+  messageId: number
+): Promise<number[]> {
+  const { results } = await db
+    .prepare(`SELECT user_id FROM chat_message_mentions WHERE message_id = ? ORDER BY user_id ASC`)
+    .bind(messageId)
+    .all<{ user_id: number }>();
+  return (results ?? []).map((row) => row.user_id);
+}
+
+/**
+ * Непрочитанные сообщения общего чата: всё, что новее отметки участника,
+ * кроме его собственных сообщений.
+ */
+export async function countUnreadChatMessages(
+  db: D1Database,
+  userId: number,
+  lastReadMessageId: number
+): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS total FROM chat_messages
+       WHERE id > ? AND user_id <> ?`
+    )
+    .bind(Math.max(0, Math.trunc(lastReadMessageId)), userId)
+    .first<{ total: number }>();
+  return Number(row?.total ?? 0);
+}
+
+export async function getChatReadState(
+  db: D1Database,
+  userId: number
+): Promise<{ lastReadMessageId: number; unreadCount: number }> {
+  const row = await db
+    .prepare(`SELECT last_read_message_id FROM chat_read_state WHERE user_id = ?`)
+    .bind(userId)
+    .first<{ last_read_message_id: number }>();
+  const lastReadMessageId = Number(row?.last_read_message_id ?? 0);
+  const unreadCount = await countUnreadChatMessages(db, userId, lastReadMessageId);
+  return { lastReadMessageId, unreadCount };
+}
+
+/**
+ * Отмечает чат прочитанным до `lastMessageId` (по умолчанию — до последнего
+ * сообщения). Отметка только растёт, назад не откатывается.
+ */
+export async function markChatRead(
+  db: D1Database,
+  userId: number,
+  lastMessageId?: number | null
+): Promise<{ lastReadMessageId: number; unreadCount: number }> {
+  const maxRow = await db
+    .prepare(`SELECT MAX(id) AS max_id FROM chat_messages`)
+    .first<{ max_id: number | null }>();
+  const maxId = Number(maxRow?.max_id ?? 0);
+
+  const current = await db
+    .prepare(`SELECT last_read_message_id FROM chat_read_state WHERE user_id = ?`)
+    .bind(userId)
+    .first<{ last_read_message_id: number }>();
+  const previous = Number(current?.last_read_message_id ?? 0);
+
+  const requested = Number.isFinite(lastMessageId as number)
+    ? Math.trunc(lastMessageId as number)
+    : maxId;
+  const next = Math.min(maxId, Math.max(previous, requested, 0));
+
+  if (next !== previous || !current) {
+    await db
+      .prepare(
+        `INSERT INTO chat_read_state (user_id, last_read_message_id, updated_at)
+         VALUES (?, ?, datetime('now'))
+         ON CONFLICT(user_id) DO UPDATE SET
+           last_read_message_id = excluded.last_read_message_id,
+           updated_at = excluded.updated_at`
+      )
+      .bind(userId, next)
+      .run();
+  }
+
+  const unreadCount = await countUnreadChatMessages(db, userId, next);
+  return { lastReadMessageId: next, unreadCount };
 }
 
 export async function listChatMessages(
@@ -2056,6 +2206,8 @@ export async function createChatMessage(
     replyToId?: number | null;
     attachments?: ChatAttachment[];
     pollId?: number | null;
+    /** Кого упомянули через «@» — пишется в chat_message_mentions */
+    mentionUserIds?: number[];
   }
 ): Promise<ChatMessage> {
   const cleanAttachments = (params.attachments ?? []).slice(0, 10);
@@ -2080,6 +2232,9 @@ export async function createChatMessage(
     .run();
 
   const messageId = Number(res.meta.last_row_id);
+  if (params.mentionUserIds && params.mentionUserIds.length > 0) {
+    await replaceChatMentions(db, messageId, params.mentionUserIds);
+  }
   const msg = await getChatMessageById(db, messageId);
   if (!msg) {
     throw new Error('Не удалось загрузить отправленное сообщение');
@@ -2189,6 +2344,10 @@ export async function deleteChatMessage(
     return { deleted: false, pollId: null };
   }
 
+  await db
+    .prepare(`DELETE FROM chat_message_mentions WHERE message_id = ?`)
+    .bind(messageId)
+    .run();
   await db.prepare(`DELETE FROM chat_messages WHERE id = ?`).bind(messageId).run();
   if (existing.poll_id) {
     await db.prepare(`DELETE FROM chat_polls WHERE id = ?`).bind(existing.poll_id).run();
