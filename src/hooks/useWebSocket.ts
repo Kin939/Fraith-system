@@ -69,6 +69,10 @@ export function useWebSocket() {
             if (Array.isArray(p?.online)) {
               store.setOnlineUsers(p.online);
             }
+            if (msg.type === 'connected') {
+              // Пока сокет лежал, сообщения могли пройти мимо — сверяем кружок.
+              void store.refreshChatUnread().catch(() => undefined);
+            }
             break;
           }
           case 'quests:updated': {
@@ -203,7 +207,44 @@ export function useWebSocket() {
             if (p?.message) {
               const isFromOther = p.message.userId !== store.user?.id;
               store.upsertChatMessage(p.message, isFromOther);
+              // В самом мессенджере сообщение уже на экране — сразу читаем.
+              if (isFromOther && useCampaignStore.getState().activeTab === 'chat') {
+                void store.markChatRead().catch(() => undefined);
+              }
             }
+            break;
+          }
+          case 'chat:mention': {
+            // Адресное событие: сюда попадает только тот, кого пинганули.
+            const p = msg.payload as {
+              messageId?: number;
+              senderUserId?: number;
+              senderName?: string;
+              senderRole?: 'dm' | 'player';
+              senderPlayerId?: PlayerId | null;
+              senderAvatarUrl?: string | null;
+              excerpt?: string;
+            };
+            const state = useCampaignStore.getState();
+            if (!state.user || typeof p?.messageId !== 'number') break;
+            if (p.senderUserId === state.user.id) break;
+            // Уведомление нужно только вне мессенджера.
+            if (state.activeTab === 'chat') break;
+
+            // Обычно сообщение уже в сторе — берём живые данные, иначе
+            // пользуемся выжимкой из самого события.
+            const target = state.chatMessages.find((item) => item.id === p.messageId);
+            state.pushMentionAlert({
+              messageId: p.messageId,
+              senderUserId: target?.userId ?? p.senderUserId ?? 0,
+              senderName: target?.senderDisplayName ?? p.senderName ?? 'Участник',
+              senderAvatarUrl: target?.senderAvatarUrl ?? p.senderAvatarUrl ?? null,
+              senderRole:
+                (target?.senderRole ?? p.senderRole) === 'dm' ? 'dm' : 'player',
+              senderPlayerId: target?.senderPlayerId ?? p.senderPlayerId ?? null,
+              excerpt:
+                (target?.content ?? p.excerpt ?? '').replace(/\s+/g, ' ').slice(0, 180),
+            });
             break;
           }
           case 'chat:message_updated': {
@@ -217,6 +258,10 @@ export function useWebSocket() {
             const p = msg.payload as { messageId?: number };
             if (typeof p?.messageId === 'number') {
               store.removeChatMessage(p.messageId);
+              // Удалённое непрочитанное не должно оставлять «застрявший» кружок.
+              if (useCampaignStore.getState().activeTab !== 'chat') {
+                void store.refreshChatUnread().catch(() => undefined);
+              }
             }
             break;
           }

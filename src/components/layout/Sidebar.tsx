@@ -220,7 +220,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ onLogout }) => {
                   <span className="truncate">{item.label}</span>
                 </span>
                 {item.badge ? (
-                  <span className="hud-keycap text-primary border-primary/40 font-mono tabular-nums">
+                  <span
+                    aria-label={`Непрочитанных сообщений: ${item.badge}`}
+                    className="shrink-0 min-w-[20px] h-5 px-1 inline-flex items-center justify-center rounded-full bg-primary text-[11px] font-mono font-medium text-deep tabular-nums"
+                    style={{ boxShadow: '0 0 0 1px color-mix(in srgb, var(--primary) 55%, transparent), 0 0 10px -2px var(--primary)' }}
+                  >
                     {item.badge > 99 ? '99+' : item.badge}
                   </span>
                 ) : null}

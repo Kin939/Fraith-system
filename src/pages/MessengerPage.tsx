@@ -36,6 +36,7 @@ import {
   QUICK_REACTION_EMOJIS,
   recordRecentEmoji,
 } from '../components/messenger/EmojiPickerPopover';
+import { MentionPicker, type MentionPickerMember } from '../components/messenger/MentionPicker';
 import { PollCard } from '../components/messenger/PollCard';
 import {
   CreatePollPayload,
@@ -44,10 +45,18 @@ import {
 } from '../components/messenger/PollComposerModal';
 import { sendCampaignSocketMessage } from '../hooks/useWebSocket';
 import { apiFetch, uploadChatAttachment } from '../lib/api';
+import {
+  applyMention,
+  filterMentionCandidates,
+  findMentionQuery,
+  isMentionCommitted,
+  type MentionQuery,
+} from '../lib/mentions';
 import { ensureEmojiPackLoaded } from '../lib/emojiPack';
 import { useCampaignStore } from '../lib/store';
 import { getSlotTheme, getUserThemeSlot } from '../lib/theme';
 import type {
+  AuthUser,
   ChatAttachment,
   ChatMessage,
   ChatPollKind,
@@ -160,6 +169,11 @@ export const MessengerPage: React.FC = () => {
   const removeChatMessage = useCampaignStore((s) => s.removeChatMessage);
   const setNextSessionInStore = useCampaignStore((s) => s.setNextSessionInStore);
   const pushToast = useCampaignStore((s) => s.pushToast);
+  const partyMembers = useCampaignStore((s) => s.partyMembers);
+  const setPartyMembers = useCampaignStore((s) => s.setPartyMembers);
+  const markChatRead = useCampaignStore((s) => s.markChatRead);
+  const focusChatMessageId = useCampaignStore((s) => s.focusChatMessageId);
+  const clearFocusChatMessage = useCampaignStore((s) => s.clearFocusChatMessage);
 
   const [filterTab, setFilterTab] = useState<MessengerFilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -172,6 +186,9 @@ export const MessengerPage: React.FC = () => {
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  /** Подсказка «@»: активный диапазон в черновике и выбранный участник */
+  const [mentionQuery, setMentionQuery] = useState<MentionQuery | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
 
   // Modals & Popovers
   const [pollModalKind, setPollModalKind] = useState<ChatPollKind | null>(null);
@@ -204,6 +221,7 @@ export const MessengerPage: React.FC = () => {
       messages: ChatMessage[];
       nextSession: NextSessionBanner | null;
       customEmojis?: CustomCampaignEmoji[];
+      partyUsers?: AuthUser[];
     }>('/api/chat')
       .then((res) => {
         if (!active) return;
@@ -212,6 +230,9 @@ export const MessengerPage: React.FC = () => {
         if (Array.isArray(res.customEmojis)) {
           setCustomEmojis(res.customEmojis);
         }
+        if (Array.isArray(res.partyUsers) && res.partyUsers.length > 0) {
+          setPartyMembers(res.partyUsers);
+        }
       })
       .catch(() => {
         // Already loaded via bootstrap
@@ -219,7 +240,24 @@ export const MessengerPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [setChatMessages, setCustomEmojis, setNextSessionInStore]);
+  }, [setChatMessages, setCustomEmojis, setNextSessionInStore, setPartyMembers]);
+
+  // Открыли мессенджер (в т.ч. после возврата в окно) — кружок гаснет,
+  // а сервер запоминает, докуда дочитали.
+  useEffect(() => {
+    void markChatRead().catch(() => undefined);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void markChatRead().catch(() => undefined);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [markChatRead]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const el = streamRef.current;
@@ -256,6 +294,27 @@ export const MessengerPage: React.FC = () => {
       }
     }, 60);
   };
+
+  // Переход из уведомления «вас упомянули»: прокрутка к сообщению и подсветка
+  useEffect(() => {
+    if (focusChatMessageId == null) return;
+    const id = focusChatMessageId;
+    if (filterTab !== 'all') setFilterTab('all');
+    if (searchQuery) setSearchQuery('');
+    const timer = window.setTimeout(() => {
+      const target = document.getElementById(`chat-msg-${id}`);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedMsgId(id);
+        window.setTimeout(() => {
+          setHighlightedMsgId((cur) => (cur === id ? null : cur));
+        }, 2600);
+      }
+      clearFocusChatMessage();
+    }, 80);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusChatMessageId]);
 
   const pinnedMessages = useMemo(
     () => messages.filter((m) => m.isPinned),
@@ -367,6 +426,54 @@ export const MessengerPage: React.FC = () => {
     });
   };
 
+  /* --------------------------------------------------------- упоминания «@» */
+
+  const mentionCandidates: MentionPickerMember[] = useMemo(
+    () =>
+      partyMembers.map((member) => ({
+        id: member.id,
+        username: member.username,
+        displayName: member.displayName,
+        role: member.role,
+        playerId: member.playerId,
+        avatarUrl: member.avatarUrl ?? null,
+      })),
+    [partyMembers]
+  );
+
+  const myUserId = user?.id ?? null;
+
+  const mentionSuggestions = useMemo(
+    () => (mentionQuery ? filterMentionCandidates(mentionQuery.query, mentionCandidates, myUserId) : []),
+    [mentionQuery, mentionCandidates, myUserId]
+  );
+
+  /** Пересобирает подсказку по позиции курсора: «@» + набранные буквы. */
+  const syncMentionQuery = useCallback(
+    (text: string, caret: number | null | undefined) => {
+      const found = caret == null ? null : findMentionQuery(text, caret);
+      // Уже выбранного участника повторно не предлагаем.
+      setMentionQuery(found && !isMentionCommitted(text, found.start, mentionCandidates) ? found : null);
+      setMentionIndex(0);
+    },
+    [mentionCandidates]
+  );
+
+  const insertMention = (member: MentionPickerMember) => {
+    const el = textareaRef.current;
+    const range = mentionQuery ?? (el ? { start: el.selectionStart ?? 0, end: el.selectionEnd ?? 0, query: '' } : null);
+    if (!range) return;
+    const result = applyMention(draft, { start: range.start, end: range.end }, member.displayName);
+    setDraft(result.text);
+    setMentionQuery(null);
+    requestAnimationFrame(() => {
+      const node = textareaRef.current;
+      if (!node) return;
+      node.focus();
+      node.setSelectionRange(result.caret, result.caret);
+    });
+  };
+
   const notifyTyping = () => {
     const now = Date.now();
     if (now - lastTypingSentRef.current > 2400) {
@@ -421,6 +528,7 @@ export const MessengerPage: React.FC = () => {
       stickToBottomRef.current = true;
       upsertChatMessage(res.message, false);
       setDraft('');
+      setMentionQuery(null);
       setPendingAttachments([]);
       setReplyTo(null);
       setShowEmojiPicker(false);
@@ -1049,7 +1157,9 @@ export const MessengerPage: React.FC = () => {
                     } ${
                       highlightedMsgId === msg.id
                         ? 'bg-primary/15 border border-primary/40'
-                        : 'hover:bg-white/[0.025]'
+                        : msg.mentions.includes(myUserId ?? -1)
+                          ? 'bg-primary/[0.06] border-l-2 border-l-primary/60'
+                          : 'hover:bg-white/[0.025]'
                     }`}
                   >
                     {/* Left Avatar / Time Gutter */}
@@ -1138,6 +1248,7 @@ export const MessengerPage: React.FC = () => {
                           <RichEmojiText
                             text={msg.content}
                             allowJumbo={msg.attachments.length === 0 && !msg.poll}
+                            highlightMentions
                           />
                           {isGroupedWithPrev && msg.editedAt && (
                             <span className="ml-1.5 text-[10px] text-muted">(изм.)</span>
@@ -1555,27 +1666,72 @@ export const MessengerPage: React.FC = () => {
             )}
 
             {/* Message Textarea */}
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={draft}
-              onPaste={handlePaste}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                notifyTyping();
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSendOrSaveEdit();
-                } else if (e.key === 'Escape' && (editingMessage || replyTo)) {
-                  setEditingMessage(null);
-                  setReplyTo(null);
-                }
-              }}
-              placeholder="Написать сообщение… (Enter — отправить, Shift+Enter — перенос строки)"
-              className="anime-input flex-1 min-h-[40px] max-h-36 py-2 px-3 text-sm resize-y"
-            />
+            <div className="relative flex-1 min-w-0">
+              {mentionQuery && !editingMessage && (
+                <MentionPicker
+                  members={mentionSuggestions}
+                  activeIndex={Math.min(mentionIndex, Math.max(0, mentionSuggestions.length - 1))}
+                  query={mentionQuery.query}
+                  onSelect={insertMention}
+                  onHover={setMentionIndex}
+                  onClose={() => setMentionQuery(null)}
+                />
+              )}
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={draft}
+                onPaste={handlePaste}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setDraft(next);
+                  // Курсор после каретки: если набрали «@» или буквы — показываем список.
+                  syncMentionQuery(next, e.target.selectionStart);
+                  notifyTyping();
+                }}
+                onClick={(e) => syncMentionQuery(draft, e.currentTarget.selectionStart)}
+                onKeyUp={(e) => {
+                  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+                    syncMentionQuery(draft, e.currentTarget.selectionStart);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (mentionQuery) {
+                    if (e.key === 'ArrowDown' && mentionSuggestions.length > 0) {
+                      e.preventDefault();
+                      setMentionIndex((prev) => (prev + 1) % mentionSuggestions.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp' && mentionSuggestions.length > 0) {
+                      e.preventDefault();
+                      setMentionIndex(
+                        (prev) => (prev - 1 + mentionSuggestions.length) % mentionSuggestions.length
+                      );
+                      return;
+                    }
+                    if ((e.key === 'Enter' || e.key === 'Tab') && mentionSuggestions.length > 0) {
+                      e.preventDefault();
+                      insertMention(mentionSuggestions[mentionIndex] ?? mentionSuggestions[0]);
+                      return;
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setMentionQuery(null);
+                      return;
+                    }
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSendOrSaveEdit();
+                  } else if (e.key === 'Escape' && (editingMessage || replyTo)) {
+                    setEditingMessage(null);
+                    setReplyTo(null);
+                  }
+                }}
+                placeholder="Написать сообщение… (@ — упомянуть участника, Enter — отправить)"
+                className="anime-input w-full min-h-[40px] max-h-36 py-2 px-3 text-sm resize-y"
+              />
+            </div>
 
             {/* Emoji Tab / Picker Toggle */}
             <div className="relative shrink-0">

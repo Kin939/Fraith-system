@@ -23,6 +23,7 @@
     "src/lib/bootstrap.ts",
     "src/lib/combatProtocol.ts",
     "src/lib/literatureDb.ts",
-    "src/lib/npcSheet.ts"
+    "src/lib/npcSheet.ts",
+    "src/lib/mentions.ts"
   ]
 }

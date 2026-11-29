@@ -40,6 +40,10 @@ import {
   listBestiary,
   listCharacterProfiles,
   listChatMessages,
+  listMentionCandidates,
+  setChatMessageMentions,
+  getChatReadState,
+  markChatRead,
   listCustomCampaignEmojis,
   listDmManagedAccounts,
   listLearnedSpellsForPlayer,
@@ -79,6 +83,7 @@ import {
   normalizeQuestPattern,
 } from '../../src/lib/questStyle';
 import { normalizeNpcSheet, serializeNpcSheet } from '../../src/lib/npcSheet';
+import { resolveMentionUserIds } from '../../src/lib/mentions';
 import {
   canViewLiterature,
   createLiteratureFile,
@@ -2871,6 +2876,58 @@ app.post('/dm/characters/:playerId/xp', async (c) => {
 // Tab 6: Campaign Messenger, File/Photo Sharing, Polls & Session Scheduling
 // ============================================================================
 
+/**
+ * Разбирает «@Имя»/«@login» в тексте и дополняет явные id из подсказки ввода.
+ * Автора и удалённых пользователей выбрасываем.
+ */
+async function resolveMentionsForContent(
+  env: Env,
+  content: string,
+  explicitIds: number[] | undefined,
+  authorId: number
+): Promise<number[]> {
+  const candidates = await listMentionCandidates(env.DB);
+  const ids = resolveMentionUserIds(content, candidates, explicitIds);
+  return ids.filter((id) => id !== authorId);
+}
+
+/**
+ * Адресное событие «вас упомянули» — приходит только самому адресату.
+ * В payload есть короткая выжимка сообщения, чтобы всплывающая карточка
+ * отрисовалась даже если клиент ещё не успел получить сам список сообщений.
+ */
+async function notifyChatMentions(
+  env: Env,
+  message: {
+    id: number;
+    mentions: number[];
+    userId: number;
+    senderDisplayName: string;
+    senderRole: 'dm' | 'player';
+    senderPlayerId: number | null;
+    senderAvatarUrl?: string | null;
+    content: string;
+  },
+  senderId: number
+): Promise<void> {
+  if (message.mentions.length === 0) return;
+  const excerpt = (message.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  const payload = {
+    messageId: message.id,
+    mentions: message.mentions,
+    senderUserId: message.userId,
+    senderName: message.senderDisplayName,
+    senderRole: message.senderRole,
+    senderPlayerId: message.senderPlayerId,
+    senderAvatarUrl: message.senderAvatarUrl ?? null,
+    excerpt,
+  };
+  for (const userId of message.mentions) {
+    if (userId === senderId) continue;
+    await broadcastCampaignEvent(env, 'chat:mention', payload, senderId, userId);
+  }
+}
+
 app.use('/chat/*', async (c, next) => {
   const user = c.get('user');
   if (!user) {
@@ -2880,16 +2937,49 @@ app.use('/chat/*', async (c, next) => {
 });
 
 app.get('/chat', async (c) => {
+  const user = c.get('user')!;
   const limitParam = Number.parseInt(c.req.query('limit') || '200', 10);
   const campaignId = c.env.CAMPAIGN_ID || 'fraith-main';
-  const [messages, nextSession, rawPartyUsers, customEmojis] = await Promise.all([
+  const [messages, nextSession, rawPartyUsers, customEmojis, readState] = await Promise.all([
     listChatMessages(c.env.DB, Number.isFinite(limitParam) ? limitParam : 200),
     getNextSessionBanner(c.env.DB, campaignId),
     listAllUsersWithThemes(c.env.DB),
     listCustomCampaignEmojis(c.env.DB),
+    getChatReadState(c.env.DB, user.id),
   ]);
   const partyUsers = await withUserAvatars(c.env.DB, rawPartyUsers);
-  return c.json({ messages, nextSession, partyUsers, customEmojis });
+  return c.json({
+    messages,
+    nextSession,
+    partyUsers,
+    customEmojis,
+    unreadCount: readState.unreadCount,
+    lastReadMessageId: readState.lastReadMessageId,
+  });
+});
+
+/** Только счётчик непрочитанных — дешёвая проверка после переподключения. */
+app.get('/chat/unread', async (c) => {
+  const user = c.get('user')!;
+  const state = await getChatReadState(c.env.DB, user.id);
+  return c.json(state);
+});
+
+/**
+ * Кружок непрочитанных на вкладке «Мессенджер».
+ * `lastMessageId` можно не передавать — тогда отмечаем всё прочитанным.
+ */
+app.post('/chat/read', async (c) => {
+  const user = c.get('user')!;
+  const body = await c.req
+    .json<{ lastMessageId?: number | null }>()
+    .catch((): { lastMessageId?: number | null } => ({}));
+  const lastMessageId =
+    typeof body.lastMessageId === 'number' && Number.isFinite(body.lastMessageId)
+      ? Math.trunc(body.lastMessageId)
+      : null;
+  const state = await markChatRead(c.env.DB, user.id, lastMessageId);
+  return c.json(state);
 });
 
 app.post('/chat/emojis', async (c) => {
@@ -2999,12 +3089,14 @@ app.post('/chat/messages', async (c) => {
       content?: string;
       replyToId?: number | null;
       attachments?: ChatAttachment[];
+      mentionUserIds?: number[];
     }>()
     .catch(
       (): {
         content?: string;
         replyToId?: number | null;
         attachments?: ChatAttachment[];
+        mentionUserIds?: number[];
       } => ({})
     );
 
@@ -3019,14 +3111,23 @@ app.post('/chat/messages', async (c) => {
     return c.json({ error: 'Введите текст сообщения или прикрепите файл' }, 400);
   }
 
+  const mentionUserIds = await resolveMentionsForContent(
+    c.env,
+    content,
+    Array.isArray(body.mentionUserIds) ? body.mentionUserIds.map(Number) : undefined,
+    user.id
+  );
+
   const message = await createChatMessage(c.env.DB, {
     user,
     content,
     replyToId,
     attachments,
+    mentionUserIds,
   });
 
   await broadcastCampaignEvent(c.env, 'chat:message_created', { message }, user.id);
+  await notifyChatMentions(c.env, message, user.id);
   return c.json({ message });
 });
 
@@ -3056,8 +3157,14 @@ app.put('/chat/messages/:id', async (c) => {
     return c.json({ error: 'Сообщение не найдено' }, 404);
   }
 
-  await broadcastCampaignEvent(c.env, 'chat:message_updated', { message }, user.id);
-  return c.json({ message });
+  // Правка могла добавить или убрать «@»: пересобираем адресатов, но новые
+  // всплывающие уведомления не шлём — это всё ещё одно и то же сообщение.
+  const mentionUserIds = await resolveMentionsForContent(c.env, content, undefined, user.id);
+  await setChatMessageMentions(c.env.DB, messageId, mentionUserIds);
+  const updated = (await getChatMessageById(c.env.DB, messageId)) ?? message;
+
+  await broadcastCampaignEvent(c.env, 'chat:message_updated', { message: updated }, user.id);
+  return c.json({ message: updated });
 });
 
 app.delete('/chat/messages/:id', async (c) => {
@@ -3190,8 +3297,17 @@ app.post('/chat/polls', async (c) => {
     pinMessage: Boolean(body.pinMessage),
   });
 
-  await broadcastCampaignEvent(c.env, 'chat:message_created', { message }, user.id);
-  return c.json({ message });
+  // Упоминания работают и в комментарии к голосованию.
+  const pollMentions = await resolveMentionsForContent(c.env, message.content, undefined, user.id);
+  let payload = message;
+  if (pollMentions.length > 0) {
+    await setChatMessageMentions(c.env.DB, message.id, pollMentions);
+    payload = (await getChatMessageById(c.env.DB, message.id)) ?? message;
+  }
+
+  await broadcastCampaignEvent(c.env, 'chat:message_created', { message: payload }, user.id);
+  await notifyChatMentions(c.env, payload, user.id);
+  return c.json({ message: payload });
 });
 
 app.post('/chat/polls/:id/vote', async (c) => {

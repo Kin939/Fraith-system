@@ -581,6 +581,21 @@ async function runBootstrap(db: D1Database): Promise<void> {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
     `CREATE INDEX IF NOT EXISTS idx_chat_custom_emojis_code ON chat_custom_emojis(code ASC)`,
+    // Уведомления мессенджера: докуда дочитали общий чат.
+    `CREATE TABLE IF NOT EXISTS chat_read_state (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      last_read_message_id INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
+    // Кого пинганули через «@» в сообщении (миграция 0016).
+    `CREATE TABLE IF NOT EXISTS chat_message_mentions (
+      message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (message_id, user_id)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_chat_message_mentions_user
+       ON chat_message_mentions(user_id ASC, message_id DESC)`,
     `CREATE TABLE IF NOT EXISTS quest_notes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       quest_id INTEGER NOT NULL REFERENCES quests(id) ON DELETE CASCADE,

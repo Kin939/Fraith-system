@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { AlertTriangle, ChevronLeft, ChevronRight, RotateCcw, X } from 'lucide-react';
 import { SelectionFormatToolbar } from './components/common/SelectionFormatToolbar';
+import { MentionNotifications } from './components/messenger/MentionNotifications';
 import { Sidebar } from './components/layout/Sidebar';
 import { TabBar } from './components/layout/TabBar';
 import { UpdatePrompt } from './components/layout/UpdatePrompt';
@@ -187,6 +188,9 @@ export const App: React.FC = () => {
 
       <SelectionFormatToolbar />
       <UpdatePrompt />
+
+      {/* «Вас упомянули» — всплывает в любой вкладке, кроме мессенджера */}
+      <MentionNotifications />
 
       {/* Quiet Toast Notifications */}
       <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0">

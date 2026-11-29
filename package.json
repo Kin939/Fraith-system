@@ -14,7 +14,9 @@
     "e2e:board": "node scripts/e2e-board.mjs",
     "e2e:combat": "node scripts/e2e-combat.mjs",
     "e2e:board:persist": "node scripts/e2e-board-persist.mjs",
-    "e2e:literature": "node scripts/e2e-literature.mjs"
+    "e2e:literature": "node scripts/e2e-literature.mjs",
+    "e2e:chat": "node scripts/e2e-chat-notifications.mjs",
+    "e2e:npc-combat": "node scripts/e2e-npc-combat.mjs"
   },
   "dependencies": {
     "@fontsource/caveat": "^5.3.0",
