@@ -8,3 +8,11 @@
 # Хешированные ассеты неизменяемы — их можно кэшировать навсегда.
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+
+# Service worker и манифест не кэшируем агрессивно: иначе новая версия sw.js
+# (и новый публичный VAPID-ключ в манифесте) приходит с задержкой.
+/sw.js
+  Cache-Control: no-cache, must-revalidate
+
+/manifest.webmanifest
+  Cache-Control: no-cache, must-revalidate

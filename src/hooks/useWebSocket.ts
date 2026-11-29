@@ -245,6 +245,9 @@ export function useWebSocket() {
               excerpt:
                 (target?.content ?? p.excerpt ?? '').replace(/\s+/g, ' ').slice(0, 180),
             });
+            // Красная точка на колокольчике: +1 к непрочитанным упоминаниям.
+            const current = useCampaignStore.getState().unreadMentionCount;
+            state.setUnreadMentionCount(current + 1);
             break;
           }
           case 'chat:message_updated': {

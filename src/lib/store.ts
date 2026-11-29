@@ -107,6 +107,8 @@ interface CampaignState {
   customEmojis: CustomCampaignEmoji[];
   nextSession: NextSessionBanner | null;
   unreadChatCount: number;
+  /** Непрочитанные упоминания — красная точка на колокольчике уведомлений */
+  unreadMentionCount: number;
   /** Участники стола — нужны подсказке упоминаний через «@» */
   partyMembers: AuthUser[];
   typingUsers: TypingMember[];
@@ -162,6 +164,7 @@ interface CampaignState {
   setChatMessages: (messages: ChatMessage[]) => void;
   setPartyMembers: (members: AuthUser[]) => void;
   setUnreadChatCount: (count: number) => void;
+  setUnreadMentionCount: (count: number) => void;
   /** Отметить общий чат прочитанным (сервер запоминает позицию) */
   markChatRead: () => Promise<void>;
   /** Перечитать счётчик непрочитанных с сервера (после переподключения сокета) */
@@ -217,6 +220,7 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
   customEmojis: [],
   nextSession: null,
   unreadChatCount: 0,
+  unreadMentionCount: 0,
   partyMembers: [],
   typingUsers: [],
   toasts: [],
@@ -239,6 +243,7 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
         customEmojis: [],
         nextSession: null,
         unreadChatCount: 0,
+        unreadMentionCount: 0,
         typingUsers: [],
         mentionAlerts: [],
         focusChatMessageId: null,
@@ -257,6 +262,7 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
     set((s) => ({
       activeTab,
       unreadChatCount: activeTab === 'chat' ? 0 : s.unreadChatCount,
+      unreadMentionCount: activeTab === 'chat' ? 0 : s.unreadMentionCount,
       // В самом мессенджере всплывашки не нужны — сообщение и так на экране.
       mentionAlerts: activeTab === 'chat' ? [] : s.mentionAlerts,
     }));
@@ -384,18 +390,24 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
   setUnreadChatCount: (unreadChatCount) =>
     set({ unreadChatCount: Math.max(0, Math.trunc(unreadChatCount)) }),
 
+  setUnreadMentionCount: (unreadMentionCount) =>
+    set({ unreadMentionCount: Math.max(0, Math.trunc(unreadMentionCount)) }),
+
   markChatRead: async () => {
     const user = get().user;
     if (!user) return;
-    // Оптимистично гасим кружок, затем сверяемся с сервером.
-    set({ unreadChatCount: 0 });
+    // Оптимистично гасим кружок и точку упоминаний, затем сверяемся с сервером.
+    set({ unreadChatCount: 0, unreadMentionCount: 0 });
     try {
-      const res = await apiFetch<{ unreadCount: number }>('/api/chat/read', {
+      const res = await apiFetch<{ unreadCount: number; unreadMentions?: number }>('/api/chat/read', {
         method: 'POST',
         body: JSON.stringify({}),
       });
       if (typeof res?.unreadCount === 'number') {
         set({ unreadChatCount: Math.max(0, res.unreadCount) });
+      }
+      if (typeof res?.unreadMentions === 'number') {
+        set({ unreadMentionCount: Math.max(0, res.unreadMentions) });
       }
     } catch {
       // Сеть недоступна — оставим ноль до следующего события.
@@ -405,9 +417,12 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
   refreshChatUnread: async () => {
     if (!get().user) return;
     try {
-      const res = await apiFetch<{ unreadCount: number }>('/api/chat/unread');
+      const res = await apiFetch<{ unreadCount: number; unreadMentions?: number }>('/api/chat/unread');
       if (typeof res?.unreadCount === 'number') {
         set({ unreadChatCount: Math.max(0, res.unreadCount) });
+      }
+      if (typeof res?.unreadMentions === 'number') {
+        set({ unreadMentionCount: Math.max(0, res.unreadMentions) });
       }
     } catch {
       // Тихо: следующий сокет-коннект попробует снова.
@@ -437,6 +452,7 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
       activeTab: 'chat',
       focusChatMessageId: messageId,
       unreadChatCount: 0,
+      unreadMentionCount: 0,
       mentionAlerts: [],
     });
     void get().markChatRead().catch(() => undefined);

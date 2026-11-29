@@ -596,6 +596,27 @@ async function runBootstrap(db: D1Database): Promise<void> {
     )`,
     `CREATE INDEX IF NOT EXISTS idx_chat_message_mentions_user
        ON chat_message_mentions(user_id ASC, message_id DESC)`,
+    // Web Push: подписки браузеров (миграция 0017). endpoint уникален —
+    // повторная подписка того же устройства обновляет ключи, а не плодит строки.
+    `CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_agent TEXT,
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id)`,
+    // Персональные тумблеры push. Отсутствие строки = всё включено (default-on).
+    `CREATE TABLE IF NOT EXISTS notification_preferences (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      web_push_enabled INTEGER NOT NULL DEFAULT 1,
+      mention_notifications INTEGER NOT NULL DEFAULT 1,
+      turn_notifications INTEGER NOT NULL DEFAULT 1,
+      quest_notifications INTEGER NOT NULL DEFAULT 1,
+      updated_at INTEGER NOT NULL
+    )`,
     `CREATE TABLE IF NOT EXISTS quest_notes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       quest_id INTEGER NOT NULL REFERENCES quests(id) ON DELETE CASCADE,

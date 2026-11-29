@@ -37,6 +37,7 @@ import {
   recordRecentEmoji,
 } from '../components/messenger/EmojiPickerPopover';
 import { MentionPicker, type MentionPickerMember } from '../components/messenger/MentionPicker';
+import { NotificationSettings } from '../components/messenger/NotificationSettings';
 import { PollCard } from '../components/messenger/PollCard';
 import {
   CreatePollPayload,
@@ -301,7 +302,12 @@ export const MessengerPage: React.FC = () => {
     const id = focusChatMessageId;
     if (filterTab !== 'all') setFilterTab('all');
     if (searchQuery) setSearchQuery('');
-    const timer = window.setTimeout(() => {
+    // Сообщения грузятся асинхронно (а из push можно прийти на «холодную»
+    // страницу), поэтому ждём появления элемента в DOM, а не фиксированные 80 мс.
+    let attempts = 0;
+    let timer = 0;
+    const tryScroll = () => {
+      attempts += 1;
       const target = document.getElementById(`chat-msg-${id}`);
       if (target) {
         target.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -309,9 +315,16 @@ export const MessengerPage: React.FC = () => {
         window.setTimeout(() => {
           setHighlightedMsgId((cur) => (cur === id ? null : cur));
         }, 2600);
+        clearFocusChatMessage();
+        return;
       }
-      clearFocusChatMessage();
-    }, 80);
+      if (attempts >= 25) {
+        clearFocusChatMessage();
+        return;
+      }
+      timer = window.setTimeout(tryScroll, 160);
+    };
+    timer = window.setTimeout(tryScroll, 80);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusChatMessageId]);
@@ -722,6 +735,8 @@ export const MessengerPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {/* Системные Web Push уведомления: колокольчик + HUD-панель */}
+            <NotificationSettings />
             <button
               type="button"
               onClick={() => setPollModalKind('date')}

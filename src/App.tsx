@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { AlertTriangle, ChevronLeft, ChevronRight, RotateCcw, X } from 'lucide-react';
 import { SelectionFormatToolbar } from './components/common/SelectionFormatToolbar';
 import { MentionNotifications } from './components/messenger/MentionNotifications';
@@ -8,6 +8,8 @@ import { UpdatePrompt } from './components/layout/UpdatePrompt';
 import { useAuth } from './hooks/useAuth';
 import { useWebSocket } from './hooks/useWebSocket';
 import { useCampaignStore } from './lib/store';
+import { clearChatDeepLink, parseChatDeepLink, readChatDeepLink } from './lib/deepLink';
+import { fetchPushStatus, getPermissionState, syncSubscription } from './lib/pushClient';
 import { LoginPage } from './pages/LoginPage';
 
 const CharacterPage = lazy(() =>
@@ -90,8 +92,68 @@ export const App: React.FC = () => {
   const dmSelectedPlayerId = useCampaignStore((s) => s.dmSelectedPlayerId);
   const toasts = useCampaignStore((s) => s.toasts);
   const dismissToast = useCampaignStore((s) => s.dismissToast);
+  const focusChatMessage = useCampaignStore((s) => s.focusChatMessage);
+  const setActiveTab = useCampaignStore((s) => s.setActiveTab);
 
   useWebSocket();
+
+  /**
+   * Переход из системного уведомления (Web Push): открываем мессенджер и
+   * прокручиваем к сообщению. Работает и при «холодном» запуске по ссылке,
+   * и когда service worker прислал `push:navigate` в уже открытую вкладку.
+   */
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    const openFromLink = (href: string) => {
+      const link = parseChatDeepLink(href);
+      if (!link) return;
+      if (link.messageId) {
+        focusChatMessage(link.messageId);
+      } else {
+        setActiveTab('chat');
+      }
+    };
+
+    const initial = readChatDeepLink();
+    if (initial) {
+      if (initial.messageId) focusChatMessage(initial.messageId);
+      else setActiveTab('chat');
+      clearChatDeepLink();
+    }
+
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; url?: string } | null;
+      if (data?.type === 'push:navigate') {
+        openFromLink(data.url ?? '/?tab=chat');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, [authReady, user, focusChatMessage, setActiveTab]);
+
+  /**
+   * Тихая синхронизация подписки при старте: если разрешение уже выдано,
+   * сервер должен знать актуальный endpoint (например, после смены ключей
+   * браузером). Разрешение здесь не запрашивается — только чтение.
+   */
+  useEffect(() => {
+    if (!authReady || !user) return;
+    if (getPermissionState() !== 'granted') return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const status = await fetchPushStatus();
+        if (!cancelled) await syncSubscription(status);
+      } catch {
+        // Тихо: панель настроек покажет ошибку, если понадобится.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
 
   /** Сворачивание левого меню: «язычок» на середине его правого края. */
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);

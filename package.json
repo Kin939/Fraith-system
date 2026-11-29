@@ -16,7 +16,9 @@
     "e2e:board:persist": "node scripts/e2e-board-persist.mjs",
     "e2e:literature": "node scripts/e2e-literature.mjs",
     "e2e:chat": "node scripts/e2e-chat-notifications.mjs",
-    "e2e:npc-combat": "node scripts/e2e-npc-combat.mjs"
+    "e2e:npc-combat": "node scripts/e2e-npc-combat.mjs",
+    "e2e:push": "node scripts/e2e-push.mjs",
+    "push:keys": "npx @pushforge/builder vapid"
   },
   "dependencies": {
     "@fontsource/caveat": "^5.3.0",
@@ -28,6 +30,7 @@
     "@fontsource/neucha": "^5.3.0",
     "@fontsource/pt-serif": "^5.3.0",
     "@longstoryshort/vtt-sdk": "^0.9.0",
+    "@pushforge/builder": "^2.0.5",
     "bcryptjs": "^2.4.3",
     "hono": "^4.7.0",
     "lucide-react": "^0.468.0",

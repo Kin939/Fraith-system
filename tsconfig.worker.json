@@ -24,6 +24,9 @@
     "src/lib/combatProtocol.ts",
     "src/lib/literatureDb.ts",
     "src/lib/npcSheet.ts",
-    "src/lib/mentions.ts"
+    "src/lib/mentions.ts",
+    "src/lib/push.ts",
+    "src/lib/webpush.ts",
+    "src/lib/push-events.ts"
   ]
 }
