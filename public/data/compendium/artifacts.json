@@ -869,28 +869,6 @@
   "dndsuId": 2387
  },
  {
-  "key": "bookmark",
-  "name": "Закладка",
-  "nameEn": "Bookmark",
-  "source": "Tomb of Annihilation",
-  "subtitle": "Легендарный",
-  "description": "Этот кинжал +3 принадлежит Артусу Симберу. Пока вы держите кинжал в руке, вы можете использовать бонусное действие для активации одного из следующих свойств:",
-  "traits": [
-   {
-    "name": "Рекомендованная стоимость",
-    "text": "от 50&thinsp;001 зм"
-   }
-  ],
-  "details": {
-   "type": "Оружие (кинжал)",
-   "rarity": "Легендарный",
-   "attunement": "Да"
-  },
-  "image": "",
-  "url": "https://dnd.su/items/2345-bookmark/",
-  "dndsuId": 2345
- },
- {
   "key": "defender",
   "name": "Защитник",
   "nameEn": "Defender",

@@ -345,8 +345,8 @@
     ]
    },
    "spellcasting": null,
-   "subclassLevel": 5,
-   "subclassTitle": "Круговой удар",
+   "subclassLevel": 3,
+   "subclassTitle": "Дисциплина воителя",
    "resources": [],
    "features": [
     {
@@ -2023,7 +2023,7 @@
     ]
    },
    "spellcasting": null,
-   "subclassLevel": 2,
+   "subclassLevel": 1,
    "subclassTitle": "Звёздный трин",
    "resources": [],
    "features": [
