@@ -303,33 +303,71 @@ export async function saveCharacterBuild(
   const classes = classesFromInput(input);
   const level = clampLevel(totalLevel(classes));
   const choices = normalizeChoices(input.choices);
-  await db
+  const save = (withClasses: boolean) =>
+    db
     .prepare(
-      `INSERT INTO character_builds
-         (player_id, class_key, subclass_key, level, race_key, background_key, classes_json, choices_json, updated_by, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-       ON CONFLICT(player_id) DO UPDATE SET
-         class_key = excluded.class_key,
-         subclass_key = excluded.subclass_key,
-         level = excluded.level,
-         race_key = excluded.race_key,
-         background_key = excluded.background_key,
-         classes_json = excluded.classes_json,
-         choices_json = excluded.choices_json,
-         updated_by = excluded.updated_by,
-         updated_at = datetime('now')`
+      withClasses
+        ? `INSERT INTO character_builds
+             (player_id, class_key, subclass_key, level, race_key, background_key, classes_json, choices_json, updated_by, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(player_id) DO UPDATE SET
+             class_key = excluded.class_key,
+             subclass_key = excluded.subclass_key,
+             level = excluded.level,
+             race_key = excluded.race_key,
+             background_key = excluded.background_key,
+             classes_json = excluded.classes_json,
+             choices_json = excluded.choices_json,
+             updated_by = excluded.updated_by,
+             updated_at = datetime('now')`
+        : `INSERT INTO character_builds
+             (player_id, class_key, subclass_key, level, race_key, background_key, choices_json, updated_by, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(player_id) DO UPDATE SET
+             class_key = excluded.class_key,
+             subclass_key = excluded.subclass_key,
+             level = excluded.level,
+             race_key = excluded.race_key,
+             background_key = excluded.background_key,
+             choices_json = excluded.choices_json,
+             updated_by = excluded.updated_by,
+             updated_at = datetime('now')`
     )
     .bind(
-      playerId,
-      classes[0]?.classKey ?? null,
-      classes[0]?.subclassKey ?? null,
-      level,
-      input.raceKey ?? null,
-      input.backgroundKey ?? null,
-      JSON.stringify(classes),
-      JSON.stringify(choices),
-      userId
+      ...(withClasses
+        ? [
+            playerId,
+            classes[0]?.classKey ?? null,
+            classes[0]?.subclassKey ?? null,
+            level,
+            input.raceKey ?? null,
+            input.backgroundKey ?? null,
+            JSON.stringify(classes),
+            JSON.stringify(choices),
+            userId,
+          ]
+        : [
+            playerId,
+            classes[0]?.classKey ?? null,
+            classes[0]?.subclassKey ?? null,
+            level,
+            input.raceKey ?? null,
+            input.backgroundKey ?? null,
+            JSON.stringify(choices),
+            userId,
+          ])
     )
     .run();
+
+  try {
+    await save(true);
+  } catch (err) {
+    // Старая база без `classes_json` (колонка добавляется в bootstrap при
+    // старте): сохраняем хотя бы плоские поля, чтобы не терять билд.
+    const message = err instanceof Error ? err.message : String(err);
+    if (!message.includes('classes_json')) throw err;
+    console.warn('[build] classes_json недоступен, пишем только плоские поля');
+    await save(false);
+  }
   return getCharacterBuild(db, playerId);
 }
