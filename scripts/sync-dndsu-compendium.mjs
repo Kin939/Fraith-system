@@ -456,6 +456,55 @@ function readField(html, text, labels, max = 70) {
   return readLabel(collapse(stripTags(html)), labels, max);
 }
 
+const PROFICIENCY_LABELS = ['Доспехи', 'Оружие', 'Инструменты', 'Спасброски', 'Навыки'];
+
+/**
+ * Блок «Владение» класса: «Доспехи: …  Оружие: …  Инструменты: …  Спасброски: …  Навыки: …».
+ * Берём только метки с двоеточием и только самое плотное их скопление: иначе
+ * регулярка цепляет прозу из умений («… вот владения: лёгкие доспехи, бомбы»)
+ * и в поле «Доспехи» приезжает «бомбы».
+ */
+function readProficiencyBlock(text, max = 140) {
+  const re = new RegExp(`(${PROFICIENCY_LABELS.join('|')})\\s*:`, 'gi');
+  const marks = [...text.matchAll(re)].map((hit) => ({
+    label: hit[1].toLowerCase(),
+    start: hit.index,
+    valueStart: hit.index + hit[0].length,
+  }));
+  if (marks.length === 0) return {};
+
+  let best = [];
+  for (let i = 0; i < marks.length; i += 1) {
+    const group = [marks[i]];
+    for (let j = i + 1; j < marks.length; j += 1) {
+      const prev = group[group.length - 1];
+      if (group.some((item) => item.label === marks[j].label)) break;
+      if (marks[j].start - prev.valueStart > 160) break;
+      group.push(marks[j]);
+    }
+    if (group.length > best.length) best = group;
+  }
+  if (best.length < 2) return {};
+
+  const block = {};
+  best.forEach((mark, index) => {
+    const end = index + 1 < best.length ? best[index + 1].start : mark.valueStart + 200;
+    const value = collapse(text.slice(mark.valueStart, end))
+      .replace(/^[\s:.\-–,;]+/, '')
+      .replace(/[\s.,;:]+$/, '');
+    if (value) block[mark.label] = truncate(value, max);
+  });
+  return block;
+}
+
+/** «Нет» в блоке владений — это отсутствие владения, а не значение. */
+function cleanProficiency(value) {
+  if (!value) return '';
+  const trimmed = collapse(value);
+  if (/^(нет|нет\.|—|-)$/i.test(trimmed)) return '';
+  return trimmed;
+}
+
 /** Текст особенности по её названию («Размер» → «Ваш размер — Средний»). */
 function traitValue(traits, names) {
   for (const name of names) {
@@ -991,7 +1040,8 @@ async function loadHomebrewClass(link) {
     .filter((level) => level > 1);
   const subclassLevel = subclassLevels.length ? Math.min(...subclassLevels) : 3;
 
-  const savesRaw = readField(html, text, ['Спасброски'], 60);
+  const proficiencies = readProficiencyBlock(text);
+  const savesRaw = cleanProficiency(proficiencies['спасброски']) || readField(html, text, ['Спасброски'], 60);
   const skillChoice = parseSkillChoice(text);
 
   // Названия архетипов из проверенного справочника LSS: разметка у авторов
@@ -1019,9 +1069,9 @@ async function loadHomebrewClass(link) {
     hitDie,
     primary: [],
     saves: savesRaw ? savesRaw.split(/,|\sи\s/).map((item) => collapse(item)).filter(Boolean) : [],
-    armor: readField(html, text, ['Доспехи'], 80),
-    weapons: readField(html, text, ['Оружие'], 80),
-    tools: readField(html, text, ['Инструменты'], 80),
+    armor: cleanProficiency(proficiencies['доспехи']),
+    weapons: cleanProficiency(proficiencies['оружие']),
+    tools: cleanProficiency(proficiencies['инструменты']),
     skills: skillChoice ?? { count: 2, from: [] },
     spellcasting: null,
     subclassLevel: Math.max(1, Math.min(20, subclassLevel)),

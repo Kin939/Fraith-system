@@ -523,6 +523,26 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
             </div>
           ) : null}
 
+          {cls && (cls.armor || cls.weapons || cls.tools) ? (
+            <div className="space-y-1">
+              <h3 className="text-xs uppercase tracking-wide text-muted">Владения класса</h3>
+              <ul className="space-y-1 text-sm">
+                {([
+                  ['Доспехи', cls.armor],
+                  ['Оружие', cls.weapons],
+                  ['Инструменты', cls.tools],
+                ] as const)
+                  .filter(([, value]) => Boolean(value))
+                  .map(([label, value]) => (
+                    <li key={label} className="flex gap-2">
+                      <span className="text-secondary shrink-0">{label}:</span>
+                      <span>{value}</span>
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          ) : null}
+
           {cls && cls.resources.length > 0 ? (
             <div className="space-y-1">
               <h3 className="text-xs uppercase tracking-wide text-muted">Ресурсы класса</h3>
