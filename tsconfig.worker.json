@@ -27,6 +27,9 @@
     "src/lib/mentions.ts",
     "src/lib/push.ts",
     "src/lib/webpush.ts",
-    "src/lib/push-events.ts"
+    "src/lib/push-events.ts",
+    "src/lib/compendiumDb.ts",
+    "src/lib/characterBuild.ts",
+    "src/lib/compendium.ts"
   ]
 }

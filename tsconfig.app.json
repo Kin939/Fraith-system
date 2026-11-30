@@ -23,6 +23,7 @@
     "src/lib/bootstrap.ts",
     "src/lib/literatureDb.ts",
     "src/lib/webpush.ts",
-    "src/lib/push-events.ts"
+    "src/lib/push-events.ts",
+    "src/lib/compendiumDb.ts"
   ]
 }

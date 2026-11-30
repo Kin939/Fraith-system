@@ -1,4 +1,5 @@
 import React, { useCallback } from 'react';
+import { ClassBuilder } from '../components/character/ClassBuilder';
 import { LearnedSpells } from '../components/character/LearnedSpells';
 import { LssSheetEmbed } from '../components/character/LssSheetEmbed';
 import { AvatarUploader } from '../components/common/AvatarUploader';
@@ -78,6 +79,14 @@ export const CharacterPage: React.FC = () => {
         onResetSlot={handleResetSlot}
         onRefreshCache={refreshNow}
         syncing={syncing}
+      />
+
+      <ClassBuilder
+        key={`class-builder-${activePlayerId}`}
+        playerId={activePlayerId}
+        canEdit={Boolean(isDm || user?.playerId === activePlayerId)}
+        rawLssJson={profile.rawLssJson ?? null}
+        onWriteToSheet={handleSyncJson}
       />
 
       <LearnedSpells

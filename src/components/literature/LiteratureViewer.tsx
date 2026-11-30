@@ -184,19 +184,28 @@ export const LiteratureViewer: React.FC<LiteratureViewerProps> = ({ file, onClos
         )}
 
         {file.kind === 'image' && (
-          <div className="flex h-full w-full items-center justify-center p-3 sm:p-6">
+          /* Клик по пустому пространству вокруг картинки закрывает просмотр —
+             как крестик в углу (плюс Esc). Клик по самой картинке не закрывает. */
+          <div
+            className="flex h-full w-full items-center justify-center p-3 sm:p-6 cursor-zoom-out"
+            onClick={onClose}
+            title="Нажмите на пустое место, чтобы закрыть"
+          >
             {imgFailed ? (
-              <ViewerFallback
-                message="Браузер не смог показать это изображение — скачайте файл."
-                downloadUrl={downloadUrl}
-                openUrl={url}
-              />
+              <div className="cursor-default" onClick={(event) => event.stopPropagation()}>
+                <ViewerFallback
+                  message="Браузер не смог показать это изображение — скачайте файл."
+                  downloadUrl={downloadUrl}
+                  openUrl={url}
+                />
+              </div>
             ) : (
               <img
                 src={url}
                 alt={file.title}
                 onError={() => setImgFailed(true)}
-                className="max-h-full max-w-full object-contain shadow-[0_0_60px_-20px_rgba(0,229,255,0.45)]"
+                onClick={(event) => event.stopPropagation()}
+                className="max-h-full max-w-full object-contain cursor-default shadow-[0_0_60px_-20px_rgba(0,229,255,0.45)]"
               />
             )}
           </div>

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   BarChart3,
@@ -1283,7 +1284,7 @@ export const MessengerPage: React.FC = () => {
                               src={imageAttachments[0].url}
                               alt={imageAttachments[0].name}
                               loading="lazy"
-                              className="block w-auto h-auto max-w-full max-h-[380px] object-cover group-hover/img:brightness-105 transition"
+                              className="block w-auto h-auto max-w-full max-h-[380px] object-contain group-hover/img:brightness-105 transition"
                             />
                           </button>
                         </div>
@@ -1802,7 +1803,9 @@ export const MessengerPage: React.FC = () => {
       )}
 
       {/* Fullscreen Image Lightbox (Exact Image Bounds — No Black Padding Frame) */}
-      {lightboxImage && (
+      {lightboxImage &&
+        createPortal(
+          (
         <div
           onClick={() => setLightboxImage(null)}
           className="fixed inset-0 z-50 bg-black/85 flex flex-col items-center justify-center p-4"
@@ -1850,11 +1853,13 @@ export const MessengerPage: React.FC = () => {
             <img
               src={lightboxImage.url}
               alt={lightboxImage.name}
-              className="block w-auto h-auto max-h-[80vh] max-w-[92vw] rounded-md border border-border/80 shadow-2xl"
+              className="block w-auto h-auto max-h-[80vh] max-w-[92vw] object-contain rounded-md border border-border/80 shadow-2xl"
             />
           </div>
         </div>
-      )}
+          ),
+          document.body
+        )}
     </div>
   );
 };
