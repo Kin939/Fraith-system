@@ -868,19 +868,23 @@ function levelFromBody(body) {
 }
 
 /** Таблица уровней класса: строки «1 | +2 | … | Бомбы, Естествоиспытатель». */
-/** Строки таблицы уровней со всеми ячейками (для поиска умений архетипа). */
+/** Строки основной таблицы класса: та, где больше всего уровней 1..20. */
 function levelTableRows(html) {
-  const rows = [];
-  for (const row of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
-    const cells = [...row[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((cell) =>
-      collapse(stripTags(cell[1]))
-    );
-    if (cells.length < 2) continue;
-    const level = Number(cells[0]);
-    if (!Number.isInteger(level) || level < 1 || level > 20) continue;
-    rows.push({ level, cells });
+  let best = [];
+  for (const table of html.matchAll(/<table[^>]*>([\s\S]*?)<\/table>/gi)) {
+    const rows = [];
+    for (const row of table[1].matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+      const cells = [...row[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((cell) =>
+        collapse(stripTags(cell[1]))
+      );
+      if (cells.length < 2) continue;
+      const level = Number(cells[0]);
+      if (!Number.isInteger(level) || level < 1 || level > 20) continue;
+      rows.push({ level, cells });
+    }
+    if (rows.length > best.length) best = rows;
   }
-  return rows;
+  return best;
 }
 
 function parseLevelTable(html) {
@@ -944,7 +948,7 @@ const HOMEBREW_ARCHETYPES = {
 };
 
 const SUBCLASS_HEADING_RE =
-  /(?:^|\s)(?:специализаци|архетип|подкласс|традици|братств|домен|круг(?:а|и|ов)?|коллег|орден|школ|стихийн|течени|тотем|трин|созвезд|астеризм|дисциплин|академи|диалект)[а-яё]*/i;
+  /(?:^|\s)(?:специализаци|архетип|подкласс|традици|братств|домен|коллег|орден|школ|стихийн|течени|тотем|трин|созвезд|астеризм|дисциплин|академи|диалект)/i;
 
 /** Слова, по которым узнаём умение, открывающее архетип. */
 const SUBCLASS_INTRO_RE =
@@ -1011,9 +1015,24 @@ function cleanSubclassTitle(raw) {
  * звездочёта «Звёздный трин» с 1-го, у алхимика «Специализация» со 2-го,
  * у воина «Воинский архетип» с 3-го. Раньше всем подставляли 3.
  */
-function detectSubclassLevel(html, features, subclasses, subclassTitle) {
+/** Уровни архетипов, сверенные по страницам dnd.su вручную. */
+const HOMEBREW_SUBCLASS_LEVELS = {
+  395: 2, // Алхимик — «Специализация» со 2-го
+  382: 3, // Альтернативный Воин — «Воинский архетип» с 3-го
+  565: 1, // Звездочёт — «Звёздный трин» с 1-го
+  419: 2, // Хранитель рун — «Диалект хранителя» со 2-го
+  208: 1, // Мистик — «Мистический орден» с 1-го
+  389: 1, // Шаман — «Тотемы» с 1-го
+};
+
+function detectSubclassLevel(html, features, subclasses, subclassTitle, classId) {
+  const verified = HOMEBREW_SUBCLASS_LEVELS[classId];
+  if (verified) return verified;
+
   const title = collapse(subclassTitle).toLowerCase();
-  const titleWords = title.split(/[^а-яёa-z0-9]+/).filter((word) => word.length >= 5);
+  const titleWords = title
+    .split(/[^а-яёa-z0-9]+/)
+    .filter((word) => word.length >= 6 && word !== 'подкласс');
   const titleStem = titleWords[0]?.slice(0, Math.max(4, (titleWords[0]?.length ?? 0) - 2)) ?? '';
 
   // 1) умение-открывашка среди классовых умений («Специализация», «Звёздный трин»)
@@ -1021,7 +1040,8 @@ function detectSubclassLevel(html, features, subclasses, subclassTitle) {
     .filter((feature) => {
       const name = feature.name.toLowerCase();
       if (/увеличение характеристик|боевой стиль|использование заклинаний/i.test(name)) return false;
-      return SUBCLASS_INTRO_RE.test(name);
+      if (SUBCLASS_INTRO_RE.test(name)) return true;
+      return titleWords.some((word) => name.split(/[^а-яёa-z0-9]+/).includes(word));
     })
     .filter((feature) => feature.level >= 1 && feature.level <= 5);
   if (intro.length > 0) return Math.min(...intro.map((feature) => feature.level));
@@ -1107,7 +1127,7 @@ async function loadHomebrewClass(link) {
   }
   features = features.sort((a, b) => a.level - b.level || a.name.localeCompare(b.name, 'ru'));
 
-  const subclassLevel = detectSubclassLevel(html, features, subclasses, subclassTitle);
+  const subclassLevel = detectSubclassLevel(html, features, subclasses, subclassTitle, link.id);
 
   const proficiencies = readProficiencyBlock(text);
   const savesRaw = cleanProficiency(proficiencies['спасброски']) || readField(html, text, ['Спасброски'], 60);
