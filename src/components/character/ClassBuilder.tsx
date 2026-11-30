@@ -240,7 +240,8 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
     const nextJson = mutateLssRawJson(rawLssJson, (sheet) => {
       const info = ensureObj(sheet, 'info');
       setLssField(info, 'charClass', cls.nameEn || cls.name);
-      setLssField(info, 'charSubclass', subclass?.nameEn ?? '');
+      // У homebrew-архетипов английского названия нет — пишем русское.
+      setLssField(info, 'charSubclass', subclass ? subclass.nameEn || subclass.name : '');
       setLssField(info, 'level', clampLevel(sourceBuild.level));
       if (race) setLssField(info, 'race', race.name);
       if (background) setLssField(info, 'background', background.name);
@@ -397,11 +398,27 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
                 onChange={(event) => handleClassChange(event.target.value)}
               >
                 <option value="">— не выбран —</option>
-                {(compendium?.classes ?? []).map((item) => (
-                  <option key={item.key} value={item.key}>
-                    {item.name} ({item.nameEn})
-                  </option>
-                ))}
+                <optgroup label="Официальные классы">
+                  {(compendium?.classes ?? [])
+                    .filter((item) => !item.homebrew)
+                    .map((item) => (
+                      <option key={item.key} value={item.key}>
+                        {item.name} ({item.nameEn})
+                      </option>
+                    ))}
+                </optgroup>
+                {(compendium?.classes ?? []).some((item) => item.homebrew) ? (
+                  <optgroup label="Homebrew (dnd.su)">
+                    {(compendium?.classes ?? [])
+                      .filter((item) => item.homebrew)
+                      .map((item) => (
+                        <option key={item.key} value={item.key}>
+                          {item.name}
+                          {item.nameEn ? ` (${item.nameEn})` : ''}
+                        </option>
+                      ))}
+                  </optgroup>
+                ) : null}
               </select>
             </label>
 

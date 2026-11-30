@@ -64,6 +64,9 @@ jobs:
           WORK_DIR="$(mktemp -d)"
           cp -r dist/assets "$WORK_DIR/assets"
           cp dist/cdn-manifest.json "$WORK_DIR/cdn-manifest.json"
+          # Справочники компендиума тоже публикуем в зеркало: приложение пиннится
+          # на тег cdn-<sha>, поэтому jsDelivr не отдаёт старую копию данных.
+          cp -r dist/data "$WORK_DIR/data"
           touch "$WORK_DIR/.nojekyll"
 
           cd "$WORK_DIR"
@@ -101,6 +104,12 @@ jobs:
 
           curl -fsS "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@gh-pages/cdn-manifest.json" || true
           curl -fsS "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@${TAG_NAME}/cdn-manifest.json" || true
+
+          # Зеркало @main кэшируется часами: без сброса кэша справочники
+          # компендиума приезжают игрокам в старой версии.
+          for file in public/data/compendium/*.json; do
+            curl -fsS "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/${file}" || true
+          done
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
