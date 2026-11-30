@@ -15,6 +15,7 @@ import {
   normalizeChoices,
   type CharacterBuild,
   type CharacterBuildInput,
+  type CharacterBuildSelection,
 } from './characterBuild';
 import type { PlayerId } from './types';
 
@@ -216,6 +217,36 @@ export async function setCompendiumObtained(
     obtained: Number(row?.obtained ?? 0) === 1,
     updatedAt: row?.updated_at ?? new Date().toISOString(),
   };
+}
+
+/**
+ * Кто из игроков что выбрал в конструкторе. Нужно вкладкам «Рассы» и
+ * «Предыстории»: там вместо статуса «получено» показывается автор выбора.
+ */
+export async function listCharacterBuildSelections(
+  db: D1Database
+): Promise<CharacterBuildSelection[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT player_id, class_key, level, race_key, background_key
+         FROM character_builds
+        WHERE player_id IN (1, 2, 3)
+        ORDER BY player_id ASC`
+    )
+    .all<{
+      player_id: number;
+      class_key: string | null;
+      level: number;
+      race_key: string | null;
+      background_key: string | null;
+    }>();
+  return results.map((row) => ({
+    playerId: row.player_id as PlayerId,
+    classKey: row.class_key,
+    level: Number(row.level ?? 1),
+    raceKey: row.race_key,
+    backgroundKey: row.background_key,
+  }));
 }
 
 /* ------------------------------------------------------------- конструктор */

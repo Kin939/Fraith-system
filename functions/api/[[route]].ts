@@ -110,6 +110,7 @@ import {
   createCompendiumEntry,
   deleteCompendiumEntry,
   getCharacterBuild,
+  listCharacterBuildSelections,
   listCompendiumCustom,
   listCompendiumObtained,
   saveCharacterBuild,
@@ -2394,18 +2395,20 @@ function readCompendiumEntryBody(raw: unknown): Omit<CompendiumEntryInput, 'kind
   };
 }
 
-function compendiumPayload(custom: CompendiumCustomRow[], obtained: CompendiumObtainedRow[]) {
-  return { custom, obtained };
+/** Полное состояние компендиума: записи Мастера, статусы и выбор игроков. */
+async function loadCompendiumPayload(env: Env) {
+  const [custom, obtained, builds] = await Promise.all([
+    listCompendiumCustom(env.DB),
+    listCompendiumObtained(env.DB),
+    listCharacterBuildSelections(env.DB),
+  ]);
+  return { custom, obtained, builds };
 }
 
 app.get('/compendium', async (c) => {
   const user = c.get('user');
   if (!user) return c.json({ error: 'Необходима авторизация' }, 401);
-  const [custom, obtained] = await Promise.all([
-    listCompendiumCustom(c.env.DB),
-    listCompendiumObtained(c.env.DB),
-  ]);
-  return c.json(compendiumPayload(custom, obtained));
+  return c.json(await loadCompendiumPayload(c.env));
 });
 
 app.post('/dm/compendium', async (c) => {
@@ -2421,12 +2424,9 @@ app.post('/dm/compendium', async (c) => {
   if (!input) return c.json({ error: 'Укажите название' }, 400);
 
   const entry = await createCompendiumEntry(c.env.DB, { kind, ...input }, user.id);
-  const [custom, obtained] = await Promise.all([
-    listCompendiumCustom(c.env.DB),
-    listCompendiumObtained(c.env.DB),
-  ]);
-  await broadcastCampaignEvent(c.env, 'compendium:updated', compendiumPayload(custom, obtained), user.id);
-  return c.json({ entry, ...compendiumPayload(custom, obtained) });
+  const payload = await loadCompendiumPayload(c.env);
+  await broadcastCampaignEvent(c.env, 'compendium:updated', payload, user.id);
+  return c.json({ entry, ...payload });
 });
 
 app.put('/dm/compendium/:id', async (c) => {
@@ -2443,12 +2443,9 @@ app.put('/dm/compendium/:id', async (c) => {
   const entry = await updateCompendiumEntry(c.env.DB, id, input);
   if (!entry) return c.json({ error: 'Запись не найдена' }, 404);
 
-  const [custom, obtained] = await Promise.all([
-    listCompendiumCustom(c.env.DB),
-    listCompendiumObtained(c.env.DB),
-  ]);
-  await broadcastCampaignEvent(c.env, 'compendium:updated', compendiumPayload(custom, obtained), user.id);
-  return c.json({ entry, ...compendiumPayload(custom, obtained) });
+  const payload = await loadCompendiumPayload(c.env);
+  await broadcastCampaignEvent(c.env, 'compendium:updated', payload, user.id);
+  return c.json({ entry, ...payload });
 });
 
 app.delete('/dm/compendium/:id', async (c) => {
@@ -2464,12 +2461,9 @@ app.delete('/dm/compendium/:id', async (c) => {
     .bind(customEntryKey(id))
     .run();
 
-  const [custom, obtained] = await Promise.all([
-    listCompendiumCustom(c.env.DB),
-    listCompendiumObtained(c.env.DB),
-  ]);
-  await broadcastCampaignEvent(c.env, 'compendium:updated', compendiumPayload(custom, obtained), user.id);
-  return c.json(compendiumPayload(custom, obtained));
+  const payload = await loadCompendiumPayload(c.env);
+  await broadcastCampaignEvent(c.env, 'compendium:updated', payload, user.id);
+  return c.json(payload);
 });
 
 app.patch('/compendium/obtained', async (c) => {
@@ -2484,15 +2478,15 @@ app.patch('/compendium/obtained', async (c) => {
   const kind = readCompendiumKind(body?.kind);
   const entryKey = (body?.entryKey ?? '').trim();
   if (!kind) return c.json({ error: 'Неизвестный вид записи' }, 400);
+  if (kind !== 'artifact') {
+    return c.json({ error: 'Статус «получено» есть только у артефактов' }, 400);
+  }
   if (!entryKey || entryKey.length > 120) return c.json({ error: 'Некорректная запись' }, 400);
 
   const row = await setCompendiumObtained(c.env.DB, kind, entryKey, Boolean(body?.obtained), user.id);
-  const [custom, obtained] = await Promise.all([
-    listCompendiumCustom(c.env.DB),
-    listCompendiumObtained(c.env.DB),
-  ]);
-  await broadcastCampaignEvent(c.env, 'compendium:updated', compendiumPayload(custom, obtained), user.id);
-  return c.json({ row, ...compendiumPayload(custom, obtained) });
+  const payload = await loadCompendiumPayload(c.env);
+  await broadcastCampaignEvent(c.env, 'compendium:updated', payload, user.id);
+  return c.json({ row, ...payload });
 });
 
 app.get('/builds/:playerId', async (c) => {

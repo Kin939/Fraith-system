@@ -10,6 +10,8 @@
  * меняется только Мастером. Ключ записи: `static:<key>` либо `custom:<id>`.
  */
 
+import type { CharacterBuildSelection } from './characterBuild';
+
 export type CompendiumKind = 'artifact' | 'race' | 'background';
 
 export const COMPENDIUM_KINDS: CompendiumKind[] = ['artifact', 'race', 'background'];
@@ -64,6 +66,8 @@ export interface CompendiumObtainedRow {
 export interface CompendiumResponse {
   custom: CompendiumCustomRow[];
   obtained: CompendiumObtainedRow[];
+  /** Кто выбрал расу/предысторию в конструкторе персонажа (рассы и предыстории). */
+  builds?: CharacterBuildSelection[];
 }
 
 /** Метаданные вида: подписи и оформление (без иконок — их выбирает компонент). */
