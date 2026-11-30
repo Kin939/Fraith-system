@@ -11,7 +11,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import type { CompendiumEntry, CompendiumKind } from '../../lib/compendium';
-import { isHomebrewSource } from '../../lib/compendium';
+import { compendiumImageUrl, isHomebrewSource, rarityTone } from '../../lib/compendium';
 
 const DETAIL_LABELS: Record<string, string> = {
   rarity: 'Редкость',
@@ -28,7 +28,8 @@ const DETAIL_LABELS: Record<string, string> = {
   equipment: 'Снаряжение',
 };
 
-const HIDDEN_DETAIL_KEYS = new Set(['subraces']);
+// Редкость показываем отдельным цветным жетоном, а не строкой в списке полей.
+const HIDDEN_DETAIL_KEYS = new Set(['subraces', 'rarity']);
 
 function detailRows(details: Record<string, unknown>): Array<{ label: string; value: string }> {
   const rows: Array<{ label: string; value: string }> = [];
@@ -76,6 +77,11 @@ export const CompendiumCard: React.FC<CompendiumCardProps> = ({
 }) => {
   const details = detailRows(entry.details);
   const homebrew = isHomebrewSource(entry.source);
+  const imageUrl = compendiumImageUrl(entry.image);
+  const rarityValue = String(entry.details?.rarity ?? '') || (kind === 'artifact' ? entry.subtitle : '');
+  const rarity = rarityTone(rarityValue);
+  const subtitleIsRarity =
+    Boolean(rarity) && entry.subtitle.trim().toLowerCase() === rarity?.label.toLowerCase();
 
   return (
     <article
@@ -87,13 +93,40 @@ export const CompendiumCard: React.FC<CompendiumCardProps> = ({
         <button
           type="button"
           onClick={onToggleExpand}
-          className="flex-1 min-w-0 text-left group"
+          className="flex-1 min-w-0 text-left group flex items-start gap-3"
           aria-expanded={expanded}
         >
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className={entry.obtained ? 'text-positive' : 'text-muted'}>
-              {KIND_ICON[kind]}
-            </span>
+          <span
+            className="shrink-0 w-14 h-14 border border-border bg-surface-raised overflow-hidden flex items-center justify-center"
+            style={
+              !imageUrl && rarity
+                ? {
+                    borderColor: rarity.borderColor,
+                    backgroundColor: rarity.backgroundColor,
+                    color: rarity.color,
+                  }
+                : undefined
+            }
+          >
+            {imageUrl ? (
+              <img
+                src={imageUrl}
+                alt={entry.name}
+                loading="lazy"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <span className={entry.obtained ? 'text-positive' : rarity ? '' : 'text-muted'}>
+                {rarity ? (
+                  <Gem className="w-6 h-6" strokeWidth={1.4} />
+                ) : (
+                  KIND_ICON[kind]
+                )}
+              </span>
+            )}
+          </span>
+          <span className="min-w-0 flex-1 block">
+          <span className="flex items-center gap-2 flex-wrap">
             <h3 className="font-medium text-text truncate">{entry.name}</h3>
             {entry.nameEn ? (
               <span className="font-mono text-[11px] text-muted truncate">{entry.nameEn}</span>
@@ -103,9 +136,22 @@ export const CompendiumCard: React.FC<CompendiumCardProps> = ({
                 Дом
               </span>
             ) : null}
-          </div>
-          <div className="mt-1 flex items-center gap-2 flex-wrap">
-            {entry.subtitle ? (
+          </span>
+          <span className="mt-1 flex items-center gap-2 flex-wrap">
+            {rarity ? (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 border font-mono text-[10px] uppercase tracking-wide"
+                style={{
+                  color: rarity.color,
+                  borderColor: rarity.borderColor,
+                  backgroundColor: rarity.backgroundColor,
+                }}
+              >
+                <Gem className="w-3 h-3" strokeWidth={1.8} />
+                {rarity.label}
+              </span>
+            ) : null}
+            {entry.subtitle && !subtitleIsRarity ? (
               <span className="text-xs text-secondary">{entry.subtitle}</span>
             ) : null}
             {entry.source ? (
@@ -119,7 +165,8 @@ export const CompendiumCard: React.FC<CompendiumCardProps> = ({
                 {entry.source}
               </span>
             ) : null}
-          </div>
+          </span>
+          </span>
         </button>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -214,6 +261,14 @@ export const CompendiumCard: React.FC<CompendiumCardProps> = ({
 
       {expanded ? (
         <div className="px-4 pb-4 space-y-3 border-t border-border pt-3">
+          {imageUrl ? (
+            <img
+              src={imageUrl}
+              alt={entry.name}
+              loading="lazy"
+              className="w-full max-h-72 object-cover border border-border"
+            />
+          ) : null}
           {entry.description ? (
             <p className="text-sm text-secondary leading-relaxed whitespace-pre-line">
               {entry.description}

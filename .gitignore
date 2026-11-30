@@ -8,3 +8,4 @@ dist/
 .DS_Store
 *.log
 *.tsbuildinfo
+public/data/compendium/_sync-report.json

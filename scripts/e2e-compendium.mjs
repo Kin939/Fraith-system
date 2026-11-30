@@ -81,11 +81,40 @@ const main = async () => {
   const backgrounds = await asset('/data/compendium/backgrounds.json');
   const classes = await asset('/data/compendium/classes.json');
   check('artifacts.json доступен', artifacts.status === 200 && Array.isArray(artifacts.json));
-  check('артефактов ≥ 15', (artifacts.json?.length ?? 0) >= 15, artifacts.json?.length);
+  check('артефактов ≥ 100', (artifacts.json?.length ?? 0) >= 100, artifacts.json?.length);
+  const rarities = new Set(
+    (artifacts.json ?? []).map((entry) => String(entry?.details?.rarity ?? '')).filter(Boolean)
+  );
+  check('у артефактов есть редкость', rarities.size >= 2, [...rarities].join(', '));
+  check(
+    'в артефактах есть артефакты и легендарные',
+    rarities.has('Артефакт') && rarities.has('Легендарный'),
+    [...rarities].join(', ')
+  );
+  check(
+    'у артефактов есть описания',
+    (artifacts.json ?? []).filter((entry) => (entry?.description ?? '').length > 80).length >= 80
+  );
   check('races.json доступен', races.status === 200 && Array.isArray(races.json));
-  check('расс ≥ 15', (races.json?.length ?? 0) >= 15, races.json?.length);
+  check('расс ≥ 100', (races.json?.length ?? 0) >= 100, races.json?.length);
+  const raceImages = (races.json ?? []).filter((entry) => (entry?.image ?? '').length > 4).length;
+  check('расы с картинками ≥ 40', raceImages >= 40, raceImages);
+  check(
+    'картинки расс — пути dnd.su',
+    (races.json ?? [])
+      .filter((entry) => (entry?.image ?? '').length > 0)
+      .every((entry) => String(entry.image).startsWith('/') || /^https?:/.test(entry.image))
+  );
+  check(
+    'у расс есть особенности',
+    (races.json ?? []).filter((entry) => (entry?.traits ?? []).length > 0).length >= 100
+  );
   check('backgrounds.json доступен', backgrounds.status === 200 && Array.isArray(backgrounds.json));
-  check('предысторий ≥ 12', (backgrounds.json?.length ?? 0) >= 12, backgrounds.json?.length);
+  check('предысторий ≥ 60', (backgrounds.json?.length ?? 0) >= 60, backgrounds.json?.length);
+  check(
+    'у предысторий есть черты',
+    (backgrounds.json ?? []).filter((entry) => (entry?.traits ?? []).length > 0).length >= 50
+  );
   check('classes.json доступен', classes.status === 200 && Array.isArray(classes.json?.classes));
   check('классов ≥ 13', (classes.json?.classes?.length ?? 0) >= 13, classes.json?.classes?.length);
   const fighter = classes.json?.classes?.find((c) => c.key === 'fighter');
@@ -95,6 +124,16 @@ const main = async () => {
   const artisan = classes.json?.classes?.find((c) => c.key === 'artificer');
   check('изобретатель есть', Boolean(artisan));
   check('у изобретателя есть инфузии', artisan?.features?.some((f) => f.choice?.pool === 'infusions'));
+
+  console.log('\n== прокси картинок dnd.su ==');
+  const badMedia = await fetch(`${BASE}/api/media/dndsu/..%2F..%2Fetc%2Fpasswd.png`);
+  check('неверный путь картинки отклонён', badMedia.status === 400, badMedia.status);
+  const goodMedia = await fetch(`${BASE}/api/media/dndsu/gallery/articles/92_1_1522771732_s.jpg`);
+  check(
+    'путь галереи принимается прокси',
+    [200, 404, 502].includes(goodMedia.status),
+    goodMedia.status
+  );
 
   console.log('\n== доступ к компендиуму ==');
   const initial = await asP1('/compendium');
