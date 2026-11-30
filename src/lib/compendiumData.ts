@@ -25,6 +25,7 @@ export interface CompendiumStaticEntry {
   description?: string;
   traits?: Array<{ name: string; text: string }>;
   details?: Record<string, unknown>;
+  image?: string;
 }
 
 const FILE_BY_KIND: Record<CompendiumKind, string> = {
@@ -52,6 +53,7 @@ function toEntry(kind: CompendiumKind, raw: CompendiumStaticEntry): CompendiumEn
     subtitle: raw.subtitle ?? '',
     description: raw.description ?? '',
     traits: Array.isArray(raw.traits) ? raw.traits : [],
+    image: raw.image ?? '',
     details: raw.details ?? {},
     obtained: false,
     obtainedAt: null,

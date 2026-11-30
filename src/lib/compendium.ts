@@ -35,6 +35,8 @@ export interface CompendiumEntry {
   description: string;
   /** Список особенностей/свойств: имя + текст. */
   traits: Array<{ name: string; text: string }>;
+  /** Путь к картинке на dnd.su (`/gallery/articles/…`) или пустая строка. */
+  image?: string;
   /** Дополнительные поля вида (JSON), отображаются в карточке. */
   details: Record<string, unknown>;
   obtained: boolean;
@@ -113,6 +115,72 @@ export const COMPENDIUM_META: Record<
   },
 };
 
+/** Цветовое оформление редкости: текст, рамка, фон и точка-маркер. */
+export interface RarityTone {
+  /** Каноническая подпись редкости. */
+  label: string;
+  color: string;
+  borderColor: string;
+  backgroundColor: string;
+}
+
+const RARITY_TONES: Array<{ match: RegExp; tone: Omit<RarityTone, 'label'>; label: string }> = [
+  {
+    match: /артефакт|artifact/i,
+    label: 'Артефакт',
+    tone: { color: '#f5c451', borderColor: 'rgba(245, 196, 81, 0.55)', backgroundColor: 'rgba(245, 196, 81, 0.14)' },
+  },
+  {
+    match: /легендарн|legendary/i,
+    label: 'Легендарный',
+    tone: { color: '#f08f4a', borderColor: 'rgba(240, 143, 74, 0.55)', backgroundColor: 'rgba(240, 143, 74, 0.14)' },
+  },
+  {
+    match: /очень редк|very rare/i,
+    label: 'Очень редкий',
+    tone: { color: '#b57bf0', borderColor: 'rgba(181, 123, 240, 0.55)', backgroundColor: 'rgba(181, 123, 240, 0.14)' },
+  },
+  {
+    match: /редк|rare/i,
+    label: 'Редкий',
+    tone: { color: '#5c9df5', borderColor: 'rgba(92, 157, 245, 0.55)', backgroundColor: 'rgba(92, 157, 245, 0.14)' },
+  },
+  {
+    match: /необычн|uncommon/i,
+    label: 'Необычный',
+    tone: { color: '#4cc38a', borderColor: 'rgba(76, 195, 138, 0.55)', backgroundColor: 'rgba(76, 195, 138, 0.14)' },
+  },
+  {
+    match: /обычн|common/i,
+    label: 'Обычный',
+    tone: { color: '#9aa4b2', borderColor: 'rgba(154, 164, 178, 0.45)', backgroundColor: 'rgba(154, 164, 178, 0.12)' },
+  },
+  {
+    match: /варьиру|varies/i,
+    label: 'Варьируется',
+    tone: { color: '#8b95a5', borderColor: 'rgba(139, 149, 165, 0.45)', backgroundColor: 'rgba(139, 149, 165, 0.12)' },
+  },
+];
+
+/** Редкость артефакта → цвет. `null`, если редкость неизвестна. */
+export function rarityTone(value: string | undefined | null): RarityTone | null {
+  const haystack = String(value ?? '').trim();
+  if (!haystack) return null;
+  for (const item of RARITY_TONES) {
+    if (item.match.test(haystack)) return { label: item.label, ...item.tone };
+  }
+  return null;
+}
+
+/** URL картинки: путь dnd.su идёт через same-origin прокси Worker'а. */
+export function compendiumImageUrl(image: string | undefined | null): string {
+  const value = String(image ?? '').trim();
+  if (!value) return '';
+  if (/^https?:\/\//i.test(value)) return value;
+  if (value.startsWith('/api/media/dndsu/')) return value;
+  return `/api/media/dndsu${value.startsWith('/') ? '' : '/'}${value}`;
+}
+
 /** Индекс принадлежности к категории для сортировки: официальное → homebrew. */
 export function isHomebrewSource(source: string): boolean {
   const value = (source ?? '').toLowerCase();
@@ -183,6 +251,7 @@ export function mergeCompendium(
       subtitle: row.subtitle,
       description: row.description,
       traits: row.traits ?? [],
+      image: '',
       details: row.details ?? {},
       obtained: false,
       obtainedAt: null,

@@ -1,0 +1,62 @@
+name: Sync dnd.su compendium
+
+# Обновляет справочники вкладок «Артефакты», «Рассы» и «Предыстории»
+# (public/data/compendium/*.json) прямо с dnd.su и коммитит результат.
+#
+# Запуск:
+#   1) вручную: Actions → Sync dnd.su compendium → Run workflow (ветка main);
+#   2) из любой ветки: измените scripts/sync-dndsu-compendium.trigger и
+#      запушьте — данные закоммитятся в ту же ветку.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_branch:
+        description: 'Ветка, в которую закоммитить данные'
+        required: true
+        default: 'main'
+      limit:
+        description: 'Сколько записей на раздел (0 — все)'
+        required: false
+        default: '0'
+  push:
+    paths:
+      - 'scripts/sync-dndsu-compendium.trigger'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TARGET_BRANCH: ${{ github.event_name == 'workflow_dispatch' && inputs.target_branch || github.ref_name }}
+      ENTRY_LIMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.limit || '0' }}
+      PROBE_ARGS: ${{ github.event_name == 'workflow_dispatch' && inputs.probe || '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_BRANCH }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Crawl dnd.su
+        run: node scripts/sync-dndsu-compendium.mjs --concurrency=4 --limit="$ENTRY_LIMIT" $PROBE_ARGS
+
+      - name: Commit data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/compendium
+          if git diff --cached --quiet; then
+            echo "Нет изменений — данные уже актуальны"
+            exit 0
+          fi
+          git commit -m "Данные компендиума dnd.su: $(date -u +%Y-%m-%d)"
+          git push origin HEAD:$TARGET_BRANCH

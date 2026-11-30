@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { handle } from 'hono/cloudflare-pages';
 import {
   buildLogoutSetCookie,
@@ -1459,18 +1460,24 @@ app.get('/bestiary/:id', async (c) => {
 });
 
 /**
- * Bestiary artwork proxy: dnd.su blocks nothing but its files are third-party,
- * so we stream them through the Worker and cache them at the edge forever.
- * Same-origin images also survive strict referrer policies in the browser.
+ * dnd.su artwork proxy: images live on a third-party host, so we stream them
+ * through the Worker and cache them at the edge forever. Same-origin images
+ * also survive strict referrer policies in the browser.
+ *
+ * Два маршрута:
+ *   /media/dndsu/<file>  — старое бестиариевое имя файла (gallery/bestiary);
+ *   /media/dndsu/<path>  — полный путь на dnd.su (gallery/articles, img/…),
+ *                          им пользуются карточки расс, артефактов и предысторий.
  */
 const DNDSU_ART_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,180}\.(?:jpe?g|png|webp|gif)$/i;
+const DNDSU_IMAGE_PATH_RE =
+  /^\/?(?:gallery\/(?:articles|bestiary|items|races|backgrounds|classes)|img)\/[A-Za-z0-9_][A-Za-z0-9_./-]{0,180}\.(?:jpe?g|png|webp|gif)$/i;
 
-app.get('/media/dndsu/:file', async (c) => {
-  const file = c.req.param('file');
-  if (!DNDSU_ART_FILE_RE.test(file)) {
-    return c.json({ error: 'Некорректное имя файла' }, 400);
-  }
-
+/** Общая часть прокси: стримит картинку dnd.su с кэшем на edge. */
+async function proxyDndsuImage(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  upstreamPath: string
+): Promise<Response> {
   const cache = typeof caches !== 'undefined' ? caches.default : null;
   const cacheKey = new Request(c.req.url, { method: 'GET' });
   if (cache) {
@@ -1480,7 +1487,7 @@ app.get('/media/dndsu/:file', async (c) => {
 
   let upstream: Response;
   try {
-    upstream = await fetch(`https://dnd.su/gallery/bestiary/${file}`, {
+    upstream = await fetch(`https://dnd.su${upstreamPath}`, {
       headers: {
         Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
         Referer: 'https://dnd.su/',
@@ -1510,6 +1517,21 @@ app.get('/media/dndsu/:file', async (c) => {
     c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
   }
   return response;
+}
+
+app.get('/media/dndsu/*', async (c) => {
+  const path = decodeURIComponent(c.req.path.replace(/^\/api\/media\/dndsu\//, ''));
+  // Голое имя файла — старое бестиариевое поведение (gallery/bestiary).
+  if (!path.includes('/')) {
+    if (!DNDSU_ART_FILE_RE.test(path)) {
+      return c.json({ error: 'Некорректное имя файла' }, 400);
+    }
+    return proxyDndsuImage(c, `/gallery/bestiary/${path}`);
+  }
+  if (!DNDSU_IMAGE_PATH_RE.test(path)) {
+    return c.json({ error: 'Некорректный путь к картинке' }, 400);
+  }
+  return proxyDndsuImage(c, path.startsWith('/') ? path : `/${path}`);
 });
 
 app.get('/dm/bestiary/import-status', async (c) => {
