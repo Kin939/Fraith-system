@@ -868,6 +868,21 @@ function levelFromBody(body) {
 }
 
 /** Таблица уровней класса: строки «1 | +2 | … | Бомбы, Естествоиспытатель». */
+/** Строки таблицы уровней со всеми ячейками (для поиска умений архетипа). */
+function levelTableRows(html) {
+  const rows = [];
+  for (const row of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const cells = [...row[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((cell) =>
+      collapse(stripTags(cell[1]))
+    );
+    if (cells.length < 2) continue;
+    const level = Number(cells[0]);
+    if (!Number.isInteger(level) || level < 1 || level > 20) continue;
+    rows.push({ level, cells });
+  }
+  return rows;
+}
+
 function parseLevelTable(html) {
   const rows = [];
   for (const row of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
@@ -924,16 +939,16 @@ const HOMEBREW_ARCHETYPES = {
   208: ["Орден аватаров", "Орден бессмертных", "Орден Ву Дзень", "Орден душевного клинка", "Орден кочевников", "Орден пробуждённых"],
   202: ["Духовный страж", "Зов полтергейста", "Сущность призрака"],
   401: ["Археолог", "Естествоиспытатель", "Врач", "Тактик", "Следователь", "Психолог", "Рунописец", "Философ"],
-  419: [],
+  419: ["Детек", "Йотунский", "Йохарический", "Инфернальный", "Небесный", "Гхукляк"],
   389: ["Воин духа", "Дикое сердце", "Знахарь", "Связующий проклятия"],
 };
 
 const SUBCLASS_HEADING_RE =
-  /специализац|архетип|подкласс|традици|братств|домен|круг|коллег|орден|школ|стихийн|течени|тотем|трин|созвезд|астеризм|дисциплин|академи/i;
+  /(?:^|\s)(?:специализаци|архетип|подкласс|традици|братств|домен|круг(?:а|и|ов)?|коллег|орден|школ|стихийн|течени|тотем|трин|созвезд|астеризм|дисциплин|академи|диалект)[а-яё]*/i;
 
 /** Слова, по которым узнаём умение, открывающее архетип. */
 const SUBCLASS_INTRO_RE =
-  /специализац|архетип|подкласс|традици|братств|домен|круг|коллег|орден|школ|течени|путь|трин|созвезд|астеризм|тотем|дисциплин|дискурс|академи|культ|сущност/i;
+  /^(?:специализаци|архетип|подкласс|традици|братств|домен|круг(?:\s|$)|коллег|орден|школ|течени|путь(?:\s|$)|трин|созвезд|астеризм|тотем|дисциплин|дискурс|академи|культ|сущност|диалект)/i;
 
 /** Сколько пометок «N-й уровень» внутри блока. */
 function countLevelMarkers(body) {
@@ -998,24 +1013,35 @@ function cleanSubclassTitle(raw) {
  */
 function detectSubclassLevel(html, features, subclasses, subclassTitle) {
   const title = collapse(subclassTitle).toLowerCase();
-  const titleWords = title.split(/[^а-яёa-z0-9]+/).filter((word) => word.length >= 4);
+  const titleWords = title.split(/[^а-яёa-z0-9]+/).filter((word) => word.length >= 5);
+  const titleStem = titleWords[0]?.slice(0, Math.max(4, (titleWords[0]?.length ?? 0) - 2)) ?? '';
 
-  const intro = features.filter((feature) => {
-    const name = feature.name.toLowerCase();
-    if (/увеличение характеристик|боевой стиль|использование заклинаний/i.test(name)) return false;
-    return SUBCLASS_INTRO_RE.test(name) || titleWords.some((word) => name.includes(word));
-  });
-  if (intro.length > 0) {
-    const level = Math.min(...intro.map((feature) => feature.level));
-    if (level >= 1 && level <= 5) return level;
+  // 1) умение-открывашка среди классовых умений («Специализация», «Звёздный трин»)
+  const intro = features
+    .filter((feature) => {
+      const name = feature.name.toLowerCase();
+      if (/увеличение характеристик|боевой стиль|использование заклинаний/i.test(name)) return false;
+      return SUBCLASS_INTRO_RE.test(name);
+    })
+    .filter((feature) => feature.level >= 1 && feature.level <= 5);
+  if (intro.length > 0) return Math.min(...intro.map((feature) => feature.level));
+
+  // 2) таблица уровней: строка, где упомянуто само название архетипа
+  const rows = levelTableRows(html);
+  if (titleStem.length >= 4) {
+    const byTitle = rows.find((row) => row.cells.some((cell) => cell.toLowerCase().includes(titleStem)));
+    if (byTitle) return byTitle.level;
   }
 
-  const tableHit = parseLevelTable(html).find((row) => {
-    const cell = collapse(row.last ?? '');
-    return /умение (?:специализации|архетипа|традиции|ордена)|специализац|архетип|традици|орден|трин|тотем|дисциплин/i.test(cell);
-  });
-  if (tableHit) return tableHit.level;
+  // 3) таблица уровней: «Умение архетипа / специализации / диалекта»
+  const byMarker = rows.find((row) =>
+    row.cells.some((cell) =>
+      /умение (?:архетипа|специализации|традиции|ордена|диалекта|трина|школы|домена)/i.test(cell)
+    )
+  );
+  if (byMarker) return byMarker.level;
 
+  // 4) самые ранние пометки уровней внутри разделов архетипов
   const levels = subclasses.flatMap((item) => item.features.map((feature) => feature.level));
   if (levels.length > 0) return Math.min(...levels);
   return 3;

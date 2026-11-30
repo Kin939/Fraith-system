@@ -329,6 +329,58 @@ const main = async () => {
   });
   check('уровень ограничен 20', clamped.body.build?.level === 20, clamped.body.build?.level);
 
+  console.log('\n== мультикласс ==');
+  const multiclass = await asP1('/builds/1', {
+    method: 'PUT',
+    body: JSON.stringify({
+      classes: [
+        { classKey: 'fighter', subclassKey: 'battle-master', level: 5 },
+        { classKey: 'rogue', subclassKey: null, level: 2 },
+      ],
+      raceKey: 'static:human',
+      backgroundKey: 'static:soldier',
+      choices: {},
+    }),
+  });
+  check(
+    'мультикласс сохранён (2 класса, суммарный уровень 7)',
+    multiclass.body.build?.classes?.length === 2 && multiclass.body.build?.level === 7,
+    multiclass.body.build?.classes
+  );
+  check(
+    'первый класс зеркалится в плоские поля листа',
+    multiclass.body.build?.classKey === 'fighter' && multiclass.body.build?.subclassKey === 'battle-master'
+  );
+
+  const multiclassReread = await asP1('/builds/1');
+  check(
+    'мультикласс читается с сервера',
+    multiclassReread.body.build?.classes?.[1]?.classKey === 'rogue' &&
+      multiclassReread.body.build?.classes?.[1]?.level === 2
+  );
+
+  const overflow = await asP1('/builds/1', {
+    method: 'PUT',
+    body: JSON.stringify({
+      classes: [
+        { classKey: 'fighter', level: 18 },
+        { classKey: 'rogue', level: 7 },
+      ],
+    }),
+  });
+  check('суммарный уровень ограничен 20', overflow.body.build?.level === 20, overflow.body.build?.level);
+
+  const duplicates = await asP1('/builds/1', {
+    method: 'PUT',
+    body: JSON.stringify({
+      classes: [
+        { classKey: 'fighter', level: 3 },
+        { classKey: 'fighter', level: 4 },
+      ],
+    }),
+  });
+  check('дубли классов схлопываются', duplicates.body.build?.classes?.length === 1, duplicates.body.build?.classes);
+
   const dmSave = await asDm('/builds/2', {
     method: 'PUT',
     body: JSON.stringify({ classKey: 'wizard', subclassKey: 'evocation', level: 3 }),
@@ -338,6 +390,7 @@ const main = async () => {
   const reset = await asP1('/builds/1', {
     method: 'PUT',
     body: JSON.stringify({
+      classes: [],
       classKey: null,
       subclassKey: null,
       level: 1,

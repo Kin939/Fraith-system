@@ -12,7 +12,10 @@ import type {
 import { isCompendiumKind } from './compendium';
 import {
   clampLevel,
+  classesFromInput,
+  normalizeBuild,
   normalizeChoices,
+  totalLevel,
   type CharacterBuild,
   type CharacterBuildInput,
   type CharacterBuildSelection,
@@ -258,23 +261,29 @@ interface BuildRowDb {
   level: number;
   race_key: string | null;
   background_key: string | null;
+  classes_json?: string | null;
   choices_json: string;
   updated_by: number | null;
   updated_at: string;
 }
 
 function mapBuildRow(row: BuildRowDb | null, playerId: number): CharacterBuild {
-  return {
-    playerId: playerId as PlayerId,
-    classKey: row?.class_key ?? null,
-    subclassKey: row?.subclass_key ?? null,
-    level: clampLevel(Number(row?.level ?? 1)),
-    raceKey: row?.race_key ?? null,
-    backgroundKey: row?.background_key ?? null,
-    choices: normalizeChoices(safeJson<unknown>(row?.choices_json, {})),
-    updatedBy: row?.updated_by ?? null,
-    updatedAt: row?.updated_at ?? null,
-  };
+  // `classes_json` появился позже плоских колонок: старые записи и отсутствующая
+  // колонка нормализуются в один класс через normalizeBuild.
+  return normalizeBuild(
+    {
+      classes: safeJson<unknown>(row?.classes_json ?? null, null),
+      classKey: row?.class_key ?? null,
+      subclassKey: row?.subclass_key ?? null,
+      level: Number(row?.level ?? 1),
+      raceKey: row?.race_key ?? null,
+      backgroundKey: row?.background_key ?? null,
+      choices: safeJson<unknown>(row?.choices_json, {}),
+      updatedBy: row?.updated_by ?? null,
+      updatedAt: row?.updated_at ?? null,
+    },
+    playerId as PlayerId
+  );
 }
 
 export async function getCharacterBuild(db: D1Database, playerId: number): Promise<CharacterBuild> {
@@ -291,30 +300,33 @@ export async function saveCharacterBuild(
   input: CharacterBuildInput,
   userId: number
 ): Promise<CharacterBuild> {
-  const level = clampLevel(Number(input.level ?? 1));
+  const classes = classesFromInput(input);
+  const level = clampLevel(totalLevel(classes));
   const choices = normalizeChoices(input.choices);
   await db
     .prepare(
       `INSERT INTO character_builds
-         (player_id, class_key, subclass_key, level, race_key, background_key, choices_json, updated_by, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         (player_id, class_key, subclass_key, level, race_key, background_key, classes_json, choices_json, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(player_id) DO UPDATE SET
          class_key = excluded.class_key,
          subclass_key = excluded.subclass_key,
          level = excluded.level,
          race_key = excluded.race_key,
          background_key = excluded.background_key,
+         classes_json = excluded.classes_json,
          choices_json = excluded.choices_json,
          updated_by = excluded.updated_by,
          updated_at = datetime('now')`
     )
     .bind(
       playerId,
-      input.classKey ?? null,
-      input.subclassKey ?? null,
+      classes[0]?.classKey ?? null,
+      classes[0]?.subclassKey ?? null,
       level,
       input.raceKey ?? null,
       input.backgroundKey ?? null,
+      JSON.stringify(classes),
       JSON.stringify(choices),
       userId
     )

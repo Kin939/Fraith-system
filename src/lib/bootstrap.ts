@@ -650,6 +650,7 @@ async function runBootstrap(db: D1Database): Promise<void> {
       level INTEGER NOT NULL DEFAULT 1,
       race_key TEXT,
       background_key TEXT,
+      classes_json TEXT NOT NULL DEFAULT '[]',
       choices_json TEXT NOT NULL DEFAULT '{}',
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
