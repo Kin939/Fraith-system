@@ -7,6 +7,7 @@
  */
 
 import { fetchStaticJsonWithFallback } from './cdnAssets';
+import { DND_HOMEBREW_CLASSES_META } from './lss';
 import {
   staticEntryKey,
   type CompendiumEntry,
@@ -142,6 +143,12 @@ export interface ClassData {
   resources: Array<{ name: string; text: string }>;
   features: ClassFeature[];
   subclasses: SubclassData[];
+  /** Класс с dnd.su из раздела Homebrew (не из официальных книг). */
+  homebrew?: boolean;
+  /** Ссылка на страницу класса на dnd.su. */
+  url?: string;
+  /** Идентификатор страницы dnd.su — по нему подтягиваются названия архетипов. */
+  dndsuId?: number;
 }
 
 export interface ClassPoolOption {
@@ -158,16 +165,76 @@ export interface ClassCompendium {
 
 let classCompendiumPromise: Promise<ClassCompendium> | null = null;
 
-/** Полный справочник классов (кэшируется). */
+const SUBCLASS_TITLE_RE = /орден|традици|архетип|специализац|путь|домен|круг|школ|течени|тайное|братств|коллег|культ|мастерств/i;
+
+/**
+ * Дополняем homebrew-класс списком архетипов.
+ *
+ * Краулер вытаскивает из разметки dnd.su особенности класса и часть архетипов,
+ * но вёрстка у разных авторов разная — поэтому недостающие названия архетипов
+ * берём из проверенного справочника LSS (`DND_HOMEBREW_CLASSES_META`).
+ */
+function enrichHomebrewClasses(classes: ClassData[]): ClassData[] {
+  const metaById = new Map(DND_HOMEBREW_CLASSES_META.map((meta) => [meta.id, meta]));
+  return classes.map((cls) => {
+    const meta = cls.dndsuId ? metaById.get(Number(cls.dndsuId)) : undefined;
+    if (!meta) return { ...cls, homebrew: true };
+    const crawled = cls.subclasses ?? [];
+    const known = new Set(crawled.map((item) => item.name.toLowerCase()));
+    const extra = meta.archetypes
+      .filter((name) => !known.has(name.toLowerCase()))
+      .map((name, index) => ({
+        key: `${cls.key}-arch-${index + 1}`,
+        name,
+        nameEn: '',
+        description: '',
+        features: [],
+      }));
+    const subclassTitle = SUBCLASS_TITLE_RE.test(cls.subclassTitle ?? '')
+      ? cls.subclassTitle
+      : 'Архетип';
+    return {
+      ...cls,
+      homebrew: true,
+      source: cls.source && cls.source !== 'Homebrew' ? cls.source : meta.source,
+      url: cls.url || meta.url,
+      subclassTitle,
+      subclasses: [...crawled, ...extra],
+    };
+  });
+}
+
+/** Homebrew-классы с dnd.su (файл может отсутствовать — тогда пусто). */
+async function loadHomebrewClasses(): Promise<ClassData[]> {
+  try {
+    const data = await fetchStaticJsonWithFallback<{ version: number; classes: ClassData[] }>(
+      '/data/compendium/homebrew-classes.json',
+      'Не удалось загрузить homebrew-классы'
+    );
+    return enrichHomebrewClasses(data.classes ?? []);
+  } catch {
+    return [];
+  }
+}
+
+/** Полный справочник классов: официальные книги + homebrew с dnd.su. */
 export function loadClassCompendium(): Promise<ClassCompendium> {
   if (!classCompendiumPromise) {
-    classCompendiumPromise = fetchStaticJsonWithFallback<ClassCompendium>(
-      '/data/compendium/classes.json',
-      'Не удалось загрузить классы'
-    ).catch((err) => {
-      classCompendiumPromise = null;
-      throw err;
-    });
+    classCompendiumPromise = Promise.all([
+      fetchStaticJsonWithFallback<ClassCompendium>(
+        '/data/compendium/classes.json',
+        'Не удалось загрузить классы'
+      ),
+      loadHomebrewClasses(),
+    ])
+      .then(([official, homebrew]) => ({
+        ...official,
+        classes: [...official.classes, ...homebrew],
+      }))
+      .catch((err) => {
+        classCompendiumPromise = null;
+        throw err;
+      });
   }
   return classCompendiumPromise;
 }

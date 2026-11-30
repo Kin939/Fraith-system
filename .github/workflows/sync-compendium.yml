@@ -34,6 +34,7 @@ jobs:
       TARGET_BRANCH: ${{ github.event_name == 'workflow_dispatch' && inputs.target_branch || github.ref_name }}
       ENTRY_LIMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.limit || '0' }}
       PROBE_ARGS: ${{ github.event_name == 'workflow_dispatch' && inputs.probe || '' }}
+      SYNC_ONLY: ''
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -47,9 +48,12 @@ jobs:
           node-version: '20'
 
       - name: Crawl dnd.su
-        run: node scripts/sync-dndsu-compendium.mjs --concurrency=4 --limit="$ENTRY_LIMIT" $PROBE_ARGS
+        id: crawl
+        continue-on-error: true
+        run: node scripts/sync-dndsu-compendium.mjs --concurrency=4 --limit="$ENTRY_LIMIT" $PROBE_ARGS ${SYNC_ONLY:+--only=$SYNC_ONLY}
 
       - name: Commit data
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -60,3 +64,9 @@ jobs:
           fi
           git commit -m "Данные компендиума dnd.su: $(date -u +%Y-%m-%d)"
           git push origin HEAD:$TARGET_BRANCH
+
+      - name: Crawl failed?
+        if: steps.crawl.outcome == 'failure'
+        run: |
+          echo "::error::Краулер завершился с ошибкой — смотрите _sync-report.json"
+          exit 1

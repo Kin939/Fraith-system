@@ -117,6 +117,36 @@ const main = async () => {
   );
   check('classes.json доступен', classes.status === 200 && Array.isArray(classes.json?.classes));
   check('классов ≥ 13', (classes.json?.classes?.length ?? 0) >= 13, classes.json?.classes?.length);
+
+  const homebrew = await asset('/data/compendium/homebrew-classes.json');
+  check(
+    'homebrew-classes.json доступен',
+    homebrew.status === 200 && Array.isArray(homebrew.json?.classes)
+  );
+  check(
+    'homebrew-классов ≥ 10',
+    (homebrew.json?.classes?.length ?? 0) >= 10,
+    homebrew.json?.classes?.length
+  );
+  const hbClasses = homebrew.json?.classes ?? [];
+  check(
+    'у homebrew-классов есть кость хитов и спасброски',
+    hbClasses.filter((cls) => cls.hitDie >= 6 && (cls.saves ?? []).length > 0).length >= 10
+  );
+  check(
+    'у homebrew-классов есть особенности',
+    hbClasses.filter((cls) => (cls.features ?? []).length > 5).length >= 8,
+    hbClasses.map((cls) => (cls.features ?? []).length)
+  );
+  check(
+    'у homebrew-классов есть архетипы',
+    hbClasses.filter((cls) => (cls.subclasses ?? []).length > 0).length >= 8,
+    hbClasses.map((cls) => (cls.subclasses ?? []).length)
+  );
+  check(
+    'homebrew-классы помечены флагом homebrew',
+    hbClasses.every((cls) => cls.homebrew === true)
+  );
   const fighter = classes.json?.classes?.find((c) => c.key === 'fighter');
   check('у воина есть подклассы', (fighter?.subclasses?.length ?? 0) >= 3);
   check('у воина есть выбор боевого стиля', fighter?.features?.some((f) => f.choice?.pool === 'fightingStyles'));

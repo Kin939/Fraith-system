@@ -798,6 +798,265 @@ async function probeSitemap() {
   console.log(JSON.stringify(out, null, 1).slice(0, 4000));
 }
 
+/* ------------------------------------------------------- homebrew-классы */
+
+/** Заголовки одного уровня: [{ title, body }] — тело до следующего такого же. */
+function headingSections(html, tag) {
+  const re = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'gi');
+  const matches = [...html.matchAll(re)];
+  return matches.map((match, index) => {
+    const start = match.index + match[0].length;
+    const end = index + 1 < matches.length ? matches[index + 1].index : html.length;
+    return { title: collapse(stripTags(match[1])), body: html.slice(start, end) };
+  });
+}
+
+/** Уровень из пометки «3-й уровень, умение специализации». */
+function levelFromBody(body) {
+  const head = collapse(stripTags(body)).slice(0, 200);
+  const match = head.match(/(\d{1,2})\s*[-–]?\s*[йя]\s*уровень/i);
+  return match ? Number(match[1]) : null;
+}
+
+/** Таблица уровней класса: строки «1 | +2 | … | Бомбы, Естествоиспытатель». */
+function parseLevelTable(html) {
+  const rows = [];
+  for (const row of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const cells = [...row[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((cell) =>
+      collapse(stripTags(cell[1]))
+    );
+    if (cells.length < 2) continue;
+    const level = Number(cells[0]);
+    if (!Number.isInteger(level) || level < 1 || level > 20) continue;
+    rows.push({ level, last: cells[cells.length - 1] });
+  }
+  return rows;
+}
+
+const SKILL_COUNT_WORDS = {
+  один: 1, одну: 1, два: 2, две: 2, три: 3, четыре: 4, пять: 5, шесть: 6,
+};
+
+/** Навыки: «Выберите три навыка из следующих: Восприятие, Выживание, …». */
+function parseSkillChoice(text) {
+  const hit = text.match(
+    /Выберите\s+(один|одну|два|две|три|четыре|пять|шесть|\d+)\s+навык[а-я]*\s+из[^:]*:\s*([^.]{4,220})/i
+  );
+  if (!hit) return null;
+  const count = Number(hit[1]) || SKILL_COUNT_WORDS[hit[1].toLowerCase()] || 2;
+  const from = hit[2]
+    .split(/(?:СНАРЯЖЕНИЕ|ВЛАДЕНИЕ|ХИТЫ|КЛАССОВЫЕ)/i)[0]
+    .split(/,|\sи\s/)
+    .map((item) => collapse(item))
+    .filter((item) => item.length > 2 && item.length < 40);
+  return from.length >= 2 ? { count, from } : null;
+}
+
+/** Ключ подкласса: латиница из английского названия либо порядковый номер. */
+function subclassKey(base, name, index) {
+  const ascii = String(name)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${base}-${ascii || index + 1}`;
+}
+
+const HOMEBREW_ARCHETYPES = {
+  395: ["Аморист", "Апотекарий", "Безумный бомбардир", "Динамо-инженер", "Иксолог", "Ксеноалхимик", "Метаморф", "Мутагенист", "Парфюмер", "Травник", "Ядовар"],
+  853: ["Путь берсерка", "Путь грубой силы", "Путь звериного сердца", "Путь природы", "Путь фанатика", "Путь чародейства", "Путь чемпиона"],
+  382: ["Витязь", "Кавалерист", "Колдовской клинок", "Командир", "Крестоносец", "Лучник леса", "Мастер битвы", "Мастер клинка", "Мастер меча", "Мастер щита", "Мистик", "Мистический рыцарь", "Морской пехотинец", "Партизан", "Полководец", "Рыцарь рун", "Рыцарь эхо", "Самурай", "Стрелок", "Танцор с мечами", "Фехтовальщик", "Хранитель пламени"],
+  391: ["Путь астрального тела", "Путь восходящего дракона", "Путь Ву Чжень", "Путь долгой смерти", "Путь жнеца", "Путь инь и ян", "Путь кэнсэя", "Путь открытой ладони", "Путь пьяного мастера", "Путь света", "Путь тени"],
+  857: ["Ассасин", "Вор", "Головорез", "Дуэлянт", "Искатель", "Каратель", "Комбинатор", "Кровавый клинок", "Лазутчик", "Мистический ловкач", "Скаут", "Сыщик", "Фантом", "Шут"],
+  403: ["Академия благородства", "Академия интриг", "Академия отваги", "Академия поклонения", "Академия порядка", "Академия рыцарства", "Академия свирепости", "Академия тактики"],
+  472: ["Орден Абсолюта", "Орден Еретиков", "Орден Кровопускателей", "Орден Мара", "Орден Сапёров", "Орден Спасения"],
+  565: ["Трин Воды", "Трин Воздуха", "Трин Земли", "Трин Огня"],
+  195: ["Орден ликантропов", "Орден мутантов", "Орден осквернённых душ", "Орден охотников на призраков"],
+  277: ["Орден Демиургов", "Орден Затмения", "Орден Мистических лучников", "Орден Стражей", "Орден Танцоров Клинка", "Орден Чароборцев", "Орден Чешуи"],
+  208: ["Орден аватаров", "Орден бессмертных", "Орден Ву Дзень", "Орден душевного клинка", "Орден кочевников", "Орден пробуждённых"],
+  202: ["Духовный страж", "Зов полтергейста", "Сущность призрака"],
+  401: ["Археолог", "Естествоиспытатель", "Врач", "Тактик", "Следователь", "Психолог", "Рунописец", "Философ"],
+  419: ["Гоблинский язык", "Инфернальный язык"],
+  389: ["Воин духа", "Дикое сердце", "Знахарь", "Связующий проклятия"],
+};
+
+const SUBCLASS_HEADING_RE =
+  /специализац|архетип|подкласс|традици|братств|домен|круг|коллег|орден|школ|стихийн|течени/i;
+
+/** Сколько пометок «N-й уровень» внутри блока. */
+function countLevelMarkers(body) {
+  return (collapse(stripTags(body)).match(/\d{1,2}\s*[-–]?\s*[йя]\s*уровень/gi) ?? []).length;
+}
+
+/** Название архетипа мусорное: обрывок таблицы, КАПС или строка с уровнем. */
+function isJunkArchetypeName(name) {
+  const value = collapse(name);
+  if (!value || value.length < 4 || value.length > 50) return true;
+  if (/\d/.test(value)) return true;
+  if (/уровень|уровн\.|таблиц/i.test(value)) return true;
+  if (value === value.toUpperCase()) return true;
+  return false;
+}
+
+/** Название особенности мусорное: обрывок таблицы, цифра или длинная фраза. */
+function isJunkFeatureName(name) {
+  const value = collapse(name);
+  if (!value || value.length < 3 || value.length > 60) return true;
+  if (/^\d/.test(value)) return true;
+  if (/[×÷=]/.test(value)) return true;
+  if (value.endsWith('.')) return true;
+  return false;
+}
+
+/** Особенности класса из разделов с пометкой уровня («3-й уровень, умение …»). */
+function collectLevelFeatures(body) {
+  const collected = new Map();
+  for (const tag of ['h3', 'h4']) {
+    for (const section of headingSections(body, tag)) {
+      const level = levelFromBody(section.body);
+      if (!level || isJunkFeatureName(section.title)) continue;
+      const plain = collapse(stripTags(section.body))
+        .replace(/^\d{1,2}\s*[-–]?\s*[йя]\s*уровень[^.]*\.?\s*/i, '')
+        .trim();
+      if (plain.length < 20) continue;
+      if (collected.has(section.title)) continue;
+      collected.set(section.title, { level, name: section.title, text: truncate(plain, 700) });
+    }
+  }
+  return [...collected.values()];
+}
+
+/** Архетипы: всё, что идёт после раздела «Специализации/Архетипы/…». */
+function collectSubclasses(body, slug) {
+  const sections = headingSections(body, 'h3');
+  const groupIndex = sections.findIndex((section) => SUBCLASS_HEADING_RE.test(section.title));
+  if (groupIndex < 0) return { subclassTitle: 'Подкласс', subclasses: [] };
+  const group = sections[groupIndex];
+  const subclassTitle =
+    collapse(group.title.replace(/\s+(алхимика|класса|.*класса|.*архетипа)$/i, '')) || 'Подкласс';
+
+  // Архетип — самостоятельный блок: внутри несколько особенностей с уровнями.
+  // Одиночные «N-й уровень» встречаются у классовых умений, их не берём.
+  const pool = [...sections.slice(groupIndex + 1), ...headingSections(group.body, 'h4')];
+  const list = pool
+    .filter((section) => !/комментар|галере|отзыв|таблиц/i.test(section.title))
+    .filter((section) => countLevelMarkers(section.body) >= 2)
+    .filter((section) => !isJunkArchetypeName(section.title))
+    .slice(0, 30);
+
+  const subclasses = list.map((section, index) => {
+    const plain = collapse(stripTags(section.body));
+    return {
+      key: subclassKey(slug, section.title, index),
+      name: section.title,
+      nameEn: '',
+      description: truncate(plain, 1200),
+      features: collectLevelFeatures(section.body),
+    };
+  });
+  return { subclassTitle, subclasses };
+}
+
+async function loadHomebrewClass(link) {
+  const html = await fetchHtml(link.url);
+  const body = extractBody(html);
+  const text = collapse(stripTags(body));
+  const headline = findHeadline(html) || '';
+  const { name, nameEn } = splitNames(headline);
+  const source = findSource(html) || 'Homebrew';
+  const firstHeading = body.search(/<h[23][^>]*>/i);
+  const introHtml = firstHeading > 0 ? body.slice(0, firstHeading) : body.slice(0, 4000);
+
+  const hitDieMatch = text.match(/Кость Хитов:?\s*(?:1)?[кk](\d{1,2})/i);
+  const hitDie = hitDieMatch ? Number(hitDieMatch[1]) : 8;
+
+  const { subclassTitle, subclasses } = collectSubclasses(body, link.slug);
+  let features = collectLevelFeatures(body);
+  if (features.length === 0) {
+    // Часть homebrew-классов оформлена только таблицей уровней.
+    const byName = new Map(features.map((feature) => [feature.name, feature]));
+    for (const row of parseLevelTable(html)) {
+      if (!row.last || row.last === '—' || row.last === '-') continue;
+      for (const raw of row.last.split(/,|;/)) {
+        const featureName = collapse(raw);
+        if (isJunkFeatureName(featureName)) continue;
+        if (features.some((item) => item.name === featureName)) continue;
+        features.push({ level: row.level, name: featureName, text: byName.get(featureName)?.text ?? '' });
+      }
+    }
+  }
+  features = features.sort((a, b) => a.level - b.level || a.name.localeCompare(b.name, 'ru'));
+
+  const subclassLevels = subclasses
+    .flatMap((item) => item.features.map((feature) => feature.level))
+    .filter((level) => level > 1);
+  const subclassLevel = subclassLevels.length ? Math.min(...subclassLevels) : 3;
+
+  const savesRaw = readField(html, text, ['Спасброски'], 60);
+  const skillChoice = parseSkillChoice(text);
+
+  // Названия архетипов из проверенного справочника LSS: разметка у авторов
+  // homebrew разная, и часть архетипов из HTML не вытаскивается.
+  const knownArchetypes = HOMEBREW_ARCHETYPES[link.id] ?? [];
+  const present = new Set(subclasses.map((item) => item.name.toLowerCase()));
+  knownArchetypes
+    .filter((name) => !present.has(name.toLowerCase()))
+    .forEach((name, index) => {
+      subclasses.push({
+        key: `${link.slug}-arch-${index + 1}`,
+        name,
+        nameEn: '',
+        description: '',
+        features: [],
+      });
+    });
+
+  return {
+    key: `hb-${link.slug}`,
+    name: name || link.slug,
+    nameEn: nameEn || '',
+    source,
+    homebrew: true,
+    hitDie,
+    primary: [],
+    saves: savesRaw ? savesRaw.split(/,|\sи\s/).map((item) => collapse(item)).filter(Boolean) : [],
+    armor: readField(html, text, ['Доспехи'], 80),
+    weapons: readField(html, text, ['Оружие'], 80),
+    tools: readField(html, text, ['Инструменты'], 80),
+    skills: skillChoice ?? { count: 2, from: [] },
+    spellcasting: null,
+    subclassLevel: Math.max(1, Math.min(20, subclassLevel)),
+    subclassTitle,
+    resources: [],
+    features: features.slice(0, 40),
+    subclasses,
+    description: truncate(extractParagraphs(introHtml).slice(0, 2).join('\n\n'), 700),
+    url: link.url,
+    dndsuId: link.id,
+  };
+}
+
+async function syncHomebrewClasses() {
+  console.log('→ homebrew-классы: индекс /homebrew/class/');
+  const links = await readIndex(
+    `${BASE}/homebrew/class/`,
+    (href) => {
+      const match = href.match(/^\/homebrew\/class\/(\d+)-([a-z0-9_-]+)\/?$/i);
+      if (!match) return null;
+      return {
+        id: Number(match[1]),
+        slug: match[2],
+        url: `${BASE}/homebrew/class/${match[1]}-${match[2]}/`,
+        section: 'homebrew',
+      };
+    },
+    'homebrew-classes'
+  );
+  console.log(`  найдено ${links.length}`);
+  const chosen = LIMIT ? links.slice(0, LIMIT) : links;
+  const entries = await mapLimit(chosen, Math.max(2, CONCURRENCY - 1), (link) => loadHomebrewClass(link));
+  return entries.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+}
+
 async function main() {
   await mkdir(OUT_DIR, { recursive: true });
   const probe = args.get('probe') ?? process.env.SYNC_PROBE ?? '';
@@ -813,8 +1072,18 @@ async function main() {
     ['races.json', syncRaces],
     ['backgrounds.json', syncBackgrounds],
     ['artifacts.json', syncArtifacts],
+    ['homebrew-classes.json', syncHomebrewClasses],
   ];
-  const ALIASES = { items: 'artifacts', item: 'artifacts', artifact: 'artifacts', race: 'races', background: 'backgrounds' };
+  const ALIASES = {
+    items: 'artifacts',
+    item: 'artifacts',
+    artifact: 'artifacts',
+    race: 'races',
+    background: 'backgrounds',
+    classes: 'homebrew-classes',
+    homebrew: 'homebrew-classes',
+    'homebrew-classes': 'homebrew-classes',
+  };
   const activeKeys = ONLY.map((key) => ALIASES[key] ?? key);
   const active =
     activeKeys.length > 0
@@ -838,10 +1107,12 @@ async function main() {
         continue;
       }
     }
-    await writeFile(path.join(OUT_DIR, file), `${JSON.stringify(clean, null, 1)}\n`, 'utf8');
+    const payload =
+      file === 'homebrew-classes.json' ? { version: 1, classes: clean } : clean;
+    await writeFile(path.join(OUT_DIR, file), `${JSON.stringify(payload, null, 1)}\n`, 'utf8');
     REPORT.totals = { ...(REPORT.totals ?? {}), [file]: clean.length };
     const withImages = clean.filter((entry) => entry.image).length;
-    const withTraits = clean.filter((entry) => entry.traits.length > 0).length;
+    const withTraits = clean.filter((entry) => (entry.traits?.length ?? 0) > 0).length;
     console.log(`✓ ${file}: ${clean.length} записей, ${withImages} с картинкой, ${withTraits} с особенностями`);
     if (clean[0]) {
       console.log(`  образец: ${JSON.stringify({ ...clean[0], description: `${clean[0].description.slice(0, 120)}…` })}`);
