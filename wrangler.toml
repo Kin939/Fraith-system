@@ -19,6 +19,18 @@ CAMPAIGN_ID = "fraith-main-campaign"
 JWT_SECRET = "change-me-in-production-via-wrangler-secret-put"
 CF_ACCESS_ENABLED = "false"
 
+# --- Web Push (упоминания в мессенджере) -----------------------------------
+# Публичный VAPID-ключ безопасно хранить в репозитории: он и так уходит в браузер.
+# Клиент получает его в рантайме через GET /api/push/public-key, поэтому
+# пересборка фронтенда при смене ключа не нужна.
+# Сгенерировать пару: npx @pushforge/builder vapid
+VAPID_PUBLIC_KEY = "BDIIoC9Y5Fv6oYizUg08PLu4U8uksho7yjOrpMXo4VwrvSUHTdHcO5CgFomOZpNERWEQn_QgnKuqkthtYiYpkYM"
+# Контакт для push-сервисов (FCM/APNs требуют валидный mailto или URL).
+VAPID_SUBJECT = "mailto:admin@example.com"
+# Приватный ключ НЕ хранится в файле — только секретом:
+#   npx wrangler secret put VAPID_PRIVATE_KEY
+# Локально для `npm run dev` положите его в .dev.vars (файл в .gitignore).
+
 # Cloudflare D1 SQLite Database
 # With wrangler v4, omitting database_id automatically provisions `fraith-dnd-db` on first `npx wrangler deploy`,
 # and the Worker auto-initializes tables + seed data on startup.

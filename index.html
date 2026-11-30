@@ -13,6 +13,12 @@
       rel="apple-touch-icon"
       href="https://gcore.jsdelivr.net/gh/Kin939/Fraith-system@main/public/apple-touch-icon.png"
     />
+    <!-- PWA: нужен для корректной иконки в системных уведомлениях и для
+         установки на домашний экран (на iOS без этого Web Push не работает). -->
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Fraith" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Fraith — Портал кампании D&amp;D 5e</title>
     <link
       rel="stylesheet"

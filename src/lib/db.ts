@@ -2746,3 +2746,263 @@ export async function deleteCustomCampaignEmoji(
     .run();
   return Boolean(res.meta.changes);
 }
+
+// ============================================================================
+// Web Push: подписки и персональные настройки (migration 0017)
+// ============================================================================
+
+export interface PushSubscriptionRow {
+  id: string;
+  userId: number;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userAgent: string | null;
+  createdAt: number;
+}
+
+function mapPushSubscriptionRow(row: {
+  id: string;
+  user_id: number;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent: string | null;
+  created_at: number;
+}): PushSubscriptionRow {
+  return {
+    id: row.id,
+    userId: Number(row.user_id),
+    endpoint: row.endpoint,
+    p256dh: row.p256dh,
+    auth: row.auth,
+    userAgent: row.user_agent ?? null,
+    createdAt: Number(row.created_at),
+  };
+}
+
+/** Подписки конкретных пользователей — для рассылки push. */
+export async function listPushSubscriptionsByUserIds(
+  db: D1Database,
+  userIds: number[]
+): Promise<PushSubscriptionRow[]> {
+  const ids = Array.from(
+    new Set(userIds.filter((id) => Number.isFinite(id) && id > 0).map((id) => Math.trunc(id)))
+  );
+  if (ids.length === 0) return [];
+  // Список маленький (участники стола), поэтому подставляем плейсхолдеры.
+  const placeholders = ids.map(() => '?').join(', ');
+  const { results } = await db
+    .prepare(
+      `SELECT id, user_id, endpoint, p256dh, auth, user_agent, created_at
+       FROM push_subscriptions
+       WHERE user_id IN (${placeholders})
+       ORDER BY created_at ASC`
+    )
+    .bind(...ids)
+    .all<{
+      id: string;
+      user_id: number;
+      endpoint: string;
+      p256dh: string;
+      auth: string;
+      user_agent: string | null;
+      created_at: number;
+    }>();
+  return (results ?? []).map(mapPushSubscriptionRow);
+}
+
+/**
+ * Сохранение подписки. `endpoint` уникален: если браузер пересоздал подписку
+ * для того же устройства (или ею уже владел другой аккаунт на этом устройстве),
+ * строка обновляется, а не дублируется.
+ */
+export async function upsertPushSubscription(
+  db: D1Database,
+  params: {
+    userId: number;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    userAgent?: string | null;
+  }
+): Promise<void> {
+  const now = Date.now();
+  const id =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `sub-${now}-${Math.random().toString(36).slice(2, 10)}`;
+  await db
+    .prepare(
+      `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(endpoint) DO UPDATE SET
+         user_id = excluded.user_id,
+         p256dh = excluded.p256dh,
+         auth = excluded.auth,
+         user_agent = excluded.user_agent`
+    )
+    .bind(
+      id,
+      params.userId,
+      params.endpoint,
+      params.p256dh,
+      params.auth,
+      params.userAgent ?? null,
+      now
+    )
+    .run();
+}
+
+/** Удаление подписки по endpoint (только своего пользователя). */
+export async function deletePushSubscription(
+  db: D1Database,
+  userId: number,
+  endpoint: string
+): Promise<boolean> {
+  const res = await db
+    .prepare(`DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?`)
+    .bind(endpoint, userId)
+    .run();
+  return Boolean(res.meta.changes);
+}
+
+/** Удаление подписки по внутреннему id — используется при 404/410 от push-сервиса. */
+export async function deletePushSubscriptionById(db: D1Database, id: string): Promise<boolean> {
+  const res = await db.prepare(`DELETE FROM push_subscriptions WHERE id = ?`).bind(id).run();
+  return Boolean(res.meta.changes);
+}
+
+export interface NotificationPreferencesRow {
+  userId: number;
+  webPushEnabled: boolean;
+  mentionNotifications: boolean;
+  turnNotifications: boolean;
+  questNotifications: boolean;
+  updatedAt: number;
+}
+
+/**
+ * Настройки уведомлений. Записи может не быть — тогда всё включено
+ * (default-on: пользователю не нужно ничего настраивать).
+ */
+export async function getNotificationPreferences(
+  db: D1Database,
+  userId: number
+): Promise<NotificationPreferencesRow> {
+  const row = await db
+    .prepare(
+      `SELECT user_id, web_push_enabled, mention_notifications, turn_notifications,
+              quest_notifications, updated_at
+       FROM notification_preferences WHERE user_id = ?`
+    )
+    .bind(userId)
+    .first<{
+      user_id: number;
+      web_push_enabled: number;
+      mention_notifications: number;
+      turn_notifications: number;
+      quest_notifications: number;
+      updated_at: number;
+    }>();
+  if (!row) {
+    return {
+      userId,
+      webPushEnabled: true,
+      mentionNotifications: true,
+      turnNotifications: true,
+      questNotifications: true,
+      updatedAt: 0,
+    };
+  }
+  return {
+    userId: Number(row.user_id),
+    webPushEnabled: Number(row.web_push_enabled) !== 0,
+    mentionNotifications: Number(row.mention_notifications) !== 0,
+    turnNotifications: Number(row.turn_notifications) !== 0,
+    questNotifications: Number(row.quest_notifications) !== 0,
+    updatedAt: Number(row.updated_at ?? 0),
+  };
+}
+
+/** Частичное обновление тумблеров; отсутствующие поля остаются как были. */
+export async function updateNotificationPreferences(
+  db: D1Database,
+  userId: number,
+  patch: Partial<{
+    webPushEnabled: boolean;
+    mentionNotifications: boolean;
+    turnNotifications: boolean;
+    questNotifications: boolean;
+  }>
+): Promise<NotificationPreferencesRow> {
+  const current = await getNotificationPreferences(db, userId);
+  const next = {
+    webPushEnabled: patch.webPushEnabled ?? current.webPushEnabled,
+    mentionNotifications: patch.mentionNotifications ?? current.mentionNotifications,
+    turnNotifications: patch.turnNotifications ?? current.turnNotifications,
+    questNotifications: patch.questNotifications ?? current.questNotifications,
+  };
+  await db
+    .prepare(
+      `INSERT INTO notification_preferences (
+         user_id, web_push_enabled, mention_notifications, turn_notifications,
+         quest_notifications, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         web_push_enabled = excluded.web_push_enabled,
+         mention_notifications = excluded.mention_notifications,
+         turn_notifications = excluded.turn_notifications,
+         quest_notifications = excluded.quest_notifications,
+         updated_at = excluded.updated_at`
+    )
+    .bind(
+      userId,
+      next.webPushEnabled ? 1 : 0,
+      next.mentionNotifications ? 1 : 0,
+      next.turnNotifications ? 1 : 0,
+      next.questNotifications ? 1 : 0,
+      Date.now()
+    )
+    .run();
+  return { userId, ...next, updatedAt: Date.now() };
+}
+
+/** Непрочитанные упоминания: чужие сообщения новее отметки прочтения. */
+export async function countUnreadMentions(
+  db: D1Database,
+  userId: number,
+  lastReadMessageId: number
+): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS total
+       FROM chat_message_mentions m
+       JOIN chat_messages c ON c.id = m.message_id
+       WHERE m.user_id = ? AND m.message_id > ? AND c.user_id <> ?`
+    )
+    .bind(userId, Math.max(0, Math.trunc(lastReadMessageId)), userId)
+    .first<{ total: number }>();
+  return Number(row?.total ?? 0);
+}
+
+/** Резолвинг логинов из `@login` напрямую в БД (не зависит от списка участников). */
+export async function resolveUsernamesToIds(
+  db: D1Database,
+  usernames: string[]
+): Promise<number[]> {
+  const cleaned = Array.from(
+    new Set(
+      usernames
+        .map((name) => name.trim().toLowerCase())
+        .filter((name) => name.length > 0 && name.length <= 40)
+    )
+  );
+  if (cleaned.length === 0) return [];
+  const placeholders = cleaned.map(() => '?').join(', ');
+  const { results } = await db
+    .prepare(`SELECT id FROM users WHERE lower(username) IN (${placeholders})`)
+    .bind(...cleaned)
+    .all<{ id: number }>();
+  return (results ?? []).map((row) => Number(row.id));
+}

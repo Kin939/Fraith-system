@@ -44,6 +44,13 @@ import {
   setChatMessageMentions,
   getChatReadState,
   markChatRead,
+  countUnreadMentions,
+  listPushSubscriptionsByUserIds,
+  deletePushSubscription,
+  getNotificationPreferences,
+  updateNotificationPreferences,
+  upsertPushSubscription,
+  resolveUsernamesToIds,
   listCustomCampaignEmojis,
   listDmManagedAccounts,
   listLearnedSpellsForPlayer,
@@ -83,7 +90,10 @@ import {
   normalizeQuestPattern,
 } from '../../src/lib/questStyle';
 import { normalizeNpcSheet, serializeNpcSheet } from '../../src/lib/npcSheet';
-import { resolveMentionUserIds } from '../../src/lib/mentions';
+import { extractMentions, resolveMentionUserIds } from '../../src/lib/mentions';
+import { DEFAULT_PUSH_PREFERENCES, isPushSubscriptionJson, type PushPreferences } from '../../src/lib/push';
+import { isPushConfigured, notifyUsers } from '../../src/lib/webpush';
+import { onChatMessageCreated, type PushExecutionContext } from '../../src/lib/push-events';
 import {
   canViewLiterature,
   createLiteratureFile,
@@ -132,6 +142,14 @@ export interface Env {
   JWT_SECRET?: string;
   CAMPAIGN_ID?: string;
   CF_ACCESS_ENABLED?: string;
+  /** Web Push: приватный VAPID-ключ (JWK в JSON-строке), хранится как secret. */
+  VAPID_PRIVATE_KEY?: string;
+  /** Web Push: публичный VAPID-ключ, отдаётся клиенту через /api/push/public-key. */
+  VAPID_PUBLIC_KEY?: string;
+  /** Web Push: контакт для push-сервисов, например mailto:admin@example.com. */
+  VAPID_SUBJECT?: string;
+  /** Только для e2e: подменяет origin push-сервиса (в проде не задаётся). */
+  PUSH_TEST_ENDPOINT_ORIGIN?: string;
 }
 
 export type Variables = {
@@ -142,6 +160,18 @@ export const app = new Hono<{ Bindings: Env; Variables: Variables }>().basePath(
 
 function getJwtSecret(env: Env): string {
   return env.JWT_SECRET || 'dev-fraith-secret-change-in-production';
+}
+
+/**
+ * `c.executionCtx` бросает исключение, если приложение вызвано без контекста
+ * (юнит-вызовы, часть интеграционных тестов). Для фоновой работы это не критично.
+ */
+function safeExecutionContext(c: { executionCtx: unknown }): PushExecutionContext | undefined {
+  try {
+    return c.executionCtx as PushExecutionContext;
+  } catch {
+    return undefined;
+  }
 }
 
 function getCampaignId(env: Env): string {
@@ -2888,6 +2918,13 @@ async function resolveMentionsForContent(
 ): Promise<number[]> {
   const candidates = await listMentionCandidates(env.DB);
   const ids = resolveMentionUserIds(content, candidates, explicitIds);
+  // Второй, независимый от списка участников проход: логины вида `@player1`
+  // резолвятся прямо в БД. Так упоминание не потеряется, если пользователь
+  // почему-то не попал в список кандидатов.
+  const handleIds = await resolveUsernamesToIds(env.DB, extractMentions(content));
+  for (const id of handleIds) {
+    if (!ids.includes(id)) ids.push(id);
+  }
   return ids.filter((id) => id !== authorId);
 }
 
@@ -2903,12 +2940,14 @@ async function notifyChatMentions(
     mentions: number[];
     userId: number;
     senderDisplayName: string;
+    senderUsername: string;
     senderRole: 'dm' | 'player';
     senderPlayerId: number | null;
     senderAvatarUrl?: string | null;
     content: string;
   },
-  senderId: number
+  senderId: number,
+  executionCtx?: PushExecutionContext
 ): Promise<void> {
   if (message.mentions.length === 0) return;
   const excerpt = (message.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 180);
@@ -2926,6 +2965,17 @@ async function notifyChatMentions(
     if (userId === senderId) continue;
     await broadcastCampaignEvent(env, 'chat:mention', payload, senderId, userId);
   }
+
+  // Системные push-уведомления — отдельный слой поверх сокета. Уходит в
+  // ctx.waitUntil, поэтому не задерживает ответ клиенту и broadcast.
+  onChatMessageCreated(env, executionCtx, {
+    id: message.id,
+    content: message.content,
+    mentions: message.mentions,
+    userId: message.userId,
+    senderDisplayName: message.senderDisplayName,
+    senderUsername: message.senderUsername,
+  });
 }
 
 app.use('/chat/*', async (c, next) => {
@@ -2948,12 +2998,14 @@ app.get('/chat', async (c) => {
     getChatReadState(c.env.DB, user.id),
   ]);
   const partyUsers = await withUserAvatars(c.env.DB, rawPartyUsers);
+  const unreadMentions = await countUnreadMentions(c.env.DB, user.id, readState.lastReadMessageId);
   return c.json({
     messages,
     nextSession,
     partyUsers,
     customEmojis,
     unreadCount: readState.unreadCount,
+    unreadMentions,
     lastReadMessageId: readState.lastReadMessageId,
   });
 });
@@ -2962,7 +3014,8 @@ app.get('/chat', async (c) => {
 app.get('/chat/unread', async (c) => {
   const user = c.get('user')!;
   const state = await getChatReadState(c.env.DB, user.id);
-  return c.json(state);
+  const unreadMentions = await countUnreadMentions(c.env.DB, user.id, state.lastReadMessageId);
+  return c.json({ ...state, unreadMentions });
 });
 
 /**
@@ -2979,7 +3032,8 @@ app.post('/chat/read', async (c) => {
       ? Math.trunc(body.lastMessageId)
       : null;
   const state = await markChatRead(c.env.DB, user.id, lastMessageId);
-  return c.json(state);
+  const unreadMentions = await countUnreadMentions(c.env.DB, user.id, state.lastReadMessageId);
+  return c.json({ ...state, unreadMentions });
 });
 
 app.post('/chat/emojis', async (c) => {
@@ -3127,7 +3181,7 @@ app.post('/chat/messages', async (c) => {
   });
 
   await broadcastCampaignEvent(c.env, 'chat:message_created', { message }, user.id);
-  await notifyChatMentions(c.env, message, user.id);
+  await notifyChatMentions(c.env, message, user.id, safeExecutionContext(c));
   return c.json({ message });
 });
 
@@ -3306,7 +3360,7 @@ app.post('/chat/polls', async (c) => {
   }
 
   await broadcastCampaignEvent(c.env, 'chat:message_created', { message: payload }, user.id);
-  await notifyChatMentions(c.env, payload, user.id);
+  await notifyChatMentions(c.env, payload, user.id, safeExecutionContext(c));
   return c.json({ message: payload });
 });
 
@@ -3512,3 +3566,174 @@ registerBoardRoutes(app);
 registerCombatRoutes(app);
 
 export const onRequest = handle(app);
+
+// ============================================================================
+// Web Push: подписки браузеров, персональные настройки, тестовое уведомление
+// (migration 0017, отправка — src/lib/webpush.ts, адаптер — src/lib/push-events.ts)
+// ============================================================================
+
+function toPushPreferences(prefs: {
+  webPushEnabled: boolean;
+  mentionNotifications: boolean;
+  turnNotifications: boolean;
+  questNotifications: boolean;
+}): PushPreferences {
+  return {
+    webPushEnabled: prefs.webPushEnabled,
+    mentionNotifications: prefs.mentionNotifications,
+    turnNotifications: prefs.turnNotifications,
+    questNotifications: prefs.questNotifications,
+  };
+}
+
+function readPushBoolean(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value;
+  if (value === 1 || value === 0) return value === 1;
+  return undefined;
+}
+
+function trimUserAgent(raw: string | undefined | null): string | null {
+  const value = (raw ?? '').trim().slice(0, 240);
+  return value || null;
+}
+
+/** Публичный ключ отдаётся без авторизации: его читает и sw.js при переподписке. */
+app.get('/push/public-key', (c) => {
+  const publicKey = (c.env.VAPID_PUBLIC_KEY ?? '').trim();
+  return c.json({
+    publicKey: publicKey || null,
+    subject: (c.env.VAPID_SUBJECT ?? '').trim() || null,
+  });
+});
+
+app.use('/push/*', async (c, next) => {
+  const user = c.get('user');
+  if (!user) {
+    return c.json({ error: 'Необходима авторизация' }, 401);
+  }
+  await next();
+});
+
+/** Общий вид статуса: используется и в GET /push/status, и после подписки. */
+async function buildPushStatus(env: Env, userId: number) {
+  const [subscriptions, prefs, readState] = await Promise.all([
+    listPushSubscriptionsByUserIds(env.DB, [userId]),
+    getNotificationPreferences(env.DB, userId),
+    getChatReadState(env.DB, userId),
+  ]);
+  const unreadMentions = await countUnreadMentions(env.DB, userId, readState.lastReadMessageId);
+  const publicKey = (env.VAPID_PUBLIC_KEY ?? '').trim();
+  return {
+    publicKey: publicKey || null,
+    subscribed: subscriptions.length > 0,
+    devices: subscriptions.length,
+    // Нужно клиенту для синхронизации: «подписка в браузере есть, а в D1 нет».
+    endpoints: subscriptions.map((row) => row.endpoint),
+    preferences: toPushPreferences(prefs),
+    unreadMentions,
+  };
+}
+
+app.get('/push/status', async (c) => {
+  const user = c.get('user')!;
+  return c.json(await buildPushStatus(c.env, user.id));
+});
+
+/**
+ * Подписка устройства. Принимаем и `subscription.toJSON()`, и обёртку
+ * `{ subscription }`. Конфликт по endpoint обновляет строку (ON CONFLICT).
+ */
+app.post('/push/subscribe', async (c) => {
+  const user = c.get('user')!;
+  const body = await c.req
+    .json<{ subscription?: unknown; endpoint?: unknown; keys?: unknown }>()
+    .catch((): { subscription?: unknown } => ({}));
+  const raw = (body as { subscription?: unknown }).subscription ?? body;
+  if (!isPushSubscriptionJson(raw)) {
+    return c.json({ error: 'Некорректная подписка: нужны endpoint, keys.p256dh и keys.auth' }, 400);
+  }
+
+  const previousEndpoint =
+    typeof (body as Record<string, unknown>).previousEndpoint === 'string'
+      ? String((body as Record<string, unknown>).previousEndpoint)
+      : '';
+  if (previousEndpoint && previousEndpoint !== raw.endpoint) {
+    // Браузер пересоздал подписку: старая строка больше не нужна.
+    await deletePushSubscription(c.env.DB, user.id, previousEndpoint);
+  }
+
+  await upsertPushSubscription(c.env.DB, {
+    userId: user.id,
+    endpoint: raw.endpoint,
+    p256dh: raw.keys.p256dh,
+    auth: raw.keys.auth,
+    userAgent: trimUserAgent(c.req.header('User-Agent')),
+  });
+
+  return c.json({ ok: true, ...(await buildPushStatus(c.env, user.id)) });
+});
+
+app.post('/push/unsubscribe', async (c) => {
+  const user = c.get('user')!;
+  const body = await c.req
+    .json<Record<string, unknown>>()
+    .catch((): Record<string, unknown> => ({}));
+  const rawSubscription = body.subscription;
+  const candidate =
+    typeof body.endpoint === 'string'
+      ? body.endpoint
+      : rawSubscription && typeof rawSubscription === 'object'
+        ? String((rawSubscription as { endpoint?: unknown }).endpoint ?? '')
+        : '';
+  if (!candidate) {
+    return c.json({ error: 'Укажите endpoint подписки' }, 400);
+  }
+
+  const removed = await deletePushSubscription(c.env.DB, user.id, candidate);
+  return c.json({ ok: true, removed, ...(await buildPushStatus(c.env, user.id)) });
+});
+
+/** Тумблеры: «Упоминания», «Мой ход в бою», «Новые квесты» + общий выключатель. */
+app.patch('/push/preferences', async (c) => {
+  const user = c.get('user')!;
+  const body = await c.req
+    .json<Record<string, unknown>>()
+    .catch((): Record<string, unknown> => ({}));
+
+  const patch = {
+    webPushEnabled: readPushBoolean(body.webPushEnabled ?? body.web_push_enabled),
+    mentionNotifications: readPushBoolean(body.mentionNotifications ?? body.mention_notifications),
+    turnNotifications: readPushBoolean(body.turnNotifications ?? body.turn_notifications),
+    questNotifications: readPushBoolean(body.questNotifications ?? body.quest_notifications),
+  };
+
+  if (Object.values(patch).every((value) => value === undefined)) {
+    return c.json({ error: 'Нет ни одного тумблера для обновления' }, 400);
+  }
+
+  await updateNotificationPreferences(c.env.DB, user.id, patch);
+  return c.json({ ok: true, ...(await buildPushStatus(c.env, user.id)) });
+});
+
+/** Тестовое уведомление самому себе — проверка «доходит ли вообще». */
+app.post('/push/test', async (c) => {
+  const user = c.get('user')!;
+  if (!isPushConfigured(c.env)) {
+    return c.json(
+      { ok: false, error: 'Push не настроен: не задан секрет VAPID_PRIVATE_KEY' },
+      503
+    );
+  }
+  const result = await notifyUsers(
+    c.env,
+    [user.id],
+    {
+      title: 'Fraith',
+      body: 'Уведомления работают — упоминания придут сюда.',
+      url: '/?tab=chat',
+      tag: 'push-test',
+    },
+    { channel: 'mention', urgency: 'normal', ttl: 600 }
+  );
+  return c.json({ ok: result.sent > 0, result });
+});

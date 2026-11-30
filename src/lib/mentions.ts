@@ -196,3 +196,34 @@ export function buildMentionRegex(candidates: MentionCandidate[]): RegExp | null
 
   return new RegExp(`@(?:${alternatives})(?![\\p{L}\\p{N}_.-])`, 'giu');
 }
+
+/**
+ * «Сырые» упоминания вида `@login` (без пробелов) в тексте.
+ *
+ * Отличия от `resolveMentionUserIds`: эта функция ничего не знает о
+ * пользователях и не пытается сопоставить имя из списка участников. Она нужна
+ * как независимый от списка слой: воркер дополнительно резолвит найденные
+ * логины напрямую в БД (`resolveUsernamesToIds`), поэтому упоминание сработает
+ * даже если участник почему-то не попал в список кандидатов.
+ *
+ * Правила:
+ *  - перед `@` не должно быть буквы, цифры, `_`, `.` или `-`, поэтому
+ *    `dm@example.com` адресом почты остаётся и упоминанием не считается;
+ *  - допускаются буквы (в т.ч. кириллица), цифры, `_`, `.`, `-`;
+ *  - хвостовые точки/дефисы отбрасываются (`@player1.` → `player1`).
+ */
+export function extractMentions(text: string): string[] {
+  if (!text || !text.includes('@')) return [];
+  const pattern = /(^|[^\p{L}\p{N}_.-])@([\p{L}\p{N}_.-]{1,40})/gu;
+  const found: string[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(pattern)) {
+    const raw = (match[2] ?? '').replace(/[.-]+$/u, '');
+    if (!raw) continue;
+    const key = raw.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    found.push(raw);
+  }
+  return found;
+}
