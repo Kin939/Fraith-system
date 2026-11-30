@@ -99,6 +99,7 @@ const main = async () => {
   console.log('\n== доступ к компендиуму ==');
   const initial = await asP1('/compendium');
   check('игрок читает компендиум', initial.status === 200 && Array.isArray(initial.body.custom));
+  check('в ответе есть выбор игроков (builds)', Array.isArray(initial.body.builds));
   const playerCreate = await asP1('/dm/compendium', {
     method: 'POST',
     body: JSON.stringify({ kind: 'artifact', name: 'Нельзя' }),
@@ -196,6 +197,18 @@ const main = async () => {
   });
   check('пустой ключ отклонён (400)', badToggle.status === 400, badToggle.status);
 
+  const raceToggle = await asDm('/compendium/obtained', {
+    method: 'PATCH',
+    body: JSON.stringify({ kind: 'race', entryKey: `custom:${raceId}`, obtained: true }),
+  });
+  check('у расс нет статуса «получено» (400)', raceToggle.status === 400, raceToggle.status);
+
+  const backgroundToggle = await asDm('/compendium/obtained', {
+    method: 'PATCH',
+    body: JSON.stringify({ kind: 'background', entryKey: 'static:acolyte', obtained: true }),
+  });
+  check('у предысторий нет статуса «получено» (400)', backgroundToggle.status === 400, backgroundToggle.status);
+
   console.log('\n== конструктор персонажа ==');
   const buildP1 = await asP1('/builds/1');
   check('игрок читает свой конструктор', buildP1.status === 200 && buildP1.body.build?.level >= 1);
@@ -232,6 +245,15 @@ const main = async () => {
   const reread = await asP1('/builds/1');
   check('конструктор читается после записи', reread.body.build?.raceKey === 'static:human');
 
+  const afterSave = await asP1('/compendium');
+  const p1Selection = (afterSave.body.builds ?? []).find((row) => row.playerId === 1);
+  check('выбор расы виден в компендиуме', p1Selection?.raceKey === 'static:human', p1Selection);
+  check(
+    'выбор предыстории виден в компендиуме',
+    p1Selection?.backgroundKey === 'static:soldier',
+    p1Selection
+  );
+
   const clamped = await asP1('/builds/1', {
     method: 'PUT',
     body: JSON.stringify({ classKey: 'fighter', level: 99 }),
@@ -256,6 +278,14 @@ const main = async () => {
     }),
   });
   check('конструктор очищается', reset.status === 200 && reset.body.build?.classKey === null);
+
+  const afterReset = await asP1('/compendium');
+  const clearedSelection = (afterReset.body.builds ?? []).find((row) => row.playerId === 1);
+  check(
+    'после очистки выбора расы нет',
+    !clearedSelection?.raceKey && !clearedSelection?.backgroundKey,
+    clearedSelection
+  );
 
   console.log('\n== уборка ==');
   for (const id of [artifactId, raceId, backgroundId]) {

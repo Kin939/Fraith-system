@@ -8,6 +8,7 @@ import {
   Pencil,
   ScrollText,
   Trash2,
+  UserRound,
 } from 'lucide-react';
 import type { CompendiumEntry, CompendiumKind } from '../../lib/compendium';
 import { isHomebrewSource } from '../../lib/compendium';
@@ -53,6 +54,8 @@ interface CompendiumCardProps {
   isDm: boolean;
   expanded: boolean;
   busy: boolean;
+  /** Кто выбрал расу/предысторию в конструкторе (только для этих видов). */
+  selectedBy: Array<{ playerId: number; label: string }>;
   onToggleExpand: () => void;
   onToggleObtained: () => void;
   onEdit: () => void;
@@ -65,6 +68,7 @@ export const CompendiumCard: React.FC<CompendiumCardProps> = ({
   isDm,
   expanded,
   busy,
+  selectedBy,
   onToggleExpand,
   onToggleObtained,
   onEdit,
@@ -119,33 +123,35 @@ export const CompendiumCard: React.FC<CompendiumCardProps> = ({
         </button>
 
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleObtained}
-            disabled={!isDm || busy}
-            title={
-              isDm
-                ? entry.obtained
-                  ? 'Снять отметку «получено»'
-                  : 'Отметить как полученное'
-                : 'Статус «получено» отмечает только Мастер'
-            }
-            aria-label={entry.obtained ? 'Получено' : 'Не получено'}
-            className={`h-8 px-2 flex items-center gap-1.5 border text-xs transition-colors ${
-              entry.obtained
-                ? 'border-positive/60 text-positive bg-positive/10'
-                : 'border-border text-muted hover:text-text'
-            } ${isDm ? 'cursor-pointer' : 'cursor-not-allowed opacity-80'}`}
-          >
-            {entry.obtained ? (
-              <Check className="w-3.5 h-3.5" strokeWidth={2} />
-            ) : isDm ? (
-              <Circle className="w-3.5 h-3.5" strokeWidth={1.5} />
-            ) : (
-              <Lock className="w-3.5 h-3.5" strokeWidth={1.5} />
-            )}
-            <span className="hidden sm:inline">{entry.obtained ? 'Получено' : 'Не получено'}</span>
-          </button>
+          {kind === 'artifact' ? (
+            <button
+              type="button"
+              onClick={onToggleObtained}
+              disabled={!isDm || busy}
+              title={
+                isDm
+                  ? entry.obtained
+                    ? 'Снять отметку «получено»'
+                    : 'Отметить как полученное'
+                  : 'Статус «получено» отмечает только Мастер'
+              }
+              aria-label={entry.obtained ? 'Получено' : 'Не получено'}
+              className={`h-8 px-2 flex items-center gap-1.5 border text-xs transition-colors ${
+                entry.obtained
+                  ? 'border-positive/60 text-positive bg-positive/10'
+                  : 'border-border text-muted hover:text-text'
+              } ${isDm ? 'cursor-pointer' : 'cursor-not-allowed opacity-80'}`}
+            >
+              {entry.obtained ? (
+                <Check className="w-3.5 h-3.5" strokeWidth={2} />
+              ) : isDm ? (
+                <Circle className="w-3.5 h-3.5" strokeWidth={1.5} />
+              ) : (
+                <Lock className="w-3.5 h-3.5" strokeWidth={1.5} />
+              )}
+              <span className="hidden sm:inline">{entry.obtained ? 'Получено' : 'Не получено'}</span>
+            </button>
+          ) : null}
           {isDm && entry.isCustom ? (
             <>
               <button
@@ -180,6 +186,22 @@ export const CompendiumCard: React.FC<CompendiumCardProps> = ({
         </div>
       </header>
 
+      {kind !== 'artifact' && selectedBy.length > 0 ? (
+        <div className="px-4 pb-3 -mt-1 flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-muted">Выбрана:</span>
+          {selectedBy.map((player) => (
+            <span
+              key={player.playerId}
+              className="h-6 px-2 inline-flex items-center gap-1 border border-primary/50 bg-primary/10 text-[11px] text-text"
+              title={`${player.label} выбрал(а) это в конструкторе персонажа`}
+            >
+              <UserRound className="w-3 h-3" strokeWidth={1.6} />
+              {player.label}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
       {details.length > 0 ? (
         <div className="px-4 pb-3 flex flex-wrap gap-x-4 gap-y-1">
           {details.map((row) => (
@@ -207,7 +229,7 @@ export const CompendiumCard: React.FC<CompendiumCardProps> = ({
               ))}
             </ul>
           ) : null}
-          {entry.obtained && entry.obtainedAt ? (
+          {kind === 'artifact' && entry.obtained && entry.obtainedAt ? (
             <p className="font-mono text-[10px] text-muted">
               Отмечено Мастером: {entry.obtainedAt}
             </p>

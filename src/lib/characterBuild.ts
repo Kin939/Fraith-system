@@ -85,6 +85,18 @@ export function normalizeBuild(raw: unknown, playerId: PlayerId): CharacterBuild
   };
 }
 
+/**
+ * Кто из игроков выбрал расу/предысторию — для вкладок «Рассы» и
+ * «Предыстории»: вместо «получено» там показывается автор выбора.
+ */
+export interface CharacterBuildSelection {
+  playerId: PlayerId;
+  classKey: string | null;
+  level: number;
+  raceKey: string | null;
+  backgroundKey: string | null;
+}
+
 export function buildHasContent(build: CharacterBuild): boolean {
   return Boolean(build.classKey || build.raceKey || build.backgroundKey);
 }

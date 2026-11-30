@@ -1,5 +1,17 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, CircleDashed, Loader2, Plus, RefreshCw, Search } from 'lucide-react';
+import {
+  ArrowDownAZ,
+  ArrowUpAZ,
+  CheckCircle2,
+  CircleDashed,
+  Gem,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  UserRoundCheck,
+  UserRoundX,
+} from 'lucide-react';
 import { CompendiumCard } from '../components/compendium/CompendiumCard';
 import { CompendiumEditor } from '../components/compendium/CompendiumEditor';
 import { apiFetch } from '../lib/api';
@@ -14,14 +26,79 @@ import {
 } from '../lib/compendium';
 import { filterCompendiumResponse, loadStaticCompendium } from '../lib/compendiumData';
 import { useCampaignStore } from '../lib/store';
+import type { PlayerId } from '../lib/types';
 
-type StatusFilter = 'all' | 'obtained' | 'missing';
+type EntryFilter = 'all' | 'obtained' | 'missing' | 'selected' | 'free';
+type ArtifactSort = 'name' | 'name-desc' | 'rarity' | 'obtained' | 'source';
 
-const STATUS_FILTERS: Array<{ id: StatusFilter; label: string }> = [
+const ARTIFACT_FILTERS: Array<{ id: EntryFilter; label: string }> = [
   { id: 'all', label: 'Все' },
   { id: 'obtained', label: 'Получено' },
   { id: 'missing', label: 'Не получено' },
 ];
+
+const SELECTION_FILTERS: Array<{ id: EntryFilter; label: string }> = [
+  { id: 'all', label: 'Все' },
+  { id: 'selected', label: 'Выбраны' },
+  { id: 'free', label: 'Не выбраны' },
+];
+
+const ARTIFACT_SORTS: Array<{ id: ArtifactSort; label: string }> = [
+  { id: 'name', label: 'Название: А–Я' },
+  { id: 'name-desc', label: 'Название: Я–А' },
+  { id: 'rarity', label: 'Редкость: сильнейшие сверху' },
+  { id: 'obtained', label: 'Сначала полученные' },
+  { id: 'source', label: 'Источник' },
+];
+
+/** Порядок редкостей для сортировки артефактов (сильные — выше). */
+const RARITY_RANK: Array<[string, number]> = [
+  ['артефакт', 6],
+  ['artifact', 6],
+  ['легендарн', 5],
+  ['legendary', 5],
+  ['очень редк', 4],
+  ['very rare', 4],
+  ['редк', 3],
+  ['rare', 3],
+  ['необычн', 2],
+  ['uncommon', 2],
+  ['обычн', 1],
+  ['common', 1],
+];
+
+function rarityRank(entry: CompendiumEntry): number {
+  const haystack = `${String(entry.details?.rarity ?? '')} ${entry.subtitle}`.toLowerCase();
+  for (const [needle, rank] of RARITY_RANK) {
+    if (haystack.includes(needle)) return rank;
+  }
+  return 0;
+}
+
+function sortEntries(entries: CompendiumEntry[], sort: ArtifactSort): CompendiumEntry[] {
+  const list = [...entries];
+  switch (sort) {
+    case 'name-desc':
+      return list.sort((a, b) => b.name.localeCompare(a.name, 'ru'));
+    case 'rarity':
+      return list.sort(
+        (a, b) => rarityRank(b) - rarityRank(a) || a.name.localeCompare(b.name, 'ru')
+      );
+    case 'obtained':
+      return list.sort(
+        (a, b) => Number(b.obtained) - Number(a.obtained) || a.name.localeCompare(b.name, 'ru')
+      );
+    case 'source':
+      return list.sort(
+        (a, b) =>
+          (a.source || 'Я').localeCompare(b.source || 'Я', 'ru') ||
+          a.name.localeCompare(b.name, 'ru')
+      );
+    case 'name':
+    default:
+      return list.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  }
+}
 
 interface CompendiumPageProps {
   kind: CompendiumKind;
@@ -29,14 +106,19 @@ interface CompendiumPageProps {
 
 /**
  * Общая страница трёх вкладок компендиума: «Артефакты», «Рассы»,
- * «Предыстории». Контент — справочник dnd.su + записи Мастера; статус
- * «получено» отмечает только Мастер.
+ * «Предыстории». Контент — справочник dnd.su + записи Мастера.
+ *
+ * У артефактов есть сортировка и статус «получено» (ставит только Мастер).
+ * У расс и предысторий статуса нет: показывается, кто из игроков выбрал
+ * запись в конструкторе персонажа (и ничего, если не выбрал никто).
  */
 export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
   const user = useCampaignStore((s) => s.user);
   const pushToast = useCampaignStore((s) => s.pushToast);
+  const charactersById = useCampaignStore((s) => s.charactersById);
   const meta = COMPENDIUM_META[kind];
   const isDm = user?.role === 'dm';
+  const isArtifact = kind === 'artifact';
 
   const [staticEntries, setStaticEntries] = useState<CompendiumEntry[]>([]);
   const [response, setResponse] = useState<CompendiumResponse>({ custom: [], obtained: [] });
@@ -44,7 +126,8 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [entryFilter, setEntryFilter] = useState<EntryFilter>('all');
+  const [artifactSort, setArtifactSort] = useState<ArtifactSort>('name');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -71,7 +154,13 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
 
   const loadServer = useCallback(() => {
     apiFetch<CompendiumResponse>('/api/compendium')
-      .then((data) => setResponse({ custom: data.custom ?? [], obtained: data.obtained ?? [] }))
+      .then((data) =>
+        setResponse({
+          custom: data.custom ?? [],
+          obtained: data.obtained ?? [],
+          builds: data.builds ?? [],
+        })
+      )
       .catch((err) => {
         setError((prev) => prev ?? (err instanceof Error ? err.message : 'Ошибка загрузки'));
       });
@@ -81,15 +170,21 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
   useEffect(() => loadServer(), [loadServer]);
 
   useEffect(() => {
-    const onUpdated = () => loadServer();
-    window.addEventListener('fraith:compendium-updated', onUpdated);
-    return () => window.removeEventListener('fraith:compendium-updated', onUpdated);
+    const onCompendiumUpdated = () => loadServer();
+    // Игрок сохранил конструктора → состав «кто какую расу выбрал» изменился.
+    const onBuildUpdated = () => loadServer();
+    window.addEventListener('fraith:compendium-updated', onCompendiumUpdated);
+    window.addEventListener('fraith:build-updated', onBuildUpdated);
+    return () => {
+      window.removeEventListener('fraith:compendium-updated', onCompendiumUpdated);
+      window.removeEventListener('fraith:build-updated', onBuildUpdated);
+    };
   }, [loadServer]);
 
   useEffect(() => {
     setExpandedKey(null);
     setQuery('');
-    setStatusFilter('all');
+    setEntryFilter('all');
   }, [kind]);
 
   const entries = useMemo(() => {
@@ -97,16 +192,48 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
     return mergeCompendium(staticEntries, scoped.custom, scoped.obtained);
   }, [response, kind, staticEntries]);
 
+  /** entryKey → игроки, выбравшие запись в конструкторе. */
+  const selectionsByKey = useMemo(() => {
+    const map = new Map<string, Array<{ playerId: number; label: string }>>();
+    const selectedField = kind === 'race' ? 'raceKey' : kind === 'background' ? 'backgroundKey' : null;
+    if (!selectedField) return map;
+    for (const build of response.builds ?? []) {
+      const key = build[selectedField];
+      if (!key) continue;
+      const character = charactersById[build.playerId as PlayerId];
+      const name = (character?.characterName ?? '').trim();
+      const label = name || `Игрок ${build.playerId}`;
+      const list = map.get(key) ?? [];
+      if (!list.some((item) => item.playerId === build.playerId)) {
+        list.push({ playerId: build.playerId, label });
+      }
+      map.set(key, list);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.playerId - b.playerId);
+    }
+    return map;
+  }, [kind, response.builds, charactersById]);
+
+  const isEmptySelection = (entry: CompendiumEntry) =>
+    (selectionsByKey.get(entry.key)?.length ?? 0) === 0;
+  const selectedCount = entries.filter((entry) => !isEmptySelection(entry)).length;
   const obtainedCount = entries.filter((entry) => entry.obtained).length;
 
   const visible = useMemo(() => {
     const matched = entries.filter((entry) => {
-      if (statusFilter === 'obtained' && !entry.obtained) return false;
-      if (statusFilter === 'missing' && entry.obtained) return false;
+      if (isArtifact) {
+        if (entryFilter === 'obtained' && !entry.obtained) return false;
+        if (entryFilter === 'missing' && entry.obtained) return false;
+      } else {
+        const taken = (selectionsByKey.get(entry.key)?.length ?? 0) > 0;
+        if (entryFilter === 'selected' && !taken) return false;
+        if (entryFilter === 'free' && taken) return false;
+      }
       return compendiumMatches(entry, deferredQuery);
     });
-    return matched;
-  }, [deferredQuery, entries, statusFilter]);
+    return isArtifact ? sortEntries(matched, artifactSort) : matched;
+  }, [artifactSort, deferredQuery, entries, entryFilter, isArtifact, selectionsByKey]);
 
   const handleToggleObtained = async (entry: CompendiumEntry) => {
     if (!isDm) {
@@ -126,7 +253,11 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
           body: JSON.stringify({ kind, entryKey: entry.key, obtained: !entry.obtained }),
         }
       );
-      setResponse({ custom: data.custom ?? [], obtained: data.obtained ?? [] });
+      setResponse({
+        custom: data.custom ?? [],
+        obtained: data.obtained ?? [],
+        builds: data.builds ?? [],
+      });
       pushToast({
         title: entry.obtained ? 'Отметка снята' : 'Отмечено как полученное',
         message: entry.name,
@@ -152,7 +283,11 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
       const data = await apiFetch<CompendiumResponse>(`/api/dm/compendium/${entry.id}`, {
         method: 'DELETE',
       });
-      setResponse({ custom: data.custom ?? [], obtained: data.obtained ?? [] });
+      setResponse({
+        custom: data.custom ?? [],
+        obtained: data.obtained ?? [],
+        builds: data.builds ?? [],
+      });
       pushToast({ title: 'Запись удалена', message: entry.name, variant: 'info' });
     } catch (err) {
       pushToast({
@@ -165,6 +300,8 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
     }
   };
 
+  const filters = isArtifact ? ARTIFACT_FILTERS : SELECTION_FILTERS;
+
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
@@ -172,12 +309,17 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
           <div className="flex items-baseline gap-3 flex-wrap">
             <h1 className="font-medium text-2xl text-text">{meta.title}</h1>
             <span className="font-mono text-xs text-muted tabular-nums">
-              Получено {obtainedCount} из {entries.length}
+              {isArtifact
+                ? `Получено ${obtainedCount} из ${entries.length}`
+                : `Выбрано игроками ${selectedCount} из ${entries.length}`}
             </span>
           </div>
           <p className="text-xs text-secondary mt-1">
-            Справочник dnd.su и записи Мастера. Статус «получено» отмечает только Мастер —
-            игроки видят его на этой странице и больше нигде.
+            {isArtifact
+              ? 'Справочник dnd.su и записи Мастера. Статус «получено» отмечает только Мастер — игроки видят его на этой странице.'
+              : `Справочник dnd.su и записи Мастера. Здесь видно, кто из игроков выбрал ${
+                  kind === 'race' ? 'расу' : 'предысторию'
+                } в конструкторе персонажа; если не выбрал никто — отметки нет.`}
           </p>
         </div>
 
@@ -223,14 +365,42 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
             aria-label={meta.searchPlaceholder}
           />
         </div>
+
+        {isArtifact ? (
+          <label className="flex items-center gap-2">
+            <span className="sr-only">Сортировка артефактов</span>
+            <span className="text-muted" aria-hidden="true">
+              {artifactSort === 'name-desc' ? (
+                <ArrowUpAZ className="w-4 h-4" strokeWidth={1.5} />
+              ) : artifactSort === 'rarity' ? (
+                <Gem className="w-4 h-4" strokeWidth={1.5} />
+              ) : (
+                <ArrowDownAZ className="w-4 h-4" strokeWidth={1.5} />
+              )}
+            </span>
+            <select
+              className="anime-input h-9 py-0"
+              value={artifactSort}
+              onChange={(event) => setArtifactSort(event.target.value as ArtifactSort)}
+              title="Сортировка артефактов"
+            >
+              {ARTIFACT_SORTS.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+
         <div className="flex items-center gap-1">
-          {STATUS_FILTERS.map((filter) => {
-            const active = statusFilter === filter.id;
+          {filters.map((filter) => {
+            const active = entryFilter === filter.id;
             return (
               <button
                 key={filter.id}
                 type="button"
-                onClick={() => setStatusFilter(filter.id)}
+                onClick={() => setEntryFilter(filter.id)}
                 className={`h-9 px-3 flex items-center gap-1.5 border text-xs transition-colors ${
                   active
                     ? 'border-primary/60 bg-primary/15 text-text'
@@ -241,6 +411,10 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
                   <CheckCircle2 className="w-3.5 h-3.5" strokeWidth={1.5} />
                 ) : filter.id === 'missing' ? (
                   <CircleDashed className="w-3.5 h-3.5" strokeWidth={1.5} />
+                ) : filter.id === 'selected' ? (
+                  <UserRoundCheck className="w-3.5 h-3.5" strokeWidth={1.5} />
+                ) : filter.id === 'free' ? (
+                  <UserRoundX className="w-3.5 h-3.5" strokeWidth={1.5} />
                 ) : null}
                 {filter.label}
               </button>
@@ -272,6 +446,7 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
               isDm={Boolean(isDm)}
               expanded={expandedKey === entry.key}
               busy={busyKey === entry.key}
+              selectedBy={selectionsByKey.get(entry.key) ?? []}
               onToggleExpand={() =>
                 setExpandedKey((prev) => (prev === entry.key ? null : entry.key))
               }
@@ -298,7 +473,14 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
             setEditorOpen(false);
             setEditing(null);
           }}
-          onSaved={(data) => setResponse({ custom: data.custom ?? [], obtained: data.obtained ?? [] })}
+          onSaved={(data) => {
+            setResponse({
+              custom: data.custom ?? [],
+              obtained: data.obtained ?? [],
+              builds: data.builds ?? [],
+            });
+            loadServer();
+          }}
         />
       ) : null}
     </div>
