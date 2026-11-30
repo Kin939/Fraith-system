@@ -8,5 +8,4 @@ dist/
 .DS_Store
 *.log
 *.tsbuildinfo
-scripts/sync-dndsu-compendium.trigger
 public/data/compendium/_sync-report.json
