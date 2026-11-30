@@ -924,12 +924,16 @@ const HOMEBREW_ARCHETYPES = {
   208: ["Орден аватаров", "Орден бессмертных", "Орден Ву Дзень", "Орден душевного клинка", "Орден кочевников", "Орден пробуждённых"],
   202: ["Духовный страж", "Зов полтергейста", "Сущность призрака"],
   401: ["Археолог", "Естествоиспытатель", "Врач", "Тактик", "Следователь", "Психолог", "Рунописец", "Философ"],
-  419: ["Гоблинский язык", "Инфернальный язык"],
+  419: [],
   389: ["Воин духа", "Дикое сердце", "Знахарь", "Связующий проклятия"],
 };
 
 const SUBCLASS_HEADING_RE =
-  /специализац|архетип|подкласс|традици|братств|домен|круг|коллег|орден|школ|стихийн|течени/i;
+  /специализац|архетип|подкласс|традици|братств|домен|круг|коллег|орден|школ|стихийн|течени|тотем|трин|созвезд|астеризм|дисциплин|академи/i;
+
+/** Слова, по которым узнаём умение, открывающее архетип. */
+const SUBCLASS_INTRO_RE =
+  /специализац|архетип|подкласс|традици|братств|домен|круг|коллег|орден|школ|течени|путь|трин|созвезд|астеризм|тотем|дисциплин|дискурс|академи|культ|сущност/i;
 
 /** Сколько пометок «N-й уровень» внутри блока. */
 function countLevelMarkers(body) {
@@ -974,14 +978,56 @@ function collectLevelFeatures(body) {
   return [...collected.values()];
 }
 
+/** Название группы архетипов без служебных приписок и КАПСа. */
+function cleanSubclassTitle(raw) {
+  let value = collapse(String(raw ?? ''))
+    .replace(/^опциональное правило\s*[:.\-–]\s*/i, '')
+    .replace(/\s+(алхимика|класса|.*класса|.*архетипа)$/i, '')
+    .trim();
+  if (!value) return 'Подкласс';
+  if (value === value.toUpperCase() && value.length > 3) {
+    value = value.charAt(0) + value.slice(1).toLowerCase();
+  }
+  return truncate(value, 60);
+}
+
+/**
+ * Уровень, с которого класс получает архетип. У homebrew он разный: у
+ * звездочёта «Звёздный трин» с 1-го, у алхимика «Специализация» со 2-го,
+ * у воина «Воинский архетип» с 3-го. Раньше всем подставляли 3.
+ */
+function detectSubclassLevel(html, features, subclasses, subclassTitle) {
+  const title = collapse(subclassTitle).toLowerCase();
+  const titleWords = title.split(/[^а-яёa-z0-9]+/).filter((word) => word.length >= 4);
+
+  const intro = features.filter((feature) => {
+    const name = feature.name.toLowerCase();
+    if (/увеличение характеристик|боевой стиль|использование заклинаний/i.test(name)) return false;
+    return SUBCLASS_INTRO_RE.test(name) || titleWords.some((word) => name.includes(word));
+  });
+  if (intro.length > 0) {
+    const level = Math.min(...intro.map((feature) => feature.level));
+    if (level >= 1 && level <= 5) return level;
+  }
+
+  const tableHit = parseLevelTable(html).find((row) => {
+    const cell = collapse(row.last ?? '');
+    return /умение (?:специализации|архетипа|традиции|ордена)|специализац|архетип|традици|орден|трин|тотем|дисциплин/i.test(cell);
+  });
+  if (tableHit) return tableHit.level;
+
+  const levels = subclasses.flatMap((item) => item.features.map((feature) => feature.level));
+  if (levels.length > 0) return Math.min(...levels);
+  return 3;
+}
+
 /** Архетипы: всё, что идёт после раздела «Специализации/Архетипы/…». */
 function collectSubclasses(body, slug) {
   const sections = headingSections(body, 'h3');
   const groupIndex = sections.findIndex((section) => SUBCLASS_HEADING_RE.test(section.title));
   if (groupIndex < 0) return { subclassTitle: 'Подкласс', subclasses: [] };
   const group = sections[groupIndex];
-  const subclassTitle =
-    collapse(group.title.replace(/\s+(алхимика|класса|.*класса|.*архетипа)$/i, '')) || 'Подкласс';
+  const subclassTitle = cleanSubclassTitle(group.title);
 
   // Архетип — самостоятельный блок: внутри несколько особенностей с уровнями.
   // Одиночные «N-й уровень» встречаются у классовых умений, их не берём.
@@ -1035,10 +1081,7 @@ async function loadHomebrewClass(link) {
   }
   features = features.sort((a, b) => a.level - b.level || a.name.localeCompare(b.name, 'ru'));
 
-  const subclassLevels = subclasses
-    .flatMap((item) => item.features.map((feature) => feature.level))
-    .filter((level) => level > 1);
-  const subclassLevel = subclassLevels.length ? Math.min(...subclassLevels) : 3;
+  const subclassLevel = detectSubclassLevel(html, features, subclasses, subclassTitle);
 
   const proficiencies = readProficiencyBlock(text);
   const savesRaw = cleanProficiency(proficiencies['спасброски']) || readField(html, text, ['Спасброски'], 60);
