@@ -8,10 +8,21 @@
 
 import type { PlayerId } from './types';
 
+/** Один класс персонажа: основа мультикласса. */
+export interface BuildClass {
+  classKey: string;
+  subclassKey: string | null;
+  level: number;
+}
+
 export interface CharacterBuild {
   playerId: PlayerId;
+  /** Классы персонажа: первый — основной, остальные добавлены мультиклассом. */
+  classes: BuildClass[];
+  /** Проекция `classes[0]` — для листа и старых потребителей. */
   classKey: string | null;
   subclassKey: string | null;
+  /** Суммарный уровень персонажа по всем классам. */
   level: number;
   raceKey: string | null;
   backgroundKey: string | null;
@@ -23,10 +34,13 @@ export interface CharacterBuild {
 
 export const MIN_LEVEL = 1;
 export const MAX_LEVEL = 20;
+/** Сколько классов можно взять: основной + три мультикласса. */
+export const MAX_CLASSES = 4;
 
 export function emptyBuild(playerId: PlayerId): CharacterBuild {
   return {
     playerId,
+    classes: [],
     classKey: null,
     subclassKey: null,
     level: 1,
@@ -36,6 +50,87 @@ export function emptyBuild(playerId: PlayerId): CharacterBuild {
     updatedBy: null,
     updatedAt: null,
   };
+}
+
+/** Список классов из произвольного JSON: чистим, дедуп, ограничиваем. */
+export function normalizeClasses(raw: unknown): BuildClass[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BuildClass[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as Partial<BuildClass>;
+    const classKey = normalizeKey(entry.classKey);
+    if (!classKey) continue;
+    if (out.some((row) => row.classKey === classKey)) continue;
+    out.push({
+      classKey,
+      subclassKey: normalizeKey(entry.subclassKey),
+      level: clampLevel(Number(entry.level ?? MIN_LEVEL)),
+    });
+    if (out.length >= MAX_CLASSES) break;
+  }
+  return out;
+}
+
+/** Классы из входа API: новый список либо старые плоские поля. */
+export function classesFromInput(input: {
+  classes?: unknown;
+  classKey?: string | null;
+  subclassKey?: string | null;
+  level?: number;
+}): BuildClass[] {
+  const list = normalizeClasses(input.classes);
+  if (list.length > 0) return list;
+  const classKey = normalizeKey(input.classKey);
+  if (!classKey) return [];
+  return [
+    {
+      classKey,
+      subclassKey: normalizeKey(input.subclassKey),
+      level: clampLevel(Number(input.level ?? MIN_LEVEL)),
+    },
+  ];
+}
+
+/** Суммарный уровень персонажа (для бонуса мастерства и листа). */
+export function totalLevel(classes: BuildClass[]): number {
+  if (classes.length === 0) return MIN_LEVEL;
+  const sum = classes.reduce((acc, row) => acc + clampLevel(row.level), 0);
+  return Math.max(MIN_LEVEL, Math.min(MAX_LEVEL, sum));
+}
+
+/** Собирает билд с новым списком классов и синхронными проекциями. */
+export function withClasses(build: CharacterBuild, classes: BuildClass[]): CharacterBuild {
+  const next = normalizeClasses(classes);
+  return {
+    ...build,
+    classes: next,
+    classKey: next[0]?.classKey ?? null,
+    subclassKey: next[0]?.subclassKey ?? null,
+    level: totalLevel(next),
+  };
+}
+
+/** Сколько уровней ещё можно отдать другим классам. */
+export function remainingLevels(classes: BuildClass[], exceptIndex: number): number {
+  const used = classes.reduce(
+    (acc, row, index) => (index === exceptIndex ? acc : acc + clampLevel(row.level)),
+    0
+  );
+  return Math.max(1, MAX_LEVEL - used);
+}
+
+/** Человекочитаемая запись классов: «Воин 5 / Плут 2». */
+export function describeClasses(
+  classes: BuildClass[],
+  nameOf: (classKey: string) => string | null
+): string {
+  return classes
+    .map((row) => {
+      const name = nameOf(row.classKey) ?? row.classKey;
+      return `${name} ${clampLevel(row.level)}`;
+    })
+    .join(' / ');
 }
 
 export function clampLevel(level: number): number {
@@ -71,12 +166,14 @@ function normalizeKey(value: unknown, maxLen = 60): string | null {
 
 export function normalizeBuild(raw: unknown, playerId: PlayerId): CharacterBuild {
   const source = (raw ?? {}) as Partial<CharacterBuild>;
-  const level = clampLevel(Number(source.level ?? MIN_LEVEL));
+  // Старые записи хранят один класс в плоских полях — переносим их в список.
+  const classes = classesFromInput(source);
   return {
     playerId,
-    classKey: normalizeKey(source.classKey),
-    subclassKey: normalizeKey(source.subclassKey),
-    level,
+    classes,
+    classKey: classes[0]?.classKey ?? null,
+    subclassKey: classes[0]?.subclassKey ?? null,
+    level: totalLevel(classes),
     raceKey: normalizeKey(source.raceKey),
     backgroundKey: normalizeKey(source.backgroundKey),
     choices: normalizeChoices(source.choices),
@@ -98,11 +195,12 @@ export interface CharacterBuildSelection {
 }
 
 export function buildHasContent(build: CharacterBuild): boolean {
-  return Boolean(build.classKey || build.raceKey || build.backgroundKey);
+  return Boolean(build.classes.length > 0 || build.raceKey || build.backgroundKey);
 }
 
 /** Черновик для сохранения: без служебных полей. */
 export interface CharacterBuildInput {
+  classes: BuildClass[];
   classKey: string | null;
   subclassKey: string | null;
   level: number;
@@ -112,10 +210,12 @@ export interface CharacterBuildInput {
 }
 
 export function toBuildInput(build: CharacterBuild): CharacterBuildInput {
+  const classes = normalizeClasses(build.classes);
   return {
-    classKey: build.classKey,
-    subclassKey: build.subclassKey,
-    level: clampLevel(build.level),
+    classes,
+    classKey: classes[0]?.classKey ?? null,
+    subclassKey: classes[0]?.subclassKey ?? null,
+    level: totalLevel(classes),
     raceKey: build.raceKey,
     backgroundKey: build.backgroundKey,
     choices: normalizeChoices(build.choices),

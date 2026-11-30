@@ -117,6 +117,20 @@ async function ensureUsersColumns(db: D1Database): Promise<void> {
   }
 }
 
+/** Мультикласс: список классов персонажа (появился позже плоских колонок). */
+async function ensureCharacterBuildColumns(db: D1Database): Promise<void> {
+  const { results } = await db
+    .prepare(`PRAGMA table_info(character_builds)`)
+    .all<{ name: string }>();
+  const existingCols = new Set(results.map((r) => r.name));
+
+  if (!existingCols.has('classes_json')) {
+    await db
+      .prepare(`ALTER TABLE character_builds ADD COLUMN classes_json TEXT NOT NULL DEFAULT '[]'`)
+      .run();
+  }
+}
+
 async function ensureQuestStyleColumns(db: D1Database): Promise<void> {
   const { results } = await db
     .prepare(`PRAGMA table_info(quests)`)
@@ -650,6 +664,7 @@ async function runBootstrap(db: D1Database): Promise<void> {
       level INTEGER NOT NULL DEFAULT 1,
       race_key TEXT,
       background_key TEXT,
+      classes_json TEXT NOT NULL DEFAULT '[]',
       choices_json TEXT NOT NULL DEFAULT '{}',
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -823,6 +838,7 @@ async function runBootstrap(db: D1Database): Promise<void> {
   await ensureBoardColumns(db);
   await ensureNpcSheetColumns(db);
   await ensureCombatNpcParticipants(db);
+  await ensureCharacterBuildColumns(db);
 
   const existingUser = await db
     .prepare(`SELECT id FROM users LIMIT 1`)

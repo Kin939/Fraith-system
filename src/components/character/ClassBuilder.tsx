@@ -4,17 +4,25 @@ import {
   Check,
   ChevronDown,
   Loader2,
+  Plus,
   Save,
   Sparkles,
+  Trash2,
   Undo2,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import {
+  MAX_CLASSES,
+  MAX_LEVEL,
   buildHasContent,
   choiceKey,
   clampLevel,
   emptyBuild,
+  remainingLevels,
   toBuildInput,
+  totalLevel,
+  withClasses,
+  type BuildClass,
   type CharacterBuild,
 } from '../../lib/characterBuild';
 import {
@@ -57,47 +65,79 @@ interface ClassBuilderProps {
 
 const CHOICE_PREVIEW_LIMIT = 40;
 
+type BuiltFeature = ClassFeature & {
+  source: 'class' | 'subclass';
+  className: string;
+  subclassName?: string;
+};
+
+interface FeatureGroup {
+  classKey: string;
+  cls: ClassData;
+  subclass: SubclassData | null;
+  level: number;
+  features: BuiltFeature[];
+}
+
+/**
+ * Ключ выбора опции. У мультикласса особенности разных классов могут
+ * называться одинаково, поэтому у неродных классов ключ получает префикс.
+ * У основного класса формат прежний — старые сохранения читаются как есть.
+ */
+function isBuiltFeature(feature: ClassFeature | BuiltFeature): feature is BuiltFeature {
+  return 'source' in feature;
+}
+
+function optionKeyFor(classKey: string, primaryKey: string | null, feature: BuiltFeature): string {
+  if (!feature.choice) return '';
+  const base = choiceKey(feature.name, feature.choice.pool);
+  return classKey && primaryKey && classKey !== primaryKey ? `${classKey}::${base}` : base;
+}
+
 function summaryChips(
-  cls: ClassData | null,
-  subclass: SubclassData | null,
+  groups: FeatureGroup[],
   race: CompendiumEntry | null,
   background: CompendiumEntry | null,
   level: number
 ): string[] {
   const chips: string[] = [];
-  if (cls) chips.push(cls.name);
+  for (const group of groups) {
+    chips.push(groups.length > 1 ? `${group.cls.name} ${clampLevel(group.level)}` : group.cls.name);
+  }
   chips.push(`${level} ур.`);
-  if (subclass) chips.push(subclass.name);
+  for (const group of groups) {
+    if (group.subclass) chips.push(group.subclass.name);
+  }
   if (race) chips.push(race.name);
   if (background) chips.push(background.name);
   return chips;
 }
 
 function featuresToSheetText(
-  cls: ClassData,
-  subclass: SubclassData | null,
-  level: number,
-  features: ClassFeature[],
+  groups: FeatureGroup[],
   choices: Record<string, string[]>,
-  compendium: ClassCompendium | null
+  compendium: ClassCompendium | null,
+  primaryKey: string | null
 ): string {
   const lines: string[] = [];
-  lines.push(`# ${cls.name} (${cls.nameEn}), ${level} ур.`);
-  if (subclass) lines.push(`## Подкласс: ${subclass.name}`);
-  let currentLevel = -1;
-  for (const feature of features) {
-    if (feature.level !== currentLevel) {
-      currentLevel = feature.level;
-      lines.push(`## ${currentLevel} уровень`);
-    }
-    lines.push(`**${feature.name}** — ${feature.text}`);
-    if (feature.choice) {
-      const picked = choices[choiceKey(feature.name, feature.choice.pool)] ?? [];
-      const names = picked
-        .map((key) => poolOptions(compendium, feature.choice?.pool).find((o) => o.key === key)?.name)
-        .filter((value): value is string => Boolean(value));
-      if (names.length > 0) {
-        lines.push(`> ${feature.choice.label}: ${names.join(', ')}`);
+  for (const group of groups) {
+    lines.push(`# ${group.cls.name}${group.cls.nameEn ? ` (${group.cls.nameEn})` : ''}, ${clampLevel(group.level)} ур.`);
+    if (group.subclass) lines.push(`## Подкласс: ${group.subclass.name}`);
+    let currentLevel = -1;
+    for (const feature of group.features) {
+      if (feature.level !== currentLevel) {
+        currentLevel = feature.level;
+        lines.push(`## ${currentLevel} уровень`);
+      }
+      lines.push(`**${feature.name}** — ${feature.text}`);
+      if (feature.choice) {
+        const picked = choices[optionKeyFor(group.classKey, primaryKey, feature)] ?? [];
+        const names = picked
+          .map((key) => poolOptions(compendium, feature.choice?.pool).find((o) => o.key === key)?.name)
+          .filter((value): value is string => Boolean(value));
+        if (names.length > 0) {
+          lines.push(`> ${feature.choice.label}: ${names.join(', ')}`);
+        }
       }
     }
   }
@@ -154,8 +194,6 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
     void load();
   }, [load]);
 
-  const cls = useMemo(() => findClass(compendium, draft.classKey), [compendium, draft.classKey]);
-  const subclass = useMemo(() => findSubclass(cls, draft.subclassKey), [cls, draft.subclassKey]);
   const race = useMemo(
     () => races.find((entry) => entry.key === draft.raceKey) ?? null,
     [races, draft.raceKey]
@@ -165,27 +203,59 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
     [backgrounds, draft.backgroundKey]
   );
 
-  const level = clampLevel(draft.level);
-  const features = useMemo(
-    () => (cls ? buildFeatures(cls, subclass, level) : []),
-    [cls, level, subclass]
+  /** Классы черновика с раскрытыми данными компендиума. */
+  const classRows = useMemo(
+    () =>
+      draft.classes.map((row) => {
+        const cls = findClass(compendium, row.classKey);
+        const subclass = findSubclass(cls, row.subclassKey);
+        return { row, cls, subclass };
+      }),
+    [compendium, draft.classes]
   );
-  const choiceFeatures = useMemo(
-    () => features.filter((feature) => feature.choice),
-    [features]
+
+  const primaryKey = draft.classes[0]?.classKey ?? null;
+  const level = totalLevel(draft.classes);
+
+  const featureGroups = useMemo<FeatureGroup[]>(
+    () =>
+      classRows
+        .filter((item): item is { row: BuildClass; cls: ClassData; subclass: SubclassData | null } =>
+          Boolean(item.cls)
+        )
+        .map((item) => ({
+          classKey: item.row.classKey,
+          cls: item.cls,
+          subclass: item.subclass,
+          level: clampLevel(item.row.level),
+          features: buildFeatures(item.cls, item.subclass, clampLevel(item.row.level)),
+        })),
+    [classRows]
   );
+
+  const features = useMemo(() => featureGroups.flatMap((group) => group.features), [featureGroups]);
+  const choiceFeatures = useMemo(() => {
+    const list: Array<{ group: FeatureGroup; feature: BuiltFeature }> = [];
+    for (const group of featureGroups) {
+      for (const feature of group.features) {
+        if (feature.choice) list.push({ group, feature });
+      }
+    }
+    return list;
+  }, [featureGroups]);
 
   const missingChoices = useMemo(() => {
     const missing: string[] = [];
-    for (const feature of choiceFeatures) {
+    for (const { group, feature } of choiceFeatures) {
       if (!feature.choice) continue;
-      const picked = draft.choices[choiceKey(feature.name, feature.choice.pool)] ?? [];
+      const picked = draft.choices[optionKeyFor(group.classKey, primaryKey, feature)] ?? [];
       if (picked.length < feature.choice.count) {
-        missing.push(`${feature.choice.label} (${feature.level} ур.)`);
+        const label = featureGroups.length > 1 ? `${group.cls.name}: ${feature.choice.label}` : feature.choice.label;
+        missing.push(`${label} (${feature.level} ур.)`);
       }
     }
     return missing;
-  }, [choiceFeatures, draft.choices]);
+  }, [choiceFeatures, draft.choices, featureGroups.length, primaryKey]);
 
   const dirty = useMemo(
     () => JSON.stringify(toBuildInput(build)) !== JSON.stringify(toBuildInput(draft)),
@@ -196,25 +266,51 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
     setDraft((prev) => ({ ...prev, [key]: value }));
   };
 
-  const handleClassChange = (classKey: string) => {
-    const nextClass = findClass(compendium, classKey || null);
-    setDraft((prev) => ({
-      ...prev,
-      classKey: classKey || null,
-      subclassKey: null,
-      choices: {},
-      level: nextClass ? Math.max(clampLevel(prev.level), 1) : prev.level,
-    }));
+  /** Правка одного класса в списке: класс, уровень, подкласс. */
+  const updateClassRow = (index: number, patch: Partial<BuildClass>) => {
+    setDraft((prev) => {
+      const classes = prev.classes.map((row, rowIndex) =>
+        rowIndex === index ? { ...row, ...patch } : row
+      );
+      return withClasses(prev, classes);
+    });
   };
 
-  const handleLevelChange = (raw: number) => {
-    const next = clampLevel(raw);
-    setDraft((prev) => ({ ...prev, level: next }));
+  const handleClassChange = (index: number, classKey: string) => {
+    if (!classKey) {
+      setDraft((prev) => withClasses(prev, prev.classes.filter((_, rowIndex) => rowIndex !== index)));
+      return;
+    }
+    updateClassRow(index, { classKey, subclassKey: null });
   };
 
-  const toggleOption = (feature: ClassFeature, optionKey: string) => {
+  const handleLevelChange = (index: number, raw: number) => {
+    const limit = remainingLevels(draft.classes, index);
+    const next = Math.max(1, Math.min(limit, Math.max(1, Math.trunc(Number.isFinite(raw) ? raw : 1))));
+    updateClassRow(index, { level: clampLevel(next) });
+  };
+
+  const handleSubclassChange = (index: number, subclassKey: string | null) => {
+    updateClassRow(index, { subclassKey });
+  };
+
+  const addClass = () => {
+    setDraft((prev) => {
+      if (prev.classes.length >= MAX_CLASSES) return prev;
+      const used = new Set(prev.classes.map((row) => row.classKey));
+      const nextClass = (compendium?.classes ?? []).find((item) => !used.has(item.key));
+      if (!nextClass) return prev;
+      return withClasses(prev, [...prev.classes, { classKey: nextClass.key, subclassKey: null, level: 1 }]);
+    });
+  };
+
+  const removeClass = (index: number) => {
+    setDraft((prev) => withClasses(prev, prev.classes.filter((_, rowIndex) => rowIndex !== index)));
+  };
+
+  const toggleOption = (group: FeatureGroup, feature: BuiltFeature, optionKey: string) => {
     if (!feature.choice) return;
-    const key = choiceKey(feature.name, feature.choice.pool);
+    const key = optionKeyFor(group.classKey, primaryKey, feature);
     const limit = Math.max(1, feature.choice.count);
     setDraft((prev) => {
       const current = prev.choices[key] ?? [];
@@ -235,14 +331,32 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
     });
   };
 
+  /** Строка классов для листа: «Воин 5 / Плут 2» или «Воин». */
+  const classLineForSheet = (sourceBuild: CharacterBuild) =>
+    sourceBuild.classes
+      .map((row) => {
+        const found = findClass(compendium, row.classKey);
+        const clsName = found ? found.nameEn || found.name : row.classKey;
+        return `${clsName} ${clampLevel(row.level)}`;
+      })
+      .join(' / ');
+
   const writeInfoToSheet = async (sourceBuild: CharacterBuild) => {
-    if (!rawLssJson || !cls) return;
+    if (!rawLssJson || sourceBuild.classes.length === 0) return;
+    const primarySubclass = findSubclass(
+      findClass(compendium, sourceBuild.classes[0]?.classKey ?? null),
+      sourceBuild.subclassKey
+    );
     const nextJson = mutateLssRawJson(rawLssJson, (sheet) => {
       const info = ensureObj(sheet, 'info');
-      setLssField(info, 'charClass', cls.nameEn || cls.name);
+      setLssField(info, 'charClass', classLineForSheet(sourceBuild));
       // У homebrew-архетипов английского названия нет — пишем русское.
-      setLssField(info, 'charSubclass', subclass ? subclass.nameEn || subclass.name : '');
-      setLssField(info, 'level', clampLevel(sourceBuild.level));
+      setLssField(
+        info,
+        'charSubclass',
+        primarySubclass ? primarySubclass.nameEn || primarySubclass.name : ''
+      );
+      setLssField(info, 'level', totalLevel(sourceBuild.classes));
       if (race) setLssField(info, 'race', race.name);
       if (background) setLssField(info, 'background', background.name);
     });
@@ -276,7 +390,10 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
       }
       pushToast({
         title: 'Конструктор сохранён',
-        message: cls ? `${cls.name}, ${saved.level} уровень` : 'Персонаж обновлён',
+        message:
+          saved.classes.length > 0
+            ? `${classLineForSheet(saved)}, ${totalLevel(saved.classes)} уровень`
+            : 'Персонаж обновлён',
         variant: 'success',
       });
     } catch (err) {
@@ -289,7 +406,7 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
   };
 
   const handleWriteFeatures = async () => {
-    if (!cls || !rawLssJson) {
+    if (featureGroups.length === 0 || !rawLssJson) {
       pushToast({
         title: 'Сначала импортируйте лист',
         message: 'Особенности вписываются в блок «Классовые и расовые черты» листа LSS.',
@@ -302,7 +419,7 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
     );
     if (!confirmed) return;
     try {
-      const text = featuresToSheetText(cls, subclass, level, features, draft.choices, compendium);
+      const text = featuresToSheetText(featureGroups, draft.choices, compendium, primaryKey);
       const nextJson = mutateLssRawJson(rawLssJson, (sheet) => {
         const textBlock = ensureObj(sheet, 'text');
         setLssField(textBlock, 'features', plainTextToLssDoc(text));
@@ -322,18 +439,47 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
     }
   };
 
-  const savedClass = useMemo(() => findClass(compendium, build.classKey), [build.classKey, compendium]);
-  const savedSubclass = useMemo(
-    () => findSubclass(savedClass, build.subclassKey),
-    [build.subclassKey, savedClass]
+  const savedGroups = useMemo<FeatureGroup[]>(
+    () =>
+      build.classes
+        .map((row) => {
+          const clsData = findClass(compendium, row.classKey);
+          if (!clsData) return null;
+          const sub = findSubclass(clsData, row.subclassKey);
+          return {
+            classKey: row.classKey,
+            cls: clsData,
+            subclass: sub,
+            level: clampLevel(row.level),
+            features: buildFeatures(clsData, sub, clampLevel(row.level)),
+          } satisfies FeatureGroup;
+        })
+        .filter((group): group is FeatureGroup => Boolean(group)),
+    [build.classes, compendium]
   );
   const chips = summaryChips(
-    savedClass,
-    savedSubclass,
+    savedGroups,
     races.find((entry) => entry.key === build.raceKey) ?? null,
     backgrounds.find((entry) => entry.key === build.backgroundKey) ?? null,
-    clampLevel(build.level)
+    totalLevel(build.classes)
   );
+
+  const primaryClass = classRows[0]?.cls ?? null;
+  const proficiencyGroups = classRows
+    .filter((item): item is { row: BuildClass; cls: ClassData; subclass: SubclassData | null } =>
+      Boolean(item.cls) && Boolean(item.cls?.armor || item.cls?.weapons || item.cls?.tools)
+    )
+    .map((item) => ({ classKey: item.row.classKey, cls: item.cls }));
+  const resourceRows = classRows.flatMap((item) =>
+    item.cls ? item.cls.resources.map((resource) => ({ classKey: item.row.classKey, resource })) : []
+  );
+  const hitDiceLine =
+    classRows.length === 0
+      ? '—'
+      : classRows
+          .filter((item) => item.cls)
+          .map((item) => `${clampLevel(item.row.level)}к${item.cls?.hitDie ?? 8}`)
+          .join(' / ');
 
   if (loading) {
     return (
@@ -388,81 +534,146 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
         <div className="border-t border-border p-4 space-y-4">
           {error ? <div className="text-sm text-negative">{error}</div> : null}
 
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-            <label className="space-y-1 block">
-              <span className="text-xs text-secondary">Класс</span>
-              <select
-                className="anime-input w-full"
-                value={draft.classKey ?? ''}
-                disabled={!canEdit}
-                onChange={(event) => handleClassChange(event.target.value)}
-              >
-                <option value="">— не выбран —</option>
-                <optgroup label="Официальные классы">
-                  {(compendium?.classes ?? [])
-                    .filter((item) => !item.homebrew)
-                    .map((item) => (
-                      <option key={item.key} value={item.key}>
-                        {item.name} ({item.nameEn})
-                      </option>
-                    ))}
-                </optgroup>
-                {(compendium?.classes ?? []).some((item) => item.homebrew) ? (
-                  <optgroup label="Homebrew (dnd.su)">
-                    {(compendium?.classes ?? [])
-                      .filter((item) => item.homebrew)
-                      .map((item) => (
-                        <option key={item.key} value={item.key}>
-                          {item.name}
-                          {item.nameEn ? ` (${item.nameEn})` : ''}
-                        </option>
-                      ))}
-                  </optgroup>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs uppercase tracking-wide text-muted">
+                {draft.classes.length > 1 ? 'Классы (мультикласс)' : 'Класс'}
+              </h3>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-mono text-[11px] text-secondary">
+                  уровень персонажа {level} · мастерство +{proficiencyBonus(level)}
+                </span>
+                {canEdit && draft.classes.length < MAX_CLASSES && level < MAX_LEVEL ? (
+                  <button
+                    type="button"
+                    onClick={addClass}
+                    className="h-7 px-2 flex items-center gap-1 border border-border text-xs text-secondary hover:text-text transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    Добавить класс
+                  </button>
                 ) : null}
-              </select>
-            </label>
+              </div>
+            </div>
 
-            <label className="space-y-1 block">
-              <span className="text-xs text-secondary">Классовый уровень (1–20)</span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                className="anime-input w-full font-mono tabular-nums"
-                value={draft.level}
-                disabled={!canEdit}
-                onChange={(event) => handleLevelChange(Number(event.target.value))}
-              />
-            </label>
+            {classRows.length === 0 ? (
+              <p className="text-xs text-muted">
+                Класс не выбран — начните с основного класса, мультикласс добавите кнопкой.
+              </p>
+            ) : null}
 
-            <label className="space-y-1 block">
-              <span className="text-xs text-secondary">
-                {cls?.subclassTitle ?? 'Подкласс'}
-              </span>
-              <select
-                className="anime-input w-full"
-                value={draft.subclassKey ?? ''}
-                disabled={!canEdit || !cls || level < cls.subclassLevel}
-                onChange={(event) => {
-                  const value = event.target.value || null;
-                  setDraft((prev) => ({ ...prev, subclassKey: value, choices: {} }));
-                }}
-              >
-                <option value="">
-                  {!cls
-                    ? '— сначала класс —'
-                    : level < cls.subclassLevel
-                      ? `с ${cls.subclassLevel} уровня`
-                      : '— не выбран —'}
-                </option>
-                {(cls?.subclasses ?? []).map((item) => (
-                  <option key={item.key} value={item.key}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="space-y-3">
+              {classRows.map(({ row, cls: rowClass, subclass: rowSubclass }, index) => {
+                const rowLevel = clampLevel(row.level);
+                const maxLevelForRow = remainingLevels(draft.classes, index);
+                const subclassReady = Boolean(rowClass) && rowLevel >= (rowClass?.subclassLevel ?? 1);
+                const availableClasses = (compendium?.classes ?? []).filter(
+                  (item) =>
+                    item.key === row.classKey ||
+                    !draft.classes.some((other) => other.classKey === item.key)
+                );
+                return (
+                  <div
+                    key={`${row.classKey}-${index}`}
+                    className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4 items-end"
+                  >
+                    <label className="space-y-1 block">
+                      <span className="text-xs text-secondary">
+                        {index === 0 ? 'Основной класс' : `Мультикласс ${index}`}
+                      </span>
+                      <select
+                        className="anime-input w-full"
+                        value={row.classKey}
+                        disabled={!canEdit}
+                        onChange={(event) => handleClassChange(index, event.target.value)}
+                      >
+                        <optgroup label="Официальные классы">
+                          {availableClasses
+                            .filter((item) => !item.homebrew)
+                            .map((item) => (
+                              <option key={item.key} value={item.key}>
+                                {item.name} ({item.nameEn})
+                              </option>
+                            ))}
+                        </optgroup>
+                        {availableClasses.some((item) => item.homebrew) ? (
+                          <optgroup label="Homebrew (dnd.su)">
+                            {availableClasses
+                              .filter((item) => item.homebrew)
+                              .map((item) => (
+                                <option key={item.key} value={item.key}>
+                                  {item.name}
+                                  {item.nameEn ? ` (${item.nameEn})` : ''}
+                                </option>
+                              ))}
+                          </optgroup>
+                        ) : null}
+                      </select>
+                    </label>
 
+                    <label className="space-y-1 block">
+                      <span className="text-xs text-secondary">
+                        Уровень класса (1–{maxLevelForRow})
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={maxLevelForRow}
+                        className="anime-input w-full font-mono tabular-nums"
+                        value={row.level}
+                        disabled={!canEdit}
+                        onChange={(event) => handleLevelChange(index, Number(event.target.value))}
+                      />
+                    </label>
+
+                    <label className="space-y-1 block">
+                      <span className="text-xs text-secondary">
+                        {rowClass?.subclassTitle ?? 'Подкласс'}
+                      </span>
+                      <select
+                        className="anime-input w-full"
+                        value={row.subclassKey ?? ''}
+                        disabled={!canEdit || !rowClass || !subclassReady}
+                        onChange={(event) => handleSubclassChange(index, event.target.value || null)}
+                      >
+                        <option value="">
+                          {!rowClass
+                            ? '— сначала класс —'
+                            : !subclassReady
+                              ? `с ${rowClass.subclassLevel} уровня`
+                              : '— не выбран —'}
+                        </option>
+                        {(rowClass?.subclasses ?? []).map((item) => (
+                          <option key={item.key} value={item.key}>
+                            {item.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <div className="flex items-center gap-2 pb-1">
+                      <span className="hud-keycap text-[11px]">кость d{rowClass?.hitDie ?? '—'}</span>
+                      <span className="text-[11px] text-muted truncate">
+                        {rowSubclass ? rowSubclass.name : rowClass?.saves.join(', ') ?? ''}
+                      </span>
+                      {canEdit && draft.classes.length > 1 ? (
+                        <button
+                          type="button"
+                          onClick={() => removeClass(index)}
+                          className="ml-auto h-7 w-7 shrink-0 flex items-center justify-center border border-border text-secondary hover:text-negative transition-colors"
+                          title="Убрать класс"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <label className="space-y-1 block">
               <span className="text-xs text-secondary">Раса</span>
               <select
@@ -500,21 +711,21 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
             </label>
           </div>
 
-          {cls ? (
+          {primaryClass ? (
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
               <div className="hud-keycap w-full justify-between">
-                <span className="text-secondary">Кость хитов</span>
-                <span>d{cls.hitDie}</span>
+                <span className="text-secondary">Кости хитов</span>
+                <span className="truncate">{hitDiceLine}</span>
               </div>
               <div className="hud-keycap w-full justify-between">
                 <span className="text-secondary">Спасброски</span>
-                <span className="truncate">{cls.saves.join(', ')}</span>
+                <span className="truncate">
+                  {primaryClass.saves.length > 0 ? primaryClass.saves.join(', ') : '—'}
+                </span>
               </div>
               <div className="hud-keycap w-full justify-between">
                 <span className="text-secondary">Навыки</span>
-                <span>
-                  {cls.skills.count} из списка
-                </span>
+                <span>{primaryClass.skills.count} из списка</span>
               </div>
               <div className="hud-keycap w-full justify-between">
                 <span className="text-secondary">Бонус мастерства</span>
@@ -523,32 +734,37 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
             </div>
           ) : null}
 
-          {cls && (cls.armor || cls.weapons || cls.tools) ? (
-            <div className="space-y-1">
-              <h3 className="text-xs uppercase tracking-wide text-muted">Владения класса</h3>
-              <ul className="space-y-1 text-sm">
-                {([
-                  ['Доспехи', cls.armor],
-                  ['Оружие', cls.weapons],
-                  ['Инструменты', cls.tools],
-                ] as const)
-                  .filter(([, value]) => Boolean(value))
-                  .map(([label, value]) => (
-                    <li key={label} className="flex gap-2">
-                      <span className="text-secondary shrink-0">{label}:</span>
-                      <span>{value}</span>
-                    </li>
-                  ))}
-              </ul>
+          {proficiencyGroups.length > 0 ? (
+            <div className="space-y-2">
+              <h3 className="text-xs uppercase tracking-wide text-muted">Владения классов</h3>
+              {proficiencyGroups.map(({ classKey, cls: item }) => (
+                <ul key={classKey} className="space-y-1 text-sm">
+                  {featureGroups.length > 1 ? (
+                    <li className="text-[11px] uppercase tracking-wide text-primary/80">{item.name}</li>
+                  ) : null}
+                  {([
+                    ['Доспехи', item.armor],
+                    ['Оружие', item.weapons],
+                    ['Инструменты', item.tools],
+                  ] as const)
+                    .filter(([, value]) => Boolean(value))
+                    .map(([label, value]) => (
+                      <li key={`${classKey}-${label}`} className="flex gap-2">
+                        <span className="text-secondary shrink-0">{label}:</span>
+                        <span>{value}</span>
+                      </li>
+                    ))}
+                </ul>
+              ))}
             </div>
           ) : null}
 
-          {cls && cls.resources.length > 0 ? (
+          {resourceRows.length > 0 ? (
             <div className="space-y-1">
-              <h3 className="text-xs uppercase tracking-wide text-muted">Ресурсы класса</h3>
+              <h3 className="text-xs uppercase tracking-wide text-muted">Ресурсы классов</h3>
               <ul className="space-y-1">
-                {cls.resources.map((resource) => (
-                  <li key={resource.name} className="text-sm">
+                {resourceRows.map(({ classKey, resource }) => (
+                  <li key={`${classKey}-${resource.name}`} className="text-sm">
                     <span className="text-text font-medium">{resource.name}. </span>
                     <span className="text-secondary">{resource.text}</span>
                   </li>
@@ -562,9 +778,9 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
               <h3 className="text-xs uppercase tracking-wide text-muted">
                 Выбор опций класса
               </h3>
-              {choiceFeatures.map((feature) => {
+              {choiceFeatures.map(({ group, feature }) => {
                 if (!feature.choice) return null;
-                const key = choiceKey(feature.name, feature.choice.pool);
+                const key = optionKeyFor(group.classKey, primaryKey, feature);
                 const picked = draft.choices[key] ?? [];
                 const options = poolOptions(compendium, feature.choice.pool);
                 const complete = picked.length >= feature.choice.count;
@@ -572,6 +788,11 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
                   <div key={`${key}-${feature.level}`} className="space-y-1.5">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-sm text-text">{feature.choice.label}</span>
+                      {featureGroups.length > 1 ? (
+                        <span className="text-[10px] uppercase tracking-wide text-primary/80">
+                          {group.cls.name}
+                        </span>
+                      ) : null}
                       <span className="font-mono text-[11px] text-muted">
                         {picked.length}/{feature.choice.count} · {feature.level} ур.
                       </span>
@@ -589,7 +810,7 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
                             key={option.key}
                             type="button"
                             disabled={!canEdit}
-                            onClick={() => toggleOption(feature, option.key)}
+                            onClick={() => toggleOption(group, feature, option.key)}
                             title={option.text}
                             className={`h-7 px-2 text-xs border transition-colors ${
                               active
@@ -608,32 +829,41 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
             </div>
           ) : null}
 
-          {cls ? (
+          {featureGroups.length > 0 ? (
             <div className="space-y-2">
               <h3 className="text-xs uppercase tracking-wide text-muted">
                 Особенности по уровню ({features.length})
               </h3>
-              <ol className="space-y-2">
-                {features.map((feature) => (
-                  <li
-                    key={`${feature.source}-${feature.level}-${feature.name}`}
-                    className="flex gap-3 text-sm"
-                  >
-                    <span className="hud-keycap shrink-0 h-6 text-[10px] w-12 justify-center">
-                      {feature.level} ур.
-                    </span>
-                    <div className="min-w-0">
-                      <span className="text-text font-medium">{feature.name}</span>
-                      {feature.source === 'subclass' ? (
-                        <span className="ml-2 text-[10px] uppercase tracking-wide text-primary/80">
-                          {feature.subclassName}
+              {featureGroups.map((group) => (
+                <div key={group.classKey} className="space-y-2">
+                  {featureGroups.length > 1 ? (
+                    <h4 className="text-[11px] uppercase tracking-wide text-primary/80">
+                      {group.cls.name}, {clampLevel(group.level)} ур.
+                    </h4>
+                  ) : null}
+                  <ol className="space-y-2">
+                    {group.features.map((feature) => (
+                      <li
+                        key={`${group.classKey}-${feature.source}-${feature.level}-${feature.name}`}
+                        className="flex gap-3 text-sm"
+                      >
+                        <span className="hud-keycap shrink-0 h-6 text-[10px] w-12 justify-center">
+                          {feature.level} ур.
                         </span>
-                      ) : null}
-                      <p className="text-secondary leading-relaxed">{feature.text}</p>
-                    </div>
-                  </li>
-                ))}
-              </ol>
+                        <div className="min-w-0">
+                          <span className="text-text font-medium">{feature.name}</span>
+                          {feature.source === 'subclass' ? (
+                            <span className="ml-2 text-[10px] uppercase tracking-wide text-primary/80">
+                              {feature.subclassName}
+                            </span>
+                          ) : null}
+                          <p className="text-secondary leading-relaxed">{feature.text}</p>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ))}
             </div>
           ) : null}
 
@@ -698,7 +928,7 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleWriteFeatures()}
-                  disabled={saving || !cls}
+                  disabled={saving || featureGroups.length === 0}
                   className="h-9 px-3 flex items-center gap-2 border border-border text-sm text-secondary hover:text-text transition-colors disabled:opacity-50"
                   title="Записать список особенностей в блок «Классовые и расовые черты» листа LSS"
                 >

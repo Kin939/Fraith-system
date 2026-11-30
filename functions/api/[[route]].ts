@@ -126,7 +126,11 @@ import {
   type CompendiumKind,
   type CompendiumObtainedRow,
 } from '../../src/lib/compendium';
-import { normalizeChoices, type CharacterBuildInput } from '../../src/lib/characterBuild';
+import {
+  normalizeChoices,
+  normalizeClasses,
+  type CharacterBuildInput,
+} from '../../src/lib/characterBuild';
 import { parseLssCharacterPayload } from '../../src/lib/lss';
 import {
   deleteLiteratureFromStorage,
@@ -2542,6 +2546,7 @@ app.put('/builds/:playerId', async (c) => {
     c.env.DB,
     playerId,
     {
+      classes: normalizeClasses(body.classes),
       classKey: typeof body.classKey === 'string' ? body.classKey : null,
       subclassKey: typeof body.subclassKey === 'string' ? body.subclassKey : null,
       level: Number(body.level ?? 1),
