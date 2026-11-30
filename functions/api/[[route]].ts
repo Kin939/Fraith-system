@@ -106,6 +106,25 @@ import {
   updateLiteratureFile,
 } from '../../src/lib/literatureDb';
 import { isHudAssetKey } from '../../src/lib/hudIcons';
+import {
+  createCompendiumEntry,
+  deleteCompendiumEntry,
+  getCharacterBuild,
+  listCompendiumCustom,
+  listCompendiumObtained,
+  saveCharacterBuild,
+  setCompendiumObtained,
+  updateCompendiumEntry,
+  type CompendiumEntryInput,
+} from '../../src/lib/compendiumDb';
+import {
+  customEntryKey,
+  isCompendiumKind,
+  type CompendiumCustomRow,
+  type CompendiumKind,
+  type CompendiumObtainedRow,
+} from '../../src/lib/compendium';
+import { normalizeChoices, type CharacterBuildInput } from '../../src/lib/characterBuild';
 import { parseLssCharacterPayload } from '../../src/lib/lss';
 import {
   deleteLiteratureFromStorage,
@@ -2336,6 +2355,188 @@ app.delete('/dm/spells/:id', async (c) => {
   const spells = await listSpells(c.env.DB);
   await broadcastCampaignEvent(c.env, 'spells:updated', { spells }, user.id);
   return c.json({ spells });
+});
+
+// ============================================================================
+// Компендиум: артефакты, расы, предыстории (вкладки после «Заклинаний»)
+//
+// Статический контент лежит в public/data/compendium/*.json и грузится
+// клиентом напрямую. Здесь — только записи Мастера и статусы «получено».
+// ============================================================================
+
+function readCompendiumKind(raw: string | undefined): CompendiumKind | null {
+  const value = (raw ?? '').trim();
+  return isCompendiumKind(value) ? value : null;
+}
+
+function readCompendiumEntryBody(raw: unknown): Omit<CompendiumEntryInput, 'kind'> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const body = raw as Record<string, unknown>;
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (!name) return null;
+  const traits = Array.isArray(body.traits)
+    ? body.traits.map((item) => {
+        const obj = (item ?? {}) as { name?: unknown; text?: unknown };
+        return { name: String(obj.name ?? '').trim(), text: String(obj.text ?? '').trim() };
+      })
+    : [];
+  return {
+    name,
+    nameEn: typeof body.nameEn === 'string' ? body.nameEn : '',
+    source: typeof body.source === 'string' ? body.source : 'Homebrew',
+    subtitle: typeof body.subtitle === 'string' ? body.subtitle : '',
+    description: typeof body.description === 'string' ? body.description : '',
+    traits,
+    details:
+      body.details && typeof body.details === 'object' && !Array.isArray(body.details)
+        ? (body.details as Record<string, unknown>)
+        : {},
+  };
+}
+
+function compendiumPayload(custom: CompendiumCustomRow[], obtained: CompendiumObtainedRow[]) {
+  return { custom, obtained };
+}
+
+app.get('/compendium', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Необходима авторизация' }, 401);
+  const [custom, obtained] = await Promise.all([
+    listCompendiumCustom(c.env.DB),
+    listCompendiumObtained(c.env.DB),
+  ]);
+  return c.json(compendiumPayload(custom, obtained));
+});
+
+app.post('/dm/compendium', async (c) => {
+  const user = c.get('user')!;
+  if (user.role !== 'dm') return c.json({ error: 'Добавлять записи может только Мастер' }, 403);
+
+  const body = (await c.req.json<{ kind?: string } & Record<string, unknown>>().catch(() => null)) as
+    | ({ kind?: string } & Record<string, unknown>)
+    | null;
+  const kind = readCompendiumKind(body?.kind);
+  if (!kind) return c.json({ error: 'Неизвестный вид записи' }, 400);
+  const input = readCompendiumEntryBody(body);
+  if (!input) return c.json({ error: 'Укажите название' }, 400);
+
+  const entry = await createCompendiumEntry(c.env.DB, { kind, ...input }, user.id);
+  const [custom, obtained] = await Promise.all([
+    listCompendiumCustom(c.env.DB),
+    listCompendiumObtained(c.env.DB),
+  ]);
+  await broadcastCampaignEvent(c.env, 'compendium:updated', compendiumPayload(custom, obtained), user.id);
+  return c.json({ entry, ...compendiumPayload(custom, obtained) });
+});
+
+app.put('/dm/compendium/:id', async (c) => {
+  const user = c.get('user')!;
+  if (user.role !== 'dm') return c.json({ error: 'Изменять записи может только Мастер' }, 403);
+
+  const id = Number.parseInt(c.req.param('id'), 10);
+  if (!Number.isFinite(id) || id <= 0) return c.json({ error: 'Некорректная запись' }, 400);
+
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  const input = readCompendiumEntryBody(body);
+  if (!input) return c.json({ error: 'Укажите название' }, 400);
+
+  const entry = await updateCompendiumEntry(c.env.DB, id, input);
+  if (!entry) return c.json({ error: 'Запись не найдена' }, 404);
+
+  const [custom, obtained] = await Promise.all([
+    listCompendiumCustom(c.env.DB),
+    listCompendiumObtained(c.env.DB),
+  ]);
+  await broadcastCampaignEvent(c.env, 'compendium:updated', compendiumPayload(custom, obtained), user.id);
+  return c.json({ entry, ...compendiumPayload(custom, obtained) });
+});
+
+app.delete('/dm/compendium/:id', async (c) => {
+  const user = c.get('user')!;
+  if (user.role !== 'dm') return c.json({ error: 'Удалять записи может только Мастер' }, 403);
+
+  const id = Number.parseInt(c.req.param('id'), 10);
+  if (!Number.isFinite(id) || id <= 0) return c.json({ error: 'Некорректная запись' }, 400);
+  const removed = await deleteCompendiumEntry(c.env.DB, id);
+  if (!removed) return c.json({ error: 'Запись не найдена' }, 404);
+
+  await c.env.DB.prepare(`DELETE FROM compendium_obtained WHERE entry_key = ?`)
+    .bind(customEntryKey(id))
+    .run();
+
+  const [custom, obtained] = await Promise.all([
+    listCompendiumCustom(c.env.DB),
+    listCompendiumObtained(c.env.DB),
+  ]);
+  await broadcastCampaignEvent(c.env, 'compendium:updated', compendiumPayload(custom, obtained), user.id);
+  return c.json(compendiumPayload(custom, obtained));
+});
+
+app.patch('/compendium/obtained', async (c) => {
+  const user = c.get('user')!;
+  if (user.role !== 'dm') {
+    return c.json({ error: 'Отмечать полученное может только Мастер' }, 403);
+  }
+
+  const body = await c.req
+    .json<{ kind?: string; entryKey?: string; obtained?: boolean }>()
+    .catch(() => null);
+  const kind = readCompendiumKind(body?.kind);
+  const entryKey = (body?.entryKey ?? '').trim();
+  if (!kind) return c.json({ error: 'Неизвестный вид записи' }, 400);
+  if (!entryKey || entryKey.length > 120) return c.json({ error: 'Некорректная запись' }, 400);
+
+  const row = await setCompendiumObtained(c.env.DB, kind, entryKey, Boolean(body?.obtained), user.id);
+  const [custom, obtained] = await Promise.all([
+    listCompendiumCustom(c.env.DB),
+    listCompendiumObtained(c.env.DB),
+  ]);
+  await broadcastCampaignEvent(c.env, 'compendium:updated', compendiumPayload(custom, obtained), user.id);
+  return c.json({ row, ...compendiumPayload(custom, obtained) });
+});
+
+app.get('/builds/:playerId', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Необходима авторизация' }, 401);
+
+  const playerId = Number.parseInt(c.req.param('playerId'), 10);
+  if (![1, 2, 3].includes(playerId)) return c.json({ error: 'Некорректный персонаж' }, 400);
+  if (user.role !== 'dm' && user.playerId !== playerId) {
+    return c.json({ error: 'Недостаточно прав' }, 403);
+  }
+
+  const build = await getCharacterBuild(c.env.DB, playerId);
+  return c.json({ build });
+});
+
+app.put('/builds/:playerId', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Необходима авторизация' }, 401);
+
+  const playerId = Number.parseInt(c.req.param('playerId'), 10);
+  if (![1, 2, 3].includes(playerId)) return c.json({ error: 'Некорректный персонаж' }, 400);
+  if (user.role !== 'dm' && user.playerId !== playerId) {
+    return c.json({ error: 'Недостаточно прав' }, 403);
+  }
+
+  const body = (await c.req.json().catch(() => null)) as Partial<CharacterBuildInput> | null;
+  if (!body || typeof body !== 'object') return c.json({ error: 'Некорректные данные' }, 400);
+
+  const build = await saveCharacterBuild(
+    c.env.DB,
+    playerId,
+    {
+      classKey: typeof body.classKey === 'string' ? body.classKey : null,
+      subclassKey: typeof body.subclassKey === 'string' ? body.subclassKey : null,
+      level: Number(body.level ?? 1),
+      raceKey: typeof body.raceKey === 'string' ? body.raceKey : null,
+      backgroundKey: typeof body.backgroundKey === 'string' ? body.backgroundKey : null,
+      choices: normalizeChoices(body.choices),
+    },
+    user.id
+  );
+  await broadcastCampaignEvent(c.env, 'build:updated', { playerId, build }, user.id);
+  return c.json({ build });
 });
 
 // ============================================================================

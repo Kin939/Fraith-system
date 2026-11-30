@@ -617,6 +617,43 @@ async function runBootstrap(db: D1Database): Promise<void> {
       quest_notifications INTEGER NOT NULL DEFAULT 1,
       updated_at INTEGER NOT NULL
     )`,
+    // Компендиум кампании (миграция 0018): записи Мастера, статусы «получено»
+    // и конструктор персонажа. Статусы меняет только Мастер (проверка в API).
+    `CREATE TABLE IF NOT EXISTS compendium_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL CHECK (kind IN ('artifact', 'race', 'background')),
+      name TEXT NOT NULL,
+      name_en TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'Homebrew',
+      subtitle TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      traits_json TEXT NOT NULL DEFAULT '[]',
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_compendium_entries_kind
+       ON compendium_entries(kind ASC, name COLLATE NOCASE ASC)`,
+    `CREATE TABLE IF NOT EXISTS compendium_obtained (
+      kind TEXT NOT NULL,
+      entry_key TEXT NOT NULL,
+      obtained INTEGER NOT NULL DEFAULT 0,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (kind, entry_key)
+    )`,
+    `CREATE TABLE IF NOT EXISTS character_builds (
+      player_id INTEGER PRIMARY KEY,
+      class_key TEXT,
+      subclass_key TEXT,
+      level INTEGER NOT NULL DEFAULT 1,
+      race_key TEXT,
+      background_key TEXT,
+      choices_json TEXT NOT NULL DEFAULT '{}',
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
     `CREATE TABLE IF NOT EXISTS quest_notes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       quest_id INTEGER NOT NULL REFERENCES quests(id) ON DELETE CASCADE,

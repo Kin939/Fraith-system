@@ -478,6 +478,8 @@ export type CampaignWsEventType =
   | 'bestiary:updated'
   | 'spells:updated'
   | 'learned_spells:updated'
+  | 'compendium:updated'
+  | 'build:updated'
   | 'talents:updated'
   | 'inspiration:updated'
   | 'journal:updated'

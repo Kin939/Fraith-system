@@ -24,6 +24,9 @@ const BestiaryPage = lazy(() =>
 const SpellsPage = lazy(() =>
   import('./pages/SpellsPage').then((m) => ({ default: m.SpellsPage }))
 );
+const CompendiumPage = lazy(() =>
+  import('./pages/CompendiumPage').then((m) => ({ default: m.CompendiumPage }))
+);
 const TalentsPage = lazy(() =>
   import('./pages/TalentsPage').then((m) => ({ default: m.TalentsPage }))
 );
@@ -236,6 +239,10 @@ export const App: React.FC = () => {
             {activeTab === 'quests' && <QuestsPage />}
             {activeTab === 'bestiary' && <BestiaryPage />}
             {activeTab === 'spells' && <SpellsPage />}
+            {/* Компендиум — строго после «Заклинаний» и перед «Связями» */}
+            {activeTab === 'artifacts' && <CompendiumPage kind="artifact" />}
+            {activeTab === 'species' && <CompendiumPage kind="race" />}
+            {activeTab === 'backgrounds' && <CompendiumPage kind="background" />}
             {activeTab === 'connections' && <ConnectionsPage />}
             {activeTab === 'combat' && <CombatPage />}
             {activeTab === 'talents' && <TalentsPage />}

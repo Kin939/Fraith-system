@@ -127,6 +127,20 @@ export function useWebSocket() {
             }
             break;
           }
+          case 'compendium:updated': {
+            // Страницы «Артефакты / Рассы / Предыстории» перечитывают состояние.
+            window.dispatchEvent(new CustomEvent('fraith:compendium-updated'));
+            break;
+          }
+          case 'build:updated': {
+            const p = msg.payload as { playerId?: PlayerId };
+            window.dispatchEvent(
+              new CustomEvent('fraith:build-updated', {
+                detail: { playerId: p?.playerId ?? null },
+              })
+            );
+            break;
+          }
           case 'talents:updated': {
             const p = msg.payload as {
               inspirationPoints: number;
