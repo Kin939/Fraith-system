@@ -48,6 +48,9 @@ const LiteraturePage = lazy(() =>
 const DmPage = lazy(() =>
   import('./pages/DmPage').then((m) => ({ default: m.DmPage }))
 );
+const GamePage = lazy(() =>
+  import('./pages/GamePage').then((m) => ({ default: m.GamePage }))
+);
 
 class PageErrorBoundary extends React.Component<
   { resetKey: string; children: React.ReactNode },
@@ -178,6 +181,20 @@ export const App: React.FC = () => {
 
   if (!user) {
     return <LoginPage onLogin={login} loading={loading} error={authError} />;
+  }
+
+  /**
+   * Секретная комната: единственная вкладка, которая прячет всё остальное.
+   * Чёрное поле занимает экран целиком — ни меню, ни панелей.
+   */
+  if (activeTab === 'game') {
+    return (
+      <Suspense fallback={<div className="fixed inset-0 bg-black" />}>
+        <PageErrorBoundary resetKey="game">
+          <GamePage />
+        </PageErrorBoundary>
+      </Suspense>
+    );
   }
 
   return (

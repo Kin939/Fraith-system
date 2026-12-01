@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { resolvePublicAssetUrl } from '../../lib/cdnAssets';
 import { CampaignTabId, useCampaignStore } from '../../lib/store';
+import { PresenceDot } from './PresenceDot';
 
 interface TabBarProps {
   onLogout: () => void;
@@ -28,7 +29,6 @@ export const TabBar: React.FC<TabBarProps> = ({ onLogout }) => {
   const user = useCampaignStore((s) => s.user);
   const activeTab = useCampaignStore((s) => s.activeTab);
   const setActiveTab = useCampaignStore((s) => s.setActiveTab);
-  const wsConnected = useCampaignStore((s) => s.wsConnected);
   const unreadChatCount = useCampaignStore((s) => s.unreadChatCount);
 
   if (!user) return null;
@@ -101,12 +101,7 @@ export const TabBar: React.FC<TabBarProps> = ({ onLogout }) => {
             className="w-5 h-5 object-cover"
           />
           <span className="font-medium text-sm text-text">Fraith</span>
-          <span
-            className={`w-2 h-2 rounded-full ${
-              wsConnected ? 'bg-positive' : 'bg-warning'
-            }`}
-            title={wsConnected ? 'В сети' : 'Связь…'}
-          />
+          <PresenceDot />
         </div>
 
         <div className="flex items-center gap-2">

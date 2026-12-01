@@ -42,7 +42,9 @@ export type CampaignTabId =
   | 'chat'
   | 'board'
   | 'literature'
-  | 'dm';
+  | 'dm'
+  /** Секретная мини-игра: открывается только с индикатора «В сети». */
+  | 'game';
 
 export interface TypingMember {
   userId: number;

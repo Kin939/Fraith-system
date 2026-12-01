@@ -143,6 +143,7 @@ import {
 } from '../../src/lib/r2';
 import { registerBoardRoutes } from '../../workers/board-routes';
 import { registerCombatRoutes } from '../../workers/combat-routes';
+import { registerGameRoutes } from '../../workers/game-routes';
 import { parseThemeJson } from '../../src/lib/theme';
 import type {
   AuthUser,
@@ -163,6 +164,7 @@ export interface Env {
   CAMPAIGN_DO: DurableObjectNamespace;
   BOARD_ROOM?: DurableObjectNamespace;
   COMBAT_ROOM?: DurableObjectNamespace;
+  GAME_ROOM?: DurableObjectNamespace;
   ASSETS?: Fetcher;
   JWT_SECRET?: string;
   CAMPAIGN_ID?: string;
@@ -3786,6 +3788,12 @@ registerBoardRoutes(app);
 // ============================================================================
 
 registerCombatRoutes(app);
+
+// ============================================================================
+// Секретная мини-игра «Комната» — изолированный канал /api/game/*
+// ============================================================================
+
+registerGameRoutes(app);
 
 export const onRequest = handle(app);
 

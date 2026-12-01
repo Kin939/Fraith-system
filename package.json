@@ -19,7 +19,8 @@
     "e2e:chat": "node scripts/e2e-chat-notifications.mjs",
     "e2e:npc-combat": "node scripts/e2e-npc-combat.mjs",
     "e2e:push": "node scripts/e2e-push.mjs",
-    "push:keys": "npx @pushforge/builder vapid"
+    "push:keys": "npx @pushforge/builder vapid",
+    "e2e:game": "node scripts/e2e-game.mjs"
   },
   "dependencies": {
     "@fontsource/caveat": "^5.3.0",

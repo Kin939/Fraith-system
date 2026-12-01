@@ -1,0 +1,310 @@
+/**
+ * E2E-проверка секретной мини-игры «Комната» против локального `wrangler dev`.
+ * Запуск: node scripts/e2e-game.mjs (нужен локальный сервер на :8788)
+ *
+ * Покрывает: авторизацию канала, персональные снапшоты (чужие стрелки не
+ * утекают), шаг на одну клетку в минуту, отказ на чужой точке возрождения,
+ * сохранение позиции после переподключения, поведение мастера-наблюдателя и
+ * чистые правила шага (барьер/стены/диагонали) на общем модуле геометрии.
+ *
+ * Позиции кубиков живут вечно, поэтому сценарий подстраивается под текущее
+ * состояние комнаты: проверяется не «где стоял», а «что произошло оттуда».
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import WebSocket from 'ws';
+
+const BASE = 'http://127.0.0.1:8788';
+const WSBASE = 'ws://127.0.0.1:8788';
+
+let passed = 0;
+const failures = [];
+function check(name, cond, extra) {
+  if (cond) {
+    passed += 1;
+    console.log(`  ok   ${name}`);
+  } else {
+    failures.push(name);
+    console.log(`  FAIL ${name}${extra !== undefined ? ` → ${JSON.stringify(extra)}` : ''}`);
+  }
+}
+
+async function login(username, password) {
+  const res = await fetch(`${BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  const cookie = (res.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ');
+  const body = await res.json().catch(() => ({}));
+  return { ok: res.ok, cookie, body };
+}
+
+function openGame(cookie) {
+  const ws = new WebSocket(`${WSBASE}/api/game/ws`, { headers: { cookie } });
+  const client = { log: [], ws, closed: false, mark: 0 };
+  ws.on('message', (raw) => {
+    try {
+      client.log.push(JSON.parse(raw.toString()));
+    } catch {
+      client.log.push({ type: 'unparsed', raw: raw.toString() });
+    }
+  });
+  ws.on('close', () => {
+    client.closed = true;
+  });
+  ws.on('error', () => {});
+  client.send = (msg) => ws.send(JSON.stringify(msg));
+  client.move = (dir) => client.send({ type: 'move', payload: { dir } });
+  client.waitFor = async (pred, timeout = 5000) => {
+    const started = Date.now();
+    let cursor = client.mark;
+    while (Date.now() - started < timeout) {
+      while (cursor < client.log.length) {
+        const msg = client.log[cursor++];
+        if (pred(msg)) {
+          client.mark = cursor;
+          return msg;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`timeout waiting; log=${JSON.stringify(client.log.slice(-6))}`);
+  };
+  client.close = () => ws.close();
+  return client;
+}
+
+const waitOpen = (client) =>
+  new Promise((resolve, reject) => {
+    if (client.ws.readyState === WebSocket.OPEN) return resolve();
+    client.ws.once('open', resolve);
+    client.ws.once('error', reject);
+  });
+
+const byId = (msg, playerId) => msg.payload.players.find((p) => p.playerId === playerId) ?? null;
+
+// ---------------------------------------------------- правила шага (общий модуль)
+
+const outDir = mkdtempSync(path.join(tmpdir(), 'fraith-game-'));
+execFileSync(
+  process.execPath,
+  [
+    'node_modules/typescript/bin/tsc',
+    'src/lib/gameMap.ts',
+    '--outDir',
+    outDir,
+    '--rootDir',
+    'src/lib',
+    '--module',
+    'esnext',
+    '--target',
+    'es2022',
+    '--moduleResolution',
+    'bundler',
+    '--skipLibCheck',
+  ],
+  { stdio: 'ignore' }
+);
+const map = await import(pathToFileURL(path.join(outDir, 'gameMap.js')).href);
+
+const DIRS = ['n', 'e', 's', 'w'];
+const free = () => false;
+const occupiedBy = (players, selfId) => (cell) =>
+  players.some((p) => p.playerId !== selfId && p.cell.x === cell.x && p.cell.y === cell.y);
+
+// ---------------------------------------------------------------------------
+
+console.log('\nМини-игра «Комната»');
+
+const anon = await fetch(`${BASE}/api/game/ws`);
+check('без сессии канал закрыт (401)', anon.status === 401, anon.status);
+
+const dm = await login('dm', 'Kin939');
+const p1 = await login('player1', 'Hero1-7394-Blade');
+const p2 = await login('player2', 'Hero2-5821-Runes');
+const p3 = await login('player3', 'Hero3-6149-Spark');
+check('логин трёх игроков', p1.ok && p2.ok && p3.ok, [p1.ok, p2.ok, p3.ok]);
+if (!dm.ok) {
+  console.log('  note  вход мастера недоступен в этой локальной базе — проверки мастера пропущены');
+}
+
+const c1 = openGame(p1.cookie);
+await waitOpen(c1);
+const sync1 = await c1.waitFor((m) => m.type === 'sync');
+const players0 = sync1.payload.players;
+check('первый снапшот: три кубика', players0.length === 3, players0.length);
+check(
+  'все кубики на проходимых клетках',
+  players0.every((p) => map.isWalkable(p.cell.x, p.cell.y)),
+  players0.map((p) => p.cell)
+);
+check(
+  'кубики не делят клетку',
+  new Set(players0.map((p) => `${p.cell.x}:${p.cell.y}`)).size === 3,
+  players0.map((p) => p.cell)
+);
+
+const atSpawn = players0.every(
+  (p) => p.cell.x === map.GAME_SPAWNS[p.playerId].x && p.cell.y === map.GAME_SPAWNS[p.playerId].y
+);
+if (atSpawn) {
+  check('стартовые клетки — три центральные слева', true);
+} else {
+  console.log('  note  комната уже разыграна в этой базе — проверяю текущие позиции');
+}
+
+check(
+  'чужая готовность к шагу не отдаётся',
+  players0.filter((p) => p.playerId !== map.GAME_PLAYER_IDS[0]).every((p) => p.lastMovePulse === 0),
+  players0
+);
+
+const c2 = openGame(p2.cookie);
+const c3 = openGame(p3.cookie);
+await Promise.all([waitOpen(c2), waitOpen(c3)]);
+const sync2 = await c2.waitFor((m) => m.type === 'sync');
+const sync3 = await c3.waitFor((m) => m.type === 'sync');
+
+/* Мастер — только если удалось войти локально. */
+let cDm = null;
+if (dm.ok) {
+  cDm = openGame(dm.cookie);
+  await waitOpen(cDm);
+  const dmSync = await cDm.waitFor((m) => m.type === 'sync');
+  check('мастер видит комнату', dmSync.payload.players.length === 3);
+}
+
+/* Шаг игрока 1: направление выбираем по текущей клетке. */
+const cell1 = byId(sync1, 1).cell;
+const legal = DIRS.map((dir) => ({ dir, outcome: map.evaluateStep(cell1, dir, 1, occupiedBy(players0, 1)) }));
+const preferred = legal.find((d) => d.outcome.kind === 'move') ?? legal.find((d) => d.outcome.kind === 'cross');
+
+const waitNextTick = async () => {
+  const delay = map.GAME_TICK_MS - (Date.now() % map.GAME_TICK_MS) + 400;
+  console.log(`  note  шаг в эту минуту уже сделан, жду следующего тика (~${Math.ceil(delay / 1000)} c)`);
+  await new Promise((r) => setTimeout(r, delay));
+};
+
+if (byId(sync1, 1).lastMovePulse >= sync1.payload.pulse) {
+  await waitNextTick();
+}
+
+if (preferred) {
+  c1.move(preferred.dir);
+  if (preferred.outcome.kind === 'move') {
+    const target = preferred.outcome.cell;
+    const moved = await c1.waitFor(
+      (m) => m.type === 'players' && JSON.stringify(byId(m, 1)?.cell) === JSON.stringify(target)
+    );
+    check(`игрок 1 шагнул на ${preferred.dir} в (${target.x},${target.y})`, Boolean(moved));
+    check('свой тик шага виден себе', byId(moved, 1).lastMovePulse > 0, byId(moved, 1));
+
+    const seen = await c2.waitFor(
+      (m) => m.type === 'players' && JSON.stringify(byId(m, 1)?.cell) === JSON.stringify(target)
+    );
+    check('игрок 2 видит кубик игрока 1 в реальном времени', Boolean(seen));
+    check('чужой тик шага по-прежнему скрыт', byId(seen, 1).lastMovePulse === 0, byId(seen, 1));
+  } else {
+    const shattered = await c1.waitFor((m) => m.type === 'shatter');
+    check('пересечение барьера рассыпает кубик', shattered.payload.playerId === 1, shattered.payload);
+    await c1.waitFor(
+      (m) => m.type === 'players' && JSON.stringify(byId(m, 1)?.cell) === JSON.stringify(shattered.payload.respawn)
+    );
+    check('после барьера кубик возвращается на точку возрождения', true);
+  }
+
+  /* Второй шаг в ту же минуту — отказ. */
+  c1.move(preferred.dir === 'e' ? 'w' : 'e');
+  const deniedCooldown = await c1.waitFor((m) => m.type === 'denied');
+  check('второй шаг в ту же минуту запрещён', deniedCooldown.payload.reason === 'cooldown', deniedCooldown.payload);
+} else {
+  console.log('  skip  шаг игрока 1 проверить нечем: вокруг только стены');
+}
+
+/* Отказ на чужой точке возрождения — если игрок 2 стоит рядом с ней. */
+const cell2 = byId(sync2, 2).cell;
+const reservedDir = DIRS.find(
+  (dir) => map.evaluateStep(cell2, dir, 2, occupiedBy(sync2.payload.players, 2)).reason === 'reserved'
+);
+const canMove2 = byId(sync2, 2).lastMovePulse < sync2.payload.pulse;
+if (canMove2 && reservedDir) {
+  c2.move(reservedDir);
+  const deniedReserved = await c2.waitFor((m) => m.type === 'denied');
+  check(
+    'на чужую точку возрождения нельзя',
+    deniedReserved.payload.reason === 'reserved',
+    deniedReserved.payload
+  );
+} else {
+  console.log('  note  отказ «чужая точка возрождения» проверен юнит-правилами (кубик не рядом)');
+}
+
+/* Мастер не двигает кубики. */
+if (cDm) {
+  cDm.move('w');
+  const deniedDm = await cDm.waitFor((m) => m.type === 'denied');
+  check('мастер не двигает кубики', deniedDm.payload.reason === 'spectator', deniedDm.payload);
+}
+
+/* Позиция переживает переподключение: «сохраняется навсегда». */
+const latest = [...c1.log].reverse().find((m) => m.type === 'players');
+const expectedCell1 = byId(latest, 1).cell;
+c1.close();
+const c1again = openGame(p1.cookie);
+await waitOpen(c1again);
+const resync = await c1again.waitFor((m) => m.type === 'sync');
+check(
+  'позиция сохраняется после переподключения',
+  JSON.stringify(byId(resync, 1).cell) === JSON.stringify(expectedCell1),
+  { expected: expectedCell1, actual: byId(resync, 1)?.cell }
+);
+
+const pingAt = Date.now();
+c1again.send({ type: 'ping' });
+const pong = await c1again.waitFor((m) => m.type === 'pong');
+check('сервер отдаёт время для синхронизации тика', Math.abs(pong.payload.now - pingAt) < 5000, pong.payload);
+
+[c1again, c2, c3, cDm].filter(Boolean).forEach((client) => client.close());
+
+/* --------------------------------------------------------------- правила */
+
+check('стена: из комнаты в пустоту', map.evaluateStep({ x: 0, y: 0 }, 'n', 1, free).kind === 'blocked');
+check(
+  'барьер: шаг в клетку барьера = пересечение',
+  map.evaluateStep({ x: 5, y: 2 }, 'e', 1, free).kind === 'cross'
+);
+check('барьер: плоскость на x=6.5', map.evaluateStep({ x: 5, y: 2 }, 'e', 1, free).at?.x === 6.5);
+check(
+  'барьер: за плоскостью — только белый шум',
+  map.evaluateStep({ x: 6, y: 2 }, 'e', 1, free).kind === 'blocked'
+);
+check('коридор проходим', map.evaluateStep({ x: 4, y: 2 }, 'e', 1, free).kind === 'move');
+check(
+  'чужой спавн закрыт',
+  map.evaluateStep({ x: 1, y: 1 }, 'w', 2, free).kind === 'blocked' &&
+    map.evaluateStep({ x: 1, y: 1 }, 'w', 2, free).reason === 'reserved'
+);
+check('свой спавн открыт', map.evaluateStep({ x: 1, y: 2 }, 'w', 2, free).kind === 'move');
+check(
+  'занятая клетка',
+  map.evaluateStep({ x: 1, y: 1 }, 'e', 1, (cell) => cell.x === 2 && cell.y === 1).kind === 'blocked'
+);
+check(
+  'диагонали отсутствуют',
+  map.GAME_DIRS.every((d) => Math.abs(d.dx) + Math.abs(d.dy) === 1) && map.GAME_DIRS.length === 4
+);
+check('одна клетка в минуту', map.GAME_TICK_MS === 60_000);
+check(
+  'три точки возрождения слева',
+  map.GAME_SPAWNS[1].x === 0 && map.GAME_SPAWNS[2].y === 2 && map.GAME_SPAWNS[3].y === 3
+);
+
+console.log(`\n${passed} ok / ${failures.length} fail`);
+if (failures.length) {
+  console.log(failures.map((f) => ` - ${f}`).join('\n'));
+  process.exitCode = 1;
+}
