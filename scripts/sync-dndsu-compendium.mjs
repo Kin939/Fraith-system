@@ -1344,7 +1344,11 @@ async function main() {
     const withTraits = clean.filter((entry) => (entry.traits?.length ?? 0) > 0).length;
     console.log(`✓ ${file}: ${clean.length} записей, ${withImages} с картинкой, ${withTraits} с особенностями`);
     if (clean[0]) {
-      console.log(`  образец: ${JSON.stringify({ ...clean[0], description: `${clean[0].description.slice(0, 120)}…` })}`);
+      const sample = { ...clean[0] };
+      if (typeof sample.description === 'string') {
+        sample.description = `${sample.description.slice(0, 120)}…`;
+      }
+      console.log(`  образец: ${JSON.stringify(sample)}`);
     }
   }
   REPORT.finishedAt = new Date().toISOString();
