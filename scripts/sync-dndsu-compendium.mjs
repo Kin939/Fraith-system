@@ -1239,17 +1239,25 @@ function collectOptionalFeatures(body) {
       if (!/опциональн[а-яё]*\s+умени/i.test(head)) continue;
       if (isJunkFeatureName(section.title)) continue;
       if (collected.has(section.title)) continue;
+      // Подпись уровня у таких умений часто сама говорит, что оно заменяет:
+      // «1-й уровень, опциональное умение следопыта, заменяющее умение
+      // «Исследователь природы»». Разбираем её до того, как отрезать.
+      const levelLine = plain.slice(0, 260);
       const text = truncate(
         plain.replace(/^\d{1,2}\s*[-–]?\s*[йя]\s*уровень[^.]*\.?\s*/i, '').trim(),
         900
       );
       if (text.length < 20) continue;
       const level = levelFromBody(section.body) ?? 1;
+      const replaces = [
+        ...parseReplaces(levelLine),
+        ...parseReplaces(text),
+      ].filter((name, index, list) => list.findIndex((item) => item.toLowerCase() === name.toLowerCase()) === index);
       collected.set(section.title, {
         name: section.title,
         level: Math.max(1, Math.min(20, level)),
         text,
-        replaces: parseReplaces(text),
+        replaces,
       });
     }
   }
