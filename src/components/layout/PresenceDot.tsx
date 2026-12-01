@@ -5,9 +5,11 @@ import { useCampaignStore } from '../../lib/store';
 /**
  * Индикатор «В сети» с секретом.
  *
- * Обычно это тихая зелёная точка. Раз в минуту на пять секунд она превращается
- * в белый шум — в это окно игрок может кликнуть и попасть в секретную комнату.
- * Мастер может открыть её в любой момент.
+ * Обычно это тихая зелёная точка. В случайный момент — промежуток от 30 до 60
+ * секунд — она на пять секунд превращается в белый шум, а подпись рядом на это
+ * время рассыпается в случайные символы (как `&k` в Minecraft): в это окно
+ * игрок может кликнуть и попасть в секретную комнату. Мастер может открыть её
+ * в любой момент.
  */
 
 interface PresenceDotProps {
@@ -15,6 +17,39 @@ interface PresenceDotProps {
   /** Размер шума в пикселях (точка чуть больше в шапке десктопа). */
   size?: number;
 }
+
+/** Чем подменяются буквы в «зашифрованной» надписи. */
+const OBFUSCATED_GLYPHS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$%&@?<>*+=~';
+/** Как часто символы перескакивают: чаще — рябь, реже — просто мигание. */
+const OBFUSCATE_MS = 70;
+
+function randomGlyphs(length: number): string {
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    out += OBFUSCATED_GLYPHS[Math.floor(Math.random() * OBFUSCATED_GLYPHS.length)];
+  }
+  return out;
+}
+
+/**
+ * Подпись во время шума: те же габариты, но случайные символы. Моноширинный
+ * шрифт держит ширину, чтобы шапка не дёргалась на каждой подмене.
+ */
+const ObfuscatedLabel: React.FC<{ length: number }> = ({ length }) => {
+  const [text, setText] = useState<string>(() => randomGlyphs(length));
+
+  useEffect(() => {
+    setText(randomGlyphs(length));
+    const timer = setInterval(() => setText(randomGlyphs(length)), OBFUSCATE_MS);
+    return () => clearInterval(timer);
+  }, [length]);
+
+  return (
+    <span className="inline-block font-mono" style={{ width: `${length}ch` }} aria-hidden="true">
+      {text}
+    </span>
+  );
+};
 
 const NoiseCircle: React.FC<{ size: number }> = ({ size }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -79,9 +114,9 @@ export const PresenceDot: React.FC<PresenceDotProps> = ({ showLabel = false, siz
 
   const [noisy, setNoisy] = useState<boolean>(() => isSecretWindow());
 
-  // Окно привязано к началу минуты: проверяем фазу несколько раз в секунду.
+  // Окно наступает в случайный момент, поэтому проверяем его несколько раз в секунду.
   useEffect(() => {
-    const timer = setInterval(() => setNoisy(isSecretWindow()), 200);
+    const timer = setInterval(() => setNoisy(isSecretWindow()), 120);
     return () => clearInterval(timer);
   }, []);
 
@@ -126,7 +161,16 @@ export const PresenceDot: React.FC<PresenceDotProps> = ({ showLabel = false, siz
           />
         )}
       </span>
-      {showLabel ? <span>{wsConnected ? 'В сети' : 'Связь…'}</span> : null}
+      {showLabel ? (
+        noisy ? (
+          // В окно шума подпись перестаёт читаться — как обфускация `&k`.
+          <span className="text-text">
+            <ObfuscatedLabel length={wsConnected ? 'В сети'.length : 'Связь…'.length} />
+          </span>
+        ) : (
+          <span>{wsConnected ? 'В сети' : 'Связь…'}</span>
+        )
+      ) : null}
     </button>
   );
 };
