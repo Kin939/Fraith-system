@@ -1174,6 +1174,84 @@ async function loadHomebrewClass(link) {
   };
 }
 
+/** Официальные классы: ключ приложения → страница dnd.su. */
+const OFFICIAL_CLASS_PAGES = {
+  barbarian: '/class/87-barbarian/',
+  bard: '/class/88-bard/',
+  cleric: '/class/89-cleric/',
+  druid: '/class/90-druid/',
+  fighter: '/class/91-fighter/',
+  monk: '/class/93-monk/',
+  paladin: '/class/94-paladin/',
+  ranger: '/class/97-ranger/',
+  rogue: '/class/99-rogue/',
+  sorcerer: '/class/101-sorcerer/',
+  warlock: '/class/104-warlock/',
+  wizard: '/class/105-wizard/',
+  artificer: '/class/137-artificer/',
+};
+
+/** Названия умений, которые заменяет опциональная особенность. */
+function parseReplaces(text) {
+  const names = [];
+  const re = /(?:заменяет|взамен|заменить)\s*:?\s*«?([А-ЯЁA-Z][^».«,;\n]{2,60})/gi;
+  for (const hit of text.matchAll(re)) {
+    const name = collapse(hit[1]).replace(/\s+(?:на|из|в|и)$/i, '').trim();
+    if (name.length < 3 || name.length > 60) continue;
+    if (/умени|способност|черт/i.test(name) && name.split(' ').length <= 2) continue;
+    if (!names.some((item) => item.toLowerCase() === name.toLowerCase())) names.push(name);
+  }
+  return names;
+}
+
+/**
+ * Опциональные умения класса (Tasha): на dnd.su это разделы, у которых в
+ * подписи уровня стоит «опциональное умение <класса>». Многие из них пишут,
+ * какое умение заменяют, — это уходит в `replaces`.
+ */
+function collectOptionalFeatures(body) {
+  const collected = new Map();
+  for (const tag of ['h3', 'h4']) {
+    for (const section of headingSections(body, tag)) {
+      const plain = collapse(stripTags(section.body));
+      const head = plain.slice(0, 240);
+      if (!/опциональн[а-яё]*\s+умени/i.test(head)) continue;
+      if (isJunkFeatureName(section.title)) continue;
+      if (collected.has(section.title)) continue;
+      const text = truncate(
+        plain.replace(/^\d{1,2}\s*[-–]?\s*[йя]\s*уровень[^.]*\.?\s*/i, '').trim(),
+        900
+      );
+      if (text.length < 20) continue;
+      const level = levelFromBody(section.body) ?? 1;
+      collected.set(section.title, {
+        name: section.title,
+        level: Math.max(1, Math.min(20, level)),
+        text,
+        replaces: parseReplaces(text),
+      });
+    }
+  }
+  return [...collected.values()];
+}
+
+async function syncOfficialOptionals() {
+  console.log('→ опциональные умения классов (Tasha)');
+  const entries = [];
+  for (const [key, page] of Object.entries(OFFICIAL_CLASS_PAGES)) {
+    try {
+      const html = await fetchHtml(`${BASE}${page}`);
+      const body = extractBody(html);
+      const features = collectOptionalFeatures(body);
+      console.log(`  ${key}: ${features.length}`);
+      if (features.length > 0) entries.push({ key, name: key, features });
+    } catch (err) {
+      console.warn(`  ! ${key}: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+  return entries;
+}
+
 async function syncHomebrewClasses() {
   console.log('→ homebrew-классы: индекс /homebrew/class/');
   const links = await readIndex(
@@ -1212,8 +1290,11 @@ async function main() {
     ['backgrounds.json', syncBackgrounds],
     ['artifacts.json', syncArtifacts],
     ['homebrew-classes.json', syncHomebrewClasses],
+    ['class-optionals.json', syncOfficialOptionals],
   ];
   const ALIASES = {
+    optionals: 'class-optionals',
+    'class-optionals': 'class-optionals',
     items: 'artifacts',
     item: 'artifacts',
     artifact: 'artifacts',
@@ -1247,7 +1328,16 @@ async function main() {
       }
     }
     const payload =
-      file === 'homebrew-classes.json' ? { version: 1, classes: clean } : clean;
+      file === 'homebrew-classes.json'
+        ? { version: 1, classes: clean }
+        : file === 'class-optionals.json'
+          ? {
+              version: 1,
+              classes: Object.fromEntries(
+                clean.map((entry) => [entry.key, entry.features ?? []])
+              ),
+            }
+          : clean;
     await writeFile(path.join(OUT_DIR, file), `${JSON.stringify(payload, null, 1)}\n`, 'utf8');
     REPORT.totals = { ...(REPORT.totals ?? {}), [file]: clean.length };
     const withImages = clean.filter((entry) => entry.image).length;

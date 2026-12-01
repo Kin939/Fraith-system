@@ -118,6 +118,16 @@ const main = async () => {
   check('classes.json доступен', classes.status === 200 && Array.isArray(classes.json?.classes));
   check('классов ≥ 13', (classes.json?.classes?.length ?? 0) >= 13, classes.json?.classes?.length);
 
+  const optionals = await asset('/data/compendium/class-optionals.json');
+  const optionalClasses = optionals.json?.classes ?? {};
+  check('class-optionals.json доступен', optionals.status === 200 && typeof optionalClasses === 'object');
+  const fighterOptionals = optionalClasses.fighter ?? [];
+  check(
+    'у воина есть опциональные умения Tasha',
+    fighterOptionals.length >= 1 && fighterOptionals.every((row) => row.name && row.level >= 1),
+    fighterOptionals.map((row) => row.name)
+  );
+
   const homebrew = await asset('/data/compendium/homebrew-classes.json');
   check(
     'homebrew-classes.json доступен',

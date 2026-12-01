@@ -47,6 +47,7 @@ import {
   type CompendiumEntry,
   type CompendiumResponse,
 } from '../../lib/compendium';
+import { AbilityList, type AbilityItem } from '../compendium/AbilityList';
 import { useCampaignStore } from '../../lib/store';
 import type { PlayerId } from '../../lib/types';
 import {
@@ -86,6 +87,48 @@ interface FeatureGroup {
  */
 function isBuiltFeature(feature: ClassFeature | BuiltFeature): feature is BuiltFeature {
   return 'source' in feature;
+}
+
+/** Ключ выбранных опциональных умений класса в `choices`. */
+function optionalKeyFor(classKey: string): string {
+  return `${classKey}|optional`;
+}
+
+/** Сравнение названий умений без регистра и кавычек. */
+function sameFeatureName(a: string, b: string): boolean {
+  const normalize = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/[«»"'`]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const left = normalize(a);
+  const right = normalize(b);
+  return left === right || left.startsWith(right) || right.startsWith(left);
+}
+
+/** Особенности вместе с взятыми опциональными умениями и без заменённых. */
+function mergeOptionalFeatures(
+  base: BuiltFeature[],
+  optionals: ClassFeature[],
+  taken: string[]
+): BuiltFeature[] {
+  const picked = optionals
+    .filter((feature) => taken.some((name) => sameFeatureName(name, feature.name)))
+    .map((feature) => ({
+      ...feature,
+      optional: true,
+      source: 'class' as const,
+      className: '',
+    }));
+  if (picked.length === 0) return base;
+  const replaced = picked.flatMap((feature) => feature.replaces ?? []);
+  const kept = base.filter(
+    (feature) => !replaced.some((name) => sameFeatureName(feature.name, name))
+  );
+  return [...kept, ...picked].sort(
+    (a, b) => a.level - b.level || a.name.localeCompare(b.name, 'ru')
+  );
 }
 
 function optionKeyFor(classKey: string, primaryKey: string | null, feature: BuiltFeature): string {
@@ -129,7 +172,9 @@ function featuresToSheetText(
         currentLevel = feature.level;
         lines.push(`## ${currentLevel} уровень`);
       }
-      lines.push(`**${feature.name}** — ${feature.text}`);
+      lines.push(
+        `**${feature.name}**${feature.optional ? ' (опционально)' : ''} — ${feature.text}`
+      );
       if (feature.choice) {
         const picked = choices[optionKeyFor(group.classKey, primaryKey, feature)] ?? [];
         const names = picked
@@ -223,14 +268,19 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
         .filter((item): item is { row: BuildClass; cls: ClassData; subclass: SubclassData | null } =>
           Boolean(item.cls)
         )
-        .map((item) => ({
-          classKey: item.row.classKey,
-          cls: item.cls,
-          subclass: item.subclass,
-          level: clampLevel(item.row.level),
-          features: buildFeatures(item.cls, item.subclass, clampLevel(item.row.level)),
-        })),
-    [classRows]
+        .map((item) => {
+          const rowLevel = clampLevel(item.row.level);
+          const base = buildFeatures(item.cls, item.subclass, rowLevel);
+          const taken = draft.choices[optionalKeyFor(item.row.classKey)] ?? [];
+          return {
+            classKey: item.row.classKey,
+            cls: item.cls,
+            subclass: item.subclass,
+            level: rowLevel,
+            features: mergeOptionalFeatures(base, item.cls.optionals ?? [], taken),
+          };
+        }),
+    [classRows, draft.choices]
   );
 
   const features = useMemo(() => featureGroups.flatMap((group) => group.features), [featureGroups]);
@@ -306,6 +356,21 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
 
   const removeClass = (index: number) => {
     setDraft((prev) => withClasses(prev, prev.classes.filter((_, rowIndex) => rowIndex !== index)));
+  };
+
+  /** Взять/убрать опциональное умение класса. */
+  const toggleOptional = (classKey: string, featureName: string, _total: number) => {
+    const key = optionalKeyFor(classKey);
+    setDraft((prev) => {
+      const current = prev.choices[key] ?? [];
+      const next = current.some((name) => sameFeatureName(name, featureName))
+        ? current.filter((name) => !sameFeatureName(name, featureName))
+        : [...current, featureName];
+      const choices = { ...prev.choices };
+      if (next.length === 0) delete choices[key];
+      else choices[key] = next;
+      return { ...prev, choices };
+    });
   };
 
   const toggleOption = (group: FeatureGroup, feature: BuiltFeature, optionKey: string) => {
@@ -446,16 +511,19 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
           const clsData = findClass(compendium, row.classKey);
           if (!clsData) return null;
           const sub = findSubclass(clsData, row.subclassKey);
+          const rowLevel = clampLevel(row.level);
+          const base = buildFeatures(clsData, sub, rowLevel);
+          const taken = build.choices[optionalKeyFor(row.classKey)] ?? [];
           return {
             classKey: row.classKey,
             cls: clsData,
             subclass: sub,
-            level: clampLevel(row.level),
-            features: buildFeatures(clsData, sub, clampLevel(row.level)),
+            level: rowLevel,
+            features: mergeOptionalFeatures(base, clsData.optionals ?? [], taken),
           } satisfies FeatureGroup;
         })
         .filter((group): group is FeatureGroup => Boolean(group)),
-    [build.classes, compendium]
+    [build.classes, build.choices, compendium]
   );
   const chips = summaryChips(
     savedGroups,
@@ -834,67 +902,124 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
               <h3 className="text-xs uppercase tracking-wide text-muted">
                 Особенности по уровню ({features.length})
               </h3>
-              {featureGroups.map((group) => (
-                <div key={group.classKey} className="space-y-2">
-                  {featureGroups.length > 1 ? (
-                    <h4 className="text-[11px] uppercase tracking-wide text-primary/80">
-                      {group.cls.name}, {clampLevel(group.level)} ур.
-                    </h4>
-                  ) : null}
-                  <ol className="space-y-2">
-                    {group.features.map((feature) => (
-                      <li
-                        key={`${group.classKey}-${feature.source}-${feature.level}-${feature.name}`}
-                        className="flex gap-3 text-sm"
-                      >
-                        <span className="hud-keycap shrink-0 h-6 text-[10px] w-12 justify-center">
-                          {feature.level} ур.
-                        </span>
-                        <div className="min-w-0">
-                          <span className="text-text font-medium">{feature.name}</span>
-                          {feature.source === 'subclass' ? (
-                            <span className="ml-2 text-[10px] uppercase tracking-wide text-primary/80">
-                              {feature.subclassName}
+              {featureGroups.map((group) => {
+                const taken = draft.choices[optionalKeyFor(group.classKey)] ?? [];
+                const optionals = (group.cls.optionals ?? []).filter(
+                  (feature) => feature.level <= clampLevel(group.level)
+                );
+                const replacedNames = optionals
+                  .filter((feature) => taken.some((name) => sameFeatureName(name, feature.name)))
+                  .flatMap((feature) => feature.replaces ?? []);
+                return (
+                  <div key={group.classKey} className="space-y-2">
+                    {featureGroups.length > 1 ? (
+                      <h4 className="text-[11px] uppercase tracking-wide text-primary/80">
+                        {group.cls.name}, {clampLevel(group.level)} ур.
+                      </h4>
+                    ) : null}
+                    <AbilityList
+                      items={group.features.map((feature) => ({
+                        id: `${group.classKey}-${feature.source}-${feature.level}-${feature.name}`,
+                        title: feature.name,
+                        text: feature.text,
+                        subtitle: `${feature.level} ур.`,
+                        badge:
+                          feature.optional
+                            ? 'опция'
+                            : feature.source === 'subclass'
+                              ? feature.subclassName
+                              : undefined,
+                      }))}
+                    />
+
+                    {optionals.length > 0 ? (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-baseline gap-2 flex-wrap">
+                          <h4 className="text-[11px] uppercase tracking-wide text-muted">
+                            Опциональные умения ({optionals.length})
+                          </h4>
+                          <span className="text-[10px] text-muted">
+                            разрешены Мастером · берите по желанию
+                          </span>
+                          {replacedNames.length > 0 ? (
+                            <span className="text-[10px] text-warning">
+                              заменяют: {replacedNames.join(', ')}
                             </span>
                           ) : null}
-                          <p className="text-secondary leading-relaxed">{feature.text}</p>
                         </div>
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              ))}
+                        <AbilityList
+                          items={optionals.map((feature) => {
+                            const active = taken.some((name) => sameFeatureName(name, feature.name));
+                            const replaces = (feature.replaces ?? []).join(', ');
+                            return {
+                              id: `${group.classKey}-opt-${feature.name}`,
+                              title: feature.name,
+                              text: feature.text,
+                              subtitle: `${feature.level} ур.`,
+                              badge: replaces ? `заменяет ${replaces}` : undefined,
+                              action: (
+                                <button
+                                  type="button"
+                                  disabled={!canEdit}
+                                  onClick={() =>
+                                    toggleOptional(group.classKey, feature.name, optionals.length)
+                                  }
+                                  className={`h-7 px-2 text-xs border transition-colors ${
+                                    active
+                                      ? 'border-primary/60 bg-primary/15 text-text'
+                                      : 'border-border text-secondary hover:text-text'
+                                  } ${canEdit ? '' : 'opacity-70 cursor-not-allowed'}`}
+                                >
+                                  {active ? 'Взято' : 'Взять'}
+                                </button>
+                              ),
+                            };
+                          })}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
           ) : null}
 
           {race || background ? (
             <div className="grid gap-3 md:grid-cols-2">
               {race ? (
-                <div className="rim-card p-3 space-y-1">
+                <div className="rim-card p-3 space-y-2">
                   <h4 className="text-sm text-text font-medium">Раса: {race.name}</h4>
-                  <p className="text-xs text-secondary">{race.description}</p>
-                  <ul className="space-y-1">
-                    {race.traits.slice(0, 6).map((trait) => (
-                      <li key={trait.name} className="text-xs text-secondary">
-                        <span className="text-text">{trait.name}.</span> {trait.text}
-                      </li>
-                    ))}
-                  </ul>
+                  {race.description ? (
+                    <p className="text-xs text-secondary leading-relaxed whitespace-pre-line">
+                      {race.description}
+                    </p>
+                  ) : null}
+                  <AbilityList
+                    items={race.traits.map((trait, index) => ({
+                      id: `race-${race.key}-${index}`,
+                      title: trait.name,
+                      text: trait.text,
+                    }))}
+                  />
                 </div>
               ) : null}
               {background ? (
-                <div className="rim-card p-3 space-y-1">
+                <div className="rim-card p-3 space-y-2">
                   <h4 className="text-sm text-text font-medium">
                     Предыстория: {background.name}
                   </h4>
-                  <p className="text-xs text-secondary">{background.description}</p>
-                  <ul className="space-y-1">
-                    {background.traits.slice(0, 6).map((trait) => (
-                      <li key={trait.name} className="text-xs text-secondary">
-                        <span className="text-text">{trait.name}.</span> {trait.text}
-                      </li>
-                    ))}
-                  </ul>
+                  {background.description ? (
+                    <p className="text-xs text-secondary leading-relaxed whitespace-pre-line">
+                      {background.description}
+                    </p>
+                  ) : null}
+                  <AbilityList
+                    items={background.traits.map((trait, index) => ({
+                      id: `bg-${background.key}-${index}`,
+                      title: trait.name,
+                      text: trait.text,
+                    }))}
+                  />
                 </div>
               ) : null}
             </div>

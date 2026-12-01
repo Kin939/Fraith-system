@@ -1,4 +1,5 @@
 import React from 'react';
+import { AbilityList } from './AbilityList';
 import {
   Check,
   ChevronDown,
@@ -275,14 +276,13 @@ export const CompendiumCard: React.FC<CompendiumCardProps> = ({
             </p>
           ) : null}
           {entry.traits.length > 0 ? (
-            <ul className="space-y-2">
-              {entry.traits.map((trait, index) => (
-                <li key={`${trait.name}-${index}`} className="text-sm">
-                  <span className="text-text font-medium">{trait.name}. </span>
-                  <span className="text-secondary leading-relaxed">{trait.text}</span>
-                </li>
-              ))}
-            </ul>
+            <AbilityList
+              items={entry.traits.map((trait, index) => ({
+                id: `${entry.key}-${index}`,
+                title: trait.name,
+                text: trait.text,
+              }))}
+            />
           ) : null}
           {kind === 'artifact' && entry.obtained && entry.obtainedAt ? (
             <p className="font-mono text-[10px] text-muted">
