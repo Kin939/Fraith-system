@@ -32,10 +32,10 @@ export interface GameCell {
 }
 
 /**
- * Пауза между шагами — пять секунд, и таймер личный: он стартует в момент,
+ * Пауза между шагами — полторы секунды, и таймер личный: он стартует в момент,
  * когда кубик встал на новую клетку, а не на общей границе минуты.
  */
-export const GAME_STEP_COOLDOWN_MS = 5_000;
+export const GAME_STEP_COOLDOWN_MS = 1_500;
 /** Сторона комнаты в клетках. */
 export const GAME_ROOM_SIZE = 5;
 export const GAME_CORRIDOR_Y = 2;
