@@ -266,6 +266,16 @@ export class GameRenderer {
   }
 
   /**
+   * Серверное время в миллисекундах. `readyAt` приходит с сервера в его
+   * настенных часах (`Date.now()`), поэтому сравнивать его с `performance.now()`
+   * нельзя — только с `Date.now() + clockOffset`. Раньше здесь путались два
+   * разных часа, и после первого шага стрелки не возвращались никогда.
+   */
+  private serverNow(): number {
+    return Date.now() + this.clockOffset;
+  }
+
+  /**
    * Смерть кубика о барьер. Кубик не переносится на спавн мгновенно: сначала
    * он доезжает до стекла, там рассыпается, а затем осколки собираются в
    * маленький вращающийся куб, который дугой улетает на точку возрождения.
@@ -604,7 +614,7 @@ export class GameRenderer {
     this.drawComets(nowMs);
     this.drawShards();
     this.drawPlayers(time, nowMs);
-    this.drawArrows(time, nowMs);
+    this.drawArrows(time);
     this.drawFlash();
     this.drawDeathLabels(nowMs);
   }
@@ -1367,7 +1377,7 @@ export class GameRenderer {
 
       // Готовность к шагу: почти невидимое кольцо личного таймера. Отсчёт идёт
       // от момента, когда кубик встал на клетку, — у каждого игрока свой.
-      const now = nowMs + this.clockOffset;
+      const now = this.serverNow();
       if (isSelf && view.readyAt > now) {
         const progress = readyProgress(now, view.readyAt);
         ctx.beginPath();
@@ -1387,9 +1397,9 @@ export class GameRenderer {
    * Игрок видит только свои стрелки; мастер — стрелки всех кубов сразу,
    * и без ожидания.
    */
-  private drawArrows(time: number, nowMs: number): void {
+  private drawArrows(time: number): void {
     this.arrowHits = [];
-    const now = nowMs + this.clockOffset;
+    const now = this.serverNow();
 
     const targets: PlayerView[] = [];
     if (this.isDm) {
