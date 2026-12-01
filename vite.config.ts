@@ -60,6 +60,28 @@ function fraithCdnBootstrapPlugin(): Plugin {
     host.slice(-8) === ".e2b.app" ||
     host.slice(-6) === ".local";
 
+  // Рабочая база ассетов запоминается на сессию: и чтобы не тратить секунды на
+  // мёртвое зеркало, и чтобы восстановление после «мёртвых» разделов
+  // (src/lib/chunkRecovery.ts) знало, куда переключаться.
+  var BASE_STORE = "fraith:asset-base";
+
+  function readStoredBase() {
+    try {
+      return sessionStorage.getItem(BASE_STORE) || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function storeBase(base) {
+    window.__FRAITH_ASSET_BASE__ = base;
+    try {
+      sessionStorage.setItem(BASE_STORE, base);
+    } catch (e) {
+      // приватный режим — живём без запоминания
+    }
+  }
+
   function setStatus(msg, showRetry) {
     var el = document.getElementById("fraith-boot-status");
     if (el) el.innerHTML = msg;
@@ -93,6 +115,7 @@ function fraithCdnBootstrapPlugin(): Plugin {
     s.src = base + jsPath;
     s.onload = function () {
       clearTimeout(timer);
+      storeBase(base);
     };
     s.onerror = function () {
       if (!done && !window.__FRAITH_MOUNTED__) {
@@ -105,21 +128,35 @@ function fraithCdnBootstrapPlugin(): Plugin {
   }
 
   if (isLocal) {
+    window.__FRAITH_ASSET_BASE__ = "./";
+    window.__FRAITH_ASSET_BASES__ = ["./"];
     loadBundle("./", ENTRY_JS, ENTRY_CSS, 15000, function () {});
     return;
   }
 
-  // Порядок важен: сначала неизменяемый тег текущей сборки, затем origin
-  // (там гарантированно лежит именно эта сборка) и только последним —
-  // ветка gh-pages, которую jsDelivr кэширует на часы и может отдавать старый бандл.
+  // Порядок важен: сначала неизменяемый тег текущей сборки, затем origin.
+  // Ветка gh-pages идёт отдельным путём через cdn-manifest: у неё свои имена
+  // файлов, и jsDelivr может отдавать её из кэша часами.
   var bases = [];
   if (TAG) {
     bases.push("https://gcore.jsdelivr.net/gh/" + REPO + "@" + TAG + "/");
     bases.push("https://fastly.jsdelivr.net/gh/" + REPO + "@" + TAG + "/");
   }
   bases.push("./");
-  bases.push("https://gcore.jsdelivr.net/gh/" + REPO + "@gh-pages/");
-  bases.push("https://fastly.jsdelivr.net/gh/" + REPO + "@gh-pages/");
+
+  // Зеркало, с которого портал уже грузился в этой сессии, пробуем первым:
+  // в РФ jsDelivr обычно живее Cloudflare, а лишние секунды на мёртвом хосте
+  // съедают запуск. Origin первым не ставим никогда — именно он и обрывается.
+  var storedBase = readStoredBase();
+  if (storedBase && storedBase !== "./" && bases.indexOf(storedBase) >= 0) {
+    bases.splice(bases.indexOf(storedBase), 1);
+    bases.unshift(storedBase);
+  }
+
+  // Список читает рантайм (src/lib/chunkRecovery.ts): по нему он решает, с
+  // какой базы перезагрузить портал, если чанк раздела не приехал.
+  window.__FRAITH_ASSET_BASE__ = "./";
+  window.__FRAITH_ASSET_BASES__ = bases.slice();
 
 
   function tryManifestThenOrigin() {
