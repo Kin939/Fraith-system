@@ -5,22 +5,25 @@
  * поэтому правила движения описаны в одном месте: клиент рисует стрелки только
  * там, где сервер действительно разрешит шаг.
  *
- * Карта:
+ * Карта: две комнаты 5×5, соединённые коротким коридором, посередине которого
+ * стоит барьер. Вторая комната — зеркальная копия первой, только без спавнов.
  *
- *   y=0  ┌───┬───┬───┬───┬───┐
- *   y=1  │ ● │   │   │   │   │
- *   y=2  │ ● │   │   │   │   ├───┬───┊▒▒▒
- *   y=3  │ ● │   │   │   │   │   │   ┊
- *   y=4  └───┴───┴───┴───┴───┘
- *        x=0 1   2   3   4   5   6   7
+ *   y=0  ┌───┬───┬───┬───┬─▣─┐           ┌───┬───┬───┬───┬───┐
+ *   y=1  │ ● │   │   │   │   │           │   │   │   │   │   │
+ *   y=2  │ ● │   │   │   │   ├───│─┊─│───┤   │   │   │   │   │
+ *   y=3  │ ● │   │   │   │   │           │   │   │   │   │   │
+ *   y=4  └───┴───┴───┴───┴─▣─┘           └─▣─┴───┴───┴───┴───┘
+ *         0   1   2   3   4   5   6   7   8   9   10  11  12
  *
- *   ●  — точки возрождения трёх игроков (левая колонка, центральные три клетки),
- *        каждая принадлежит только своему игроку;
- *   5–6 — коридор шириной в одну клетку и длиной в две;
- *   7   — клетка белого шума в конце коридора;
- *   ┊   — барьер: вертикальная плоскость через центр последней клетки
- *        коридора (x = 6.5), растянутая на весь экран. Шагнуть в неё можно —
- *        это и есть пересечение, — но кубик рассыпается и возвращается на спавн.
+ *   ●  — точки возрождения трёх игроков (левая колонка, центральные три клетки);
+ *   5–7 — коридор шириной в одну клетку; 6 — порог, в центре которого стоит
+ *        плоскость барьера (x = 6.5) на весь экран;
+ *   ▣  — нажимные плиты: две в первой комнате перед туннелем (верхняя и нижняя)
+ *        и одна во второй комнате в нижней левой клетке.
+ *
+ * Барьер закрыт всегда, пока его не откроют плиты: две плиты первой комнаты
+ * вместе или одна плита второй. Пока барьер закрыт, шаг в клетку порога —
+ * смерть; если он закрывается, когда игрок уже стоит на пороге, игрок умирает.
  */
 
 export type GameDir = 'n' | 'e' | 's' | 'w';
@@ -38,14 +41,26 @@ export interface GameCell {
 export const GAME_STEP_COOLDOWN_MS = 1_500;
 /** Сторона комнаты в клетках. */
 export const GAME_ROOM_SIZE = 5;
+/** Первая комната — клетки 0…4. */
+export const GAME_ROOM_A_X = 0;
+/** Вторая комната — зеркальная копия первой, клетки 8…12. */
+export const GAME_ROOM_B_X = 8;
 export const GAME_CORRIDOR_Y = 2;
-export const GAME_CORRIDOR_XS = [5, 6] as const;
-/** Клетка белого шума в конце коридора — стоять в ней нельзя. */
-export const GAME_NOISE_CELL: GameCell = { x: 7, y: 2 };
-/** Клетка, через центр которой проходит барьер (последняя клетка коридора). */
-export const GAME_BARRIER_CELL: GameCell = { x: 6, y: 2 };
-/** Вертикальная плоскость барьера — через центр этой клетки, на весь экран. */
+/** Коридор между комнатами: 5 — от первой, 6 — порог, 7 — за барьером. */
+export const GAME_CORRIDOR_XS = [5, 6, 7] as const;
+/** Порог: клетка, в центре которой стоит плоскость барьера. */
+export const GAME_GATE_CELL: GameCell = { x: 6, y: 2 };
+/** Вертикальная плоскость барьера — через центр клетки порога, на весь экран. */
 export const GAME_BARRIER_X = 6.5;
+
+/** Нажимные плиты. Две в первой комнате (верхняя и нижняя перед туннелем) и одна во второй. */
+export type GamePlateId = 'a1' | 'a2' | 'b1';
+export const GAME_PLATE_IDS: GamePlateId[] = ['a1', 'a2', 'b1'];
+export const GAME_PLATES: Record<GamePlateId, GameCell> = {
+  a1: { x: 4, y: 0 },
+  a2: { x: 4, y: 4 },
+  b1: { x: 8, y: 4 },
+};
 
 export const GAME_SPAWNS: Record<GamePlayerId, GameCell> = {
   1: { x: 0, y: 1 },
@@ -76,22 +91,69 @@ export function isRoomCell(x: number, y: number): boolean {
   return x >= 0 && y >= 0 && x < GAME_ROOM_SIZE && y < GAME_ROOM_SIZE;
 }
 
+/** Вторая комната — зеркальная копия первой, без спавнов. */
+export function isRoomBCell(x: number, y: number): boolean {
+  return (
+    x >= GAME_ROOM_B_X &&
+    x < GAME_ROOM_B_X + GAME_ROOM_SIZE &&
+    y >= 0 &&
+    y < GAME_ROOM_SIZE
+  );
+}
+
 export function isCorridorCell(x: number, y: number): boolean {
   return y === GAME_CORRIDOR_Y && (GAME_CORRIDOR_XS as readonly number[]).includes(x);
 }
 
-/** Проходимые клетки: комната 5×5 и две клетки коридора. */
+/** Проходимые клетки: обе комнаты и три клетки коридора. */
 export function isWalkable(x: number, y: number): boolean {
-  return isRoomCell(x, y) || isCorridorCell(x, y);
+  return isRoomCell(x, y) || isRoomBCell(x, y) || isCorridorCell(x, y);
 }
 
-export function isNoiseCell(x: number, y: number): boolean {
-  return x === GAME_NOISE_CELL.x && y === GAME_NOISE_CELL.y;
+/** Клетка порога: проходима только с открытым барьером. */
+export function isGateCell(x: number, y: number): boolean {
+  return x === GAME_GATE_CELL.x && y === GAME_GATE_CELL.y;
 }
 
-/** Клетка барьера: стоять в ней нельзя — вход означает пересечение плоскости. */
-export function isBarrierCell(x: number, y: number): boolean {
-  return x === GAME_BARRIER_CELL.x && y === GAME_BARRIER_CELL.y;
+/** Плита в этой клетке (null — обычная клетка). */
+export function plateAt(x: number, y: number): GamePlateId | null {
+  for (const id of GAME_PLATE_IDS) {
+    const cell = GAME_PLATES[id];
+    if (cell.x === x && cell.y === y) return id;
+  }
+  return null;
+}
+
+/**
+ * Кого убивает закрывающийся барьер: тот, кто уже стоит на пороге, когда он
+ * закрылся. Открытый барьер не убивает никого, на пороге может быть только один
+ * кубик — второй туда не пустит занятость клетки.
+ */
+export function crushedByGate(
+  players: Array<{ playerId: GamePlayerId; cell: GameCell }>
+): GamePlayerId | null {
+  if (isGateOpen(players)) return null;
+  const victim = players.find((player) => isGateCell(player.cell.x, player.cell.y));
+  return victim ? victim.playerId : null;
+}
+
+/** Какие плиты сейчас продавлены: на клетке плиты стоит чей-то кубик. */
+export function pressedPlates(players: Array<{ cell: GameCell }>): Record<GamePlateId, boolean> {
+  const pressed: Record<GamePlateId, boolean> = { a1: false, a2: false, b1: false };
+  for (const player of players) {
+    const id = plateAt(player.cell.x, player.cell.y);
+    if (id) pressed[id] = true;
+  }
+  return pressed;
+}
+
+/**
+ * Открыт ли барьер. Две плиты первой комнаты открывают его вдвоём, плита второй
+ * комнаты — в одиночку (её игрок уже прошёл, и остальным нужно вернуть проход).
+ */
+export function isGateOpen(players: Array<{ cell: GameCell }>): boolean {
+  const pressed = pressedPlates(players);
+  return (pressed.a1 && pressed.a2) || pressed.b1;
 }
 
 export function spawnCellFor(playerId: GamePlayerId): GameCell {
@@ -126,20 +188,27 @@ export type GameStepOutcome =
 
 /**
  * Что произойдёт, если игрок шагнёт в направлении `dir`.
- * `isOccupied` — занята ли клетка другим живым кубиком.
+ * `isOccupied` — занята ли клетка другим живым кубиком; `gateOpen` — открыт ли
+ * барьер (по умолчанию закрыт, как и в жизни).
  */
 export function evaluateStep(
   cell: GameCell,
   dir: GameDir,
   playerId: GamePlayerId,
-  isOccupied: (cell: GameCell) => boolean
+  isOccupied: (cell: GameCell) => boolean,
+  gateOpen = false
 ): GameStepOutcome {
   const target = stepFrom(cell, dir);
   if (!target) return { kind: 'blocked', reason: 'wall' };
 
-  if (isBarrierCell(target.x, target.y)) {
-    // Шаг в клетку барьера = пересечение плоскости: кубик рассыпается.
-    return { kind: 'cross', cell: target, at: { x: GAME_BARRIER_X, y: target.y + 0.5 } };
+  if (isGateCell(target.x, target.y)) {
+    // Закрытый барьер: шаг в порог = пересечение плоскости, кубик рассыпается.
+    if (!gateOpen) {
+      return { kind: 'cross', cell: target, at: { x: GAME_BARRIER_X, y: target.y + 0.5 } };
+    }
+    // Открытый: порог проходим как обычная клетка.
+    if (isOccupied(target)) return { kind: 'blocked', reason: 'occupied' };
+    return { kind: 'move', cell: target };
   }
 
   if (!isWalkable(target.x, target.y)) return { kind: 'blocked', reason: 'wall' };
@@ -184,8 +253,8 @@ export function cellCenter(cell: GameCell): { x: number; y: number } {
 
 /** Границы карты в мировых координатах (для камеры мастера). */
 export const GAME_WORLD = {
-  minX: 0,
+  minX: GAME_ROOM_A_X,
   minY: 0,
-  maxX: GAME_NOISE_CELL.x + 1,
+  maxX: GAME_ROOM_B_X + GAME_ROOM_SIZE,
   maxY: GAME_ROOM_SIZE,
 };

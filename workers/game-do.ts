@@ -1,9 +1,13 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
+  GAME_BARRIER_X,
   GAME_DEFAULT_COLORS,
+  GAME_GATE_CELL,
   GAME_PLAYER_IDS,
   GAME_STEP_COOLDOWN_MS,
+  crushedByGate,
   evaluateStep,
+  isGateOpen,
   makeOccupancyCheck,
   moveReadyAt,
   sameCell,
@@ -420,7 +424,8 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const isOccupied = makeOccupancyCheck(otherCells, `p${playerId}`);
 
     const from: GameCell = { x: me.x, y: me.y };
-    const outcome = evaluateStep(from, dir, playerId, isOccupied);
+    // Открыт ли барьер — решают плиты, а их состояние целиком выводится из клеток.
+    const outcome = evaluateStep(from, dir, playerId, isOccupied, this.gateOpened());
 
     if (outcome.kind === 'blocked') {
       this.deny(ws, outcome.reason);
@@ -447,6 +452,8 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         safeSend(socket, { type: 'shatter', payload });
       }
       this.broadcastPlayers();
+      // Кубик ушёл с плиты — ворота могли закрыться.
+      await this.settleGate();
       return;
     }
 
@@ -454,6 +461,52 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     me.x = outcome.cell.x;
     me.y = outcome.cell.y;
     await this.persist();
+    this.broadcastPlayers();
+    // Шаг мог снять кого-то с плиты: если барьер закрылся, а кто-то стоит на
+    // пороге — стекло прорастает сквозь кубик, и он умирает.
+    await this.settleGate();
+  }
+
+  /** Открыт ли барьер по текущим клеткам. */
+  private gateOpened(): boolean {
+    return isGateOpen(this.playerCells());
+  }
+
+  private playerCells(): Array<{ cell: GameCell }> {
+    return GAME_PLAYER_IDS.map((pid) => ({
+      cell: { x: this.players[pid].x, y: this.players[pid].y },
+    }));
+  }
+
+  /**
+   * Если барьер закрыт, а чей-то кубик стоит на пороге — этот игрок умирает о
+   * стекло. Порог держит только один кубик, поэтому жертва всегда одна.
+   */
+  private async settleGate(): Promise<void> {
+    const victim = crushedByGate(
+      GAME_PLAYER_IDS.map((pid) => ({
+        playerId: pid,
+        cell: { x: this.players[pid].x, y: this.players[pid].y },
+      }))
+    );
+    if (!victim) return;
+
+    const me = this.players[victim];
+    const respawn = spawnCellFor(victim);
+    const now = Date.now();
+    me.x = respawn.x;
+    me.y = respawn.y;
+    await this.persist();
+    const payload = {
+      playerId: victim,
+      color: me.color,
+      at: { x: GAME_BARRIER_X, y: GAME_GATE_CELL.y + 0.5 },
+      respawn,
+      serverNow: now,
+    };
+    for (const socket of this.ctx.getWebSockets()) {
+      safeSend(socket, { type: 'shatter', payload });
+    }
     this.broadcastPlayers();
   }
 }
