@@ -17,8 +17,14 @@ export interface GamePlayerState {
    * значения всегда приходят нулевыми: готовность другого игрока не видна.
    */
   readyAt: number;
-  /** Есть ли у игрока живое соединение. */
+  /** Есть ли у игрока живое соединение с комнатой. */
   online: boolean;
+  /**
+   * Сидит ли игрок прямо сейчас в комнате: соединение есть и вкладка не
+   * свёрнута. Именно по этому полю куб темнеет — видно, кто реально смотрит
+   * на карту, а кто просто держит сокет.
+   */
+  present: boolean;
 }
 
 export interface GameSnapshotPayload {
@@ -44,6 +50,8 @@ export type GameDenyReason = 'cooldown' | 'wall' | 'occupied' | 'reserved' | 'sp
 export type GameClientMessage =
   | { type: 'hello' }
   | { type: 'ping' }
+  /** Вкладка игрока видима/скрыта — для «кто сейчас в комнате». */
+  | { type: 'presence'; payload: { visible: boolean } }
   | { type: 'move'; payload: { dir: GameDir } }
   /** Мастер двигает чужой кубик: без кулдауна, но по тем же правилам клеток. */
   | { type: 'dm-move'; payload: { playerId: GamePlayerId; dir: GameDir } };

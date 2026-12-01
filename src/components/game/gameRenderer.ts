@@ -50,6 +50,10 @@ interface PlayerView {
   /** Серверное время, когда кубик снова сможет шагнуть (0 — уже может). */
   readyAt: number;
   online: boolean;
+  /** Игрок сейчас в комнате: соединение есть и вкладка на экране. */
+  present: boolean;
+  /** 0 — куб «горит», 1 — погас (игрока нет). Плавно догоняет `present`. */
+  dim: number;
   /** Время «материализации» после рассыпания. */
   appearAt: number;
 }
@@ -239,6 +243,9 @@ export class GameRenderer {
           targetY: target.y,
           readyAt: player.readyAt,
           online: player.online,
+          present: player.present !== false,
+          // Первый кадр — сразу в нужной яркости, без вспышки на старте.
+          dim: player.online && player.present !== false ? 0 : 1,
           appearAt: performance.now(),
         });
         continue;
@@ -248,6 +255,7 @@ export class GameRenderer {
       existing.cell = player.cell;
       existing.readyAt = player.readyAt;
       existing.online = player.online;
+      existing.present = player.present !== false;
       existing.targetX = target.x;
       existing.targetY = target.y;
 
@@ -551,6 +559,10 @@ export class GameRenderer {
     const ease = 1 - Math.pow(0.0015, dt);
 
     for (const view of this.views.values()) {
+      // Гаснет и зажигается плавно: пропажа игрока не должна «щёлкать».
+      const away = view.online && view.present ? 0 : 1;
+      view.dim += (away - view.dim) * (1 - Math.pow(0.0009, dt));
+
       const death = this.deaths.get(view.key);
       if (death && now - death.startedAt < DEATH_TOTAL_MS) {
         this.applyDeathPosition(view, death, now);
@@ -1428,13 +1440,16 @@ export class GameRenderer {
       const size = cell * 0.666 * scale;
       if (size <= 0.5) continue;
 
-      const color = view.color;
+      // `dim`: 0 — хозяин в комнате, 1 — ушёл. Гасим и тело, и свечение, и блик:
+      // цвет остаётся узнаваемым, но куб явно «спит».
+      const dim = clamp(view.dim, 0, 1);
+      const color = this.mix(view.color, '#08090d', dim * 0.82);
       ctx.save();
       ctx.translate(sx, sy);
 
       // Мягкая тень/ореол под кубом.
       const halo = ctx.createRadialGradient(0, 0, size * 0.3, 0, 0, size * 1.15);
-      halo.addColorStop(0, this.withAlpha(color, isSelf ? 0.42 : 0.3));
+      halo.addColorStop(0, this.withAlpha(color, (isSelf ? 0.42 : 0.3) * (1 - 0.7 * dim)));
       halo.addColorStop(1, this.withAlpha(color, 0));
       ctx.fillStyle = halo;
       ctx.beginPath();
@@ -1443,27 +1458,32 @@ export class GameRenderer {
 
       // Сам куб: строгий квадрат с острыми углами, верх светлее низа — объём.
       const body = ctx.createLinearGradient(-size / 2, -size / 2, size / 2, size / 2);
-      body.addColorStop(0, this.mix(color, '#ffffff', 0.42));
+      body.addColorStop(0, this.mix(color, '#ffffff', 0.42 * (1 - 0.72 * dim)));
       body.addColorStop(0.48, color);
       body.addColorStop(1, this.mix(color, '#000000', 0.58));
-      ctx.shadowColor = this.withAlpha(color, 0.75);
-      ctx.shadowBlur = isSelf ? 22 : 14;
+      ctx.shadowColor = this.withAlpha(color, 0.75 * (1 - 0.65 * dim));
+      ctx.shadowBlur = (isSelf ? 22 : 14) * (1 - 0.6 * dim);
       ctx.fillStyle = body;
       ctx.fillRect(-size / 2, -size / 2, size, size);
       ctx.shadowBlur = 0;
 
       // Тонкий блик по верхней грани.
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.35 * (1 - 0.8 * dim)})`;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(-size / 2 + 1, -size / 2 + 1.5);
       ctx.lineTo(size / 2 - 1, -size / 2 + 1.5);
       ctx.stroke();
 
-      // Офлайн-куб — приглушённый.
-      if (!view.online) {
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      // Ушедший игрок: поверх куба ещё и лёгкая тень, чтобы он читался как
+      // «пустой» рядом с живыми даже на тёмной карте.
+      if (dim > 0.01) {
+        ctx.fillStyle = `rgba(0, 0, 0, ${0.38 * dim})`;
         ctx.fillRect(-size / 2, -size / 2, size, size);
+        // и тонкая холодная рамка — контур не теряется на чёрном
+        ctx.strokeStyle = `rgba(190, 200, 210, ${0.06 * dim})`;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(-size / 2 + 0.5, -size / 2 + 0.5, size - 1, size - 1);
       }
 
       // Готовность к шагу: почти невидимое кольцо личного таймера. Отсчёт идёт
@@ -1544,12 +1564,16 @@ export class GameRenderer {
         ctx.lineTo(-size * 0.82, size * 0.52);
         ctx.lineTo(size * 0.82, size * 0.52);
         ctx.closePath();
+        // Стрелки погасшего куба гаснут вместе с ним — иначе мастер видит
+        // яркие треугольники вокруг тёмного куба.
+        const arrowDim = clamp(view.dim, 0, 1);
+        const arrowColor = this.mix(view.color, '#08090d', arrowDim * 0.7);
         const body = ctx.createLinearGradient(0, -size, 0, size * 0.6);
-        body.addColorStop(0, this.mix(view.color, '#ffffff', 0.3));
-        body.addColorStop(1, this.mix(view.color, '#000000', 0.18));
+        body.addColorStop(0, this.mix(arrowColor, '#ffffff', 0.3 * (1 - 0.7 * arrowDim)));
+        body.addColorStop(1, this.mix(arrowColor, '#000000', 0.18));
         ctx.fillStyle = body;
-        ctx.shadowColor = this.withAlpha(view.color, 0.9);
-        ctx.shadowBlur = 12;
+        ctx.shadowColor = this.withAlpha(arrowColor, 0.9 * (1 - 0.7 * arrowDim));
+        ctx.shadowBlur = 12 * (1 - 0.6 * arrowDim);
         ctx.fill();
 
         // Тёмная кромка: цвет остаётся цветом, а не белым пятном в свечении.
@@ -1557,7 +1581,7 @@ export class GameRenderer {
         ctx.globalAlpha = 0.4 * breathe;
         ctx.lineWidth = 1;
         ctx.lineJoin = 'round';
-        ctx.strokeStyle = this.mix(view.color, '#000000', 0.6);
+        ctx.strokeStyle = this.mix(arrowColor, '#000000', 0.6);
         ctx.stroke();
         ctx.restore();
 
@@ -1589,8 +1613,23 @@ export class GameRenderer {
     return `rgb(${r}, ${g}, ${bl})`;
   }
 
+  /**
+   * Разбирает и `#rrggbb`, и результат `mix()` (`rgb(r, g, b)`): цвета после
+   * смешивания снова попадают в `withAlpha`/`mix`, и без этого они тихо
+   * превращались в мусор.
+   */
   private parseHex(hex: string): { r: number; g: number; b: number } {
-    const cleaned = hex.replace('#', '').trim();
+    const raw = hex.trim();
+    const fn = raw.match(/^rgba?\(([^)]+)\)$/i);
+    if (fn) {
+      const [r = 0, g = 0, b = 0] = fn[1].split(',').map((part) => Number.parseFloat(part.trim()));
+      return {
+        r: Number.isFinite(r) ? clamp(r, 0, 255) : 0,
+        g: Number.isFinite(g) ? clamp(g, 0, 255) : 0,
+        b: Number.isFinite(b) ? clamp(b, 0, 255) : 0,
+      };
+    }
+    const cleaned = raw.replace('#', '');
     if (cleaned.length === 3) {
       return {
         r: parseInt(cleaned[0] + cleaned[0], 16) || 0,

@@ -41,6 +41,8 @@ interface GameAttachment {
   role: 'dm' | 'player';
   playerId: GamePlayerId | null;
   color: string;
+  /** Вкладка комнаты видима; клиент без `presence` считается присутствующим. */
+  visible?: boolean;
 }
 
 interface StoredPlayer {
@@ -191,7 +193,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    const attachment: GameAttachment = { userId, role, playerId, color };
+    const attachment: GameAttachment = { userId, role, playerId, color, visible: true };
 
     this.ctx.acceptWebSocket(server, [`user:${userId}`]);
     server.serializeAttachment(attachment);
@@ -219,11 +221,11 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const attachment = ws.deserializeAttachment() as GameAttachment | null;
     if (!attachment) return;
 
-    let parsed: { type?: string; payload?: { dir?: string; playerId?: number } } = {};
+    let parsed: { type?: string; payload?: { dir?: string; playerId?: number; visible?: boolean } } = {};
     try {
       parsed = JSON.parse(message) as {
         type?: string;
-        payload?: { dir?: string; playerId?: number };
+        payload?: { dir?: string; playerId?: number; visible?: boolean };
       };
     } catch {
       return;
@@ -244,6 +246,16 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
           cooldownMs: GAME_STEP_COOLDOWN_MS,
         },
       });
+      return;
+    }
+
+    if (parsed.type === 'presence') {
+      // Вкладку свернули — куб у всех остальных гаснет; вернулись — зажигается.
+      const visible = parsed.payload?.visible !== false;
+      if (attachment.visible !== visible) {
+        ws.serializeAttachment({ ...attachment, visible });
+        this.broadcastPlayers();
+      }
       return;
     }
 
@@ -275,7 +287,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   // ------------------------------------------------------------------ helpers
 
   private snapshotFor(attachment: GameAttachment | null): GamePlayerState[] {
-    const online = this.onlinePlayerIds();
+    const { online, present } = this.presence();
     return GAME_PLAYER_IDS.map((pid) => {
       const p = this.players[pid];
       return {
@@ -286,17 +298,26 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         // Чужая готовность к шагу клиенту не нужна и не отдаётся.
         readyAt: attachment?.playerId === pid ? moveReadyAt(p.lastMoveAt) : 0,
         online: online.has(pid),
+        present: present.has(pid),
       };
     });
   }
 
-  private onlinePlayerIds(): Set<GamePlayerId> {
+  /**
+   * Два разных вопроса: `online` — есть соединение, `present` — игрок ещё и
+   * смотрит на комнату. У одного игрока может быть несколько вкладок, поэтому
+   * достаточно одной видимой.
+   */
+  private presence(): { online: Set<GamePlayerId>; present: Set<GamePlayerId> } {
     const online = new Set<GamePlayerId>();
+    const present = new Set<GamePlayerId>();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as GameAttachment | null;
-      if (att?.playerId) online.add(att.playerId);
+      if (!att?.playerId) continue;
+      online.add(att.playerId);
+      if (att.visible !== false) present.add(att.playerId);
     }
-    return online;
+    return { online, present };
   }
 
   private broadcastPlayers(): void {

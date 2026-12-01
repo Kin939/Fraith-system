@@ -113,6 +113,11 @@ export function useGameSocket(enabled: boolean) {
       attemptsRef.current = 0;
       setStatus('open');
       socket.send(JSON.stringify({ type: 'hello' }));
+      // Сразу сообщаем, видима ли вкладка: по этому признаку чужие кубы
+      // темнеют, пока игрок отошёл, и зажигаются, когда он вернулся.
+      socket.send(
+        JSON.stringify({ type: 'presence', payload: { visible: document.visibilityState !== 'hidden' } })
+      );
       if (pingTimerRef.current) clearInterval(pingTimerRef.current);
       pingTimerRef.current = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ping' }));
@@ -152,7 +157,17 @@ export function useGameSocket(enabled: boolean) {
 
     connect();
 
+    const sendPresence = () => {
+      const socket = wsRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      socket.send(
+        JSON.stringify({ type: 'presence', payload: { visible: document.visibilityState !== 'hidden' } })
+      );
+    };
+    document.addEventListener('visibilitychange', sendPresence);
+
     return () => {
+      document.removeEventListener('visibilitychange', sendPresence);
       closedByUsRef.current = true;
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);

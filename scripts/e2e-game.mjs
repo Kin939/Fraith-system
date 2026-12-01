@@ -370,6 +370,23 @@ check(
   { expected: expectedCell1, actual: byId(resync, 1)?.cell }
 );
 
+/* Присутствие: свернул вкладку — остальные видят куб «погасшим». */
+c2.send({ type: 'presence', payload: { visible: false } });
+const dimmed = await c1again.waitFor(
+  (m) => (m.type === 'players' || m.type === 'sync') && byId(m, 2)?.present === false
+);
+check('скрытая вкладка гасит куб у остальных', byId(dimmed, 2).online === true, byId(dimmed, 2));
+c2.send({ type: 'presence', payload: { visible: true } });
+const lit = await c1again.waitFor(
+  (m) => (m.type === 'players' || m.type === 'sync') && byId(m, 2)?.present === true
+);
+check('возврат вкладки снова зажигает куб', byId(lit, 2).present === true, byId(lit, 2));
+check(
+  'без presence клиент считается в комнате',
+  byId(lastSnapshot(c1again), 3)?.present === true,
+  byId(lastSnapshot(c1again), 3)
+);
+
 const pingAt = Date.now();
 c1again.send({ type: 'ping' });
 const pong = await c1again.waitFor((m) => m.type === 'pong');
