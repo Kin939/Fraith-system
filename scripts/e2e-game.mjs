@@ -270,6 +270,21 @@ if (preferred) {
       Math.abs((deniedCooldown.payload.retryAt ?? 0) - readyAt) < 1000,
       { retryAt: deniedCooldown.payload.retryAt, readyAt }
     );
+
+    /* Пауза истекает — шаг возвращается (на этом клиент рисует стрелки). */
+    const waitMs = readyIn(c1, 1) + 400;
+    if (waitMs > 0 && waitMs < 12_000) {
+      await sleep(waitMs);
+      const again = pickMove(lastSnapshot(c1).payload.players, 1);
+      if (again) {
+        c1.move(again.dir);
+        const back = await c1.waitFor(
+          (m) => m.type === 'players' && JSON.stringify(byId(m, 1)?.cell) === JSON.stringify(again.cell)
+        );
+        check('пауза в 5 секунд истекает — шаг снова доступен', Boolean(back));
+        check('новый шаг взводит новый таймер', byId(back, 1).readyAt > readyAt);
+      }
+    }
   } else {
     const shattered = await c1.waitFor((m) => m.type === 'shatter');
     check('пересечение барьера рассыпает кубик', shattered.payload.playerId === 1, shattered.payload);

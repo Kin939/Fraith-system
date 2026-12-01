@@ -41,7 +41,6 @@ export const GamePage: React.FC = () => {
   sendDmMoveRef.current = sendDmMove;
 
   const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
-  const [showHint, setShowHint] = useState(true);
 
   const exit = () => setActiveTab(isDm ? 'dm' : 'character');
 
@@ -88,12 +87,6 @@ export const GamePage: React.FC = () => {
     }, 2400);
     return () => clearTimeout(timer);
   }, [denied]);
-
-  // Подсказка по управлению гаснет сама — вкладка должна оставаться тихой.
-  useEffect(() => {
-    const timer = setTimeout(() => setShowHint(false), 9000);
-    return () => clearTimeout(timer);
-  }, []);
 
   // Выход по Esc и запрет прокрутки страницы под чёрным полем.
   useEffect(() => {
@@ -144,22 +137,9 @@ export const GamePage: React.FC = () => {
         />
       </button>
 
-      {/* Подсказка на входе, затем гаснет. */}
-      <div
-        className={`pointer-events-none absolute bottom-6 left-1/2 -translate-x-1/2 text-center transition-opacity duration-1000 ${
-          showHint ? 'opacity-100' : 'opacity-0'
-        }`}
-      >
-        <div className="text-[11px] tracking-[0.18em] uppercase text-white/35">
-          {isDm
-            ? 'ЛКМ — камера · колесо — масштаб · стрелка куба — шаг · Esc — выход'
-            : 'Шаг раз в 5 секунд · таймер идёт от прошлого хода · Esc — выход'}
-        </div>
-      </div>
-
       {/* Отказ сервера — короткая строка снизу. */}
       <div
-        className={`pointer-events-none absolute bottom-16 left-1/2 -translate-x-1/2 transition-opacity duration-300 ${
+        className={`pointer-events-none absolute bottom-8 left-1/2 -translate-x-1/2 transition-opacity duration-300 ${
           notice ? 'opacity-100' : 'opacity-0'
         }`}
       >
