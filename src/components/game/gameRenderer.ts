@@ -154,6 +154,9 @@ export class GameRenderer {
   private deaths = new Map<string, DeathAnim>();
   /** Последний ход мастера по каждому кубу — защита от спама кликом. */
   private dmStepAt = new Map<GamePlayerId, number>();
+  /** Когда и на какой высоте кубик коснулся стекла — для разряда. */
+  private barrierTouchedAt = -1e9;
+  private barrierTouchY = 2.5;
   private flash = 0;
   private arrowHits: ArrowHit[] = [];
   private pointerDown: { x: number; y: number; cameraX: number; cameraY: number } | null = null;
@@ -612,6 +615,9 @@ export class GameRenderer {
         death.burst = true;
         this.spawnShards(death.at, death.color);
         this.flash = 1;
+        // Стекло получает разряд: дрожь по плоскости и красный налёт.
+        this.barrierTouchedAt = now;
+        this.barrierTouchY = death.at.y;
       }
 
       if (!death.landed && t >= DEATH_TOTAL_MS) {
@@ -643,7 +649,7 @@ export class GameRenderer {
     this.drawGrid();
     this.drawSpawnPads();
     this.drawNoiseCell(time);
-    this.drawBarrier(time);
+    this.drawBarrier(time, nowMs);
     this.drawComets(nowMs);
     this.drawShards();
     this.drawPlayers(time, nowMs);
@@ -833,7 +839,22 @@ export class GameRenderer {
 
   // ------------------------------------------------------------------ barrier
 
-  private drawBarrier(time: number): void {
+  /** Насколько стекло «налилось» красным после удара: плавный вход, медленный выход. */
+  private barrierHeat(now: number): number {
+    const since = (now - this.barrierTouchedAt) / 1000;
+    if (since < 0 || since > 2.4) return 0;
+    return since < 0.24 ? since / 0.24 : Math.max(0, 1 - (since - 0.24) / 2.0);
+  }
+
+  /** Затухающая дрожь плоскости: разряд пробегает и стихает. */
+  private barrierShake(now: number): number {
+    const since = now - this.barrierTouchedAt;
+    if (since < 0 || since > 900) return 0;
+    const k = 1 - since / 900;
+    return k * k;
+  }
+
+  private drawBarrier(time: number, now: number): void {
     const ctx = this.ctx;
     const bx = this.screenX(GAME_BARRIER_X);
     const zone = BARRIER_ZONE * this.zoom;
@@ -865,6 +886,19 @@ export class GameRenderer {
     const breathe = 0.5 + 0.5 * Math.sin(time * 1.15);
     const pulse = 0.5 + 0.5 * Math.sin(time * 0.47 + 1.1);
     const zoom = this.zoom;
+
+    // След разряда: сколько красного в стекле и насколько оно ещё дрожит.
+    const heat = this.barrierHeat(now);
+    const shake = this.barrierShake(now);
+    const shockY = this.screenY(this.barrierTouchY);
+    const cellPx = this.cell * zoom;
+    // Смещение ядра: вибрация сильнее всего у точки касания и гаснет вдали.
+    const shockOffset = (y: number): number => {
+      if (shake <= 0.001) return 0;
+      const falloff = Math.exp(-Math.abs(y - shockY) / (cellPx * 1.4));
+      const wave = Math.sin(y * 0.085 + now * 0.05) + 0.55 * Math.sin(y * 0.23 - now * 0.09);
+      return wave * falloff * shake * 8;
+    };
 
     // 1. Объёмное свечение плоскости.
     const glow = bctx.createLinearGradient(cx - zone, 0, cx + zone, 0);
@@ -925,7 +959,7 @@ export class GameRenderer {
           Math.sin(y * 0.021 + time * 2.3) * 1.2 +
           Math.sin(y * 0.0061 - time * 1.35) * 2.2 +
           Math.sin(y * 0.11 + time * 5.1) * 0.3;
-        const x = cx + wobble * zoom;
+        const x = cx + wobble * zoom + shockOffset(y);
         if (y <= -10) bctx.moveTo(x, y);
         else bctx.lineTo(x, y);
       }
@@ -950,7 +984,7 @@ export class GameRenderer {
       for (let y = -10; y <= bandH + 10; y += 9) {
         const wobble =
           Math.sin(y * 0.021 + time * 2.3) * 1.2 + Math.sin(y * 0.0061 - time * 1.35) * 2.2;
-        const x = cx + (wobble + offset) * zoom;
+        const x = cx + (wobble + offset) * zoom + shockOffset(y);
         if (y <= -10) bctx.moveTo(x, y);
         else bctx.lineTo(x, y);
       }
@@ -960,6 +994,22 @@ export class GameRenderer {
     };
     fringe(-2.6, 'rgba(255, 72, 92, 0.2)');
     fringe(2.6, 'rgba(64, 204, 255, 0.2)');
+
+    // 6.5. Разряд от удара: две волны света разбегаются по стеклу вверх и вниз.
+    if (shake > 0.02) {
+      const waveT = clamp((now - this.barrierTouchedAt) / 900, 0, 1);
+      for (const dir of [-1, 1]) {
+        const y = shockY + dir * waveT * bandH * 0.45;
+        if (y < -20 || y > bandH + 20) continue;
+        const reach = (72 + 46 * waveT) * zoom;
+        const wave = bctx.createLinearGradient(cx - reach, 0, cx + reach, 0);
+        wave.addColorStop(0, 'rgba(255, 90, 96, 0)');
+        wave.addColorStop(0.5, `rgba(255, 176, 176, ${0.55 * shake})`);
+        wave.addColorStop(1, 'rgba(255, 90, 96, 0)');
+        bctx.fillStyle = wave;
+        bctx.fillRect(cx - reach, y - 1.2, reach * 2, 2.4);
+      }
+    }
 
     // 7. Разряды, бегущие вдоль плоскости.
     for (let arc = 0; arc < 4; arc += 1) {
@@ -1032,6 +1082,14 @@ export class GameRenderer {
       const alpha = 0.14 + 0.24 * hash01(seed + 11) * (0.6 + 0.4 * Math.sin(time * 6 + i));
       bctx.fillStyle = `rgba(238, 247, 255, ${clamp(alpha, 0, 0.45)})`;
       bctx.fillRect(cx + spread * zoom, y, 1.4, 1.4);
+    }
+
+    // Удар: стекло плавно наливается красным. source-atop красит только то,
+    // что уже нарисовано, поэтому свечение и шум сохраняют свою форму.
+    if (heat > 0.001) {
+      bctx.globalCompositeOperation = 'source-atop';
+      bctx.fillStyle = `rgba(255, 56, 64, ${0.8 * heat})`;
+      bctx.fillRect(0, 0, bandW, bandH);
     }
 
     // Маска: мягкое затухание к верхнему и нижнему краю экрана.
@@ -1242,9 +1300,9 @@ export class GameRenderer {
             const alpha = 0.9 * typed * fadeOut;
             // Буква вылетает снизу вверх — как будто её впечатали.
             const dy = (1 - typed) * size * 0.55;
-            ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
-            ctx.shadowColor = `rgba(255, 255, 255, ${0.45 * alpha})`;
-            ctx.shadowBlur = 8;
+            ctx.fillStyle = `rgba(255, 104, 110, ${alpha})`;
+            ctx.shadowColor = `rgba(255, 64, 72, ${0.55 * alpha})`;
+            ctx.shadowBlur = 10;
             ctx.fillText(line.chars[ci], cursor, lineY + dy);
           }
           cursor += line.widths[ci] + tracking;
@@ -1255,9 +1313,9 @@ export class GameRenderer {
       if (!typingDone && typedCount > 0) {
         const doneLine = this.caretPosition(layout, typedCount - 1, tracking, lineHeight);
         const blink = 0.45 + 0.35 * Math.sin(local * 0.022);
-        ctx.shadowBlur = 6;
-        ctx.shadowColor = `rgba(255, 255, 255, ${0.5 * blink * fadeOut})`;
-        ctx.fillStyle = `rgba(255, 255, 255, ${blink * fadeOut})`;
+        ctx.shadowBlur = 8;
+        ctx.shadowColor = `rgba(255, 70, 78, ${0.6 * blink * fadeOut})`;
+        ctx.fillStyle = `rgba(255, 122, 128, ${blink * fadeOut})`;
         ctx.fillRect(doneLine.x, doneLine.y - size * 0.52, Math.max(1, size * 0.1), size * 1.04);
       }
 
