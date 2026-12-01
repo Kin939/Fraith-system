@@ -16,7 +16,7 @@ import { useCampaignStore } from '../lib/store';
  */
 
 const DENY_TEXT: Record<GameDenyReason, string> = {
-  cooldown: 'Шаг ещё не вернулся — подождите пару секунд',
+  cooldown: 'Шаг ещё не вернулся — ещё мгновение',
   wall: 'Дальше пустота',
   occupied: 'Клетка занята',
   reserved: 'Это чужая точка возрождения',
@@ -91,13 +91,19 @@ export const GamePage: React.FC = () => {
     return () => clearTimeout(timer);
   }, [denied]);
 
-  // Выход по Esc и запрет прокрутки страницы под чёрным полем.
+  // Выход по Esc, шаг с клавиатуры и запрет прокрутки страницы под чёрным полем.
   useEffect(() => {
+    // Стрелки — по `key`, латиница — по `code`: так WASD работает и в русской
+    // раскладке (там те же физические клавиши дают «ц», «ф», «ы», «в»).
     const stepByKey: Record<string, GameDir | undefined> = {
       ArrowUp: 'n',
       ArrowRight: 'e',
       ArrowDown: 's',
       ArrowLeft: 'w',
+      KeyW: 'n',
+      KeyD: 'e',
+      KeyS: 's',
+      KeyA: 'w',
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -105,7 +111,9 @@ export const GamePage: React.FC = () => {
         setActiveTab(isDm ? 'dm' : 'character');
         return;
       }
-      const dir = stepByKey[event.key];
+      // У мастера ход только мышью: клавиши ему ничего не двигают.
+      if (isDm || event.ctrlKey || event.metaKey || event.altKey) return;
+      const dir = stepByKey[event.code] ?? stepByKey[event.key];
       if (dir) {
         event.preventDefault();
         rendererRef.current?.press(dir);

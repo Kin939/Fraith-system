@@ -1506,8 +1506,12 @@ export class GameRenderer {
     const breathe = 0.82 + 0.18 * Math.sin(time * 3.4);
 
     for (const view of targets) {
-      // Кубик в анимации смерти не ходит — стрелок у него нет ни у кого.
-      if (this.deaths.has(view.key)) continue;
+      // Пока куб летит в стекло, стрелок у него нет ни у кого; как только он
+      // встал на точку возрождения — дальше решает только личный таймер.
+      // `startedAt` живёт на локальных часах (`performance.now`), `readyAt` —
+      // на серверных, поэтому и сравниваем каждое с его собственной шкалой.
+      const death = this.deaths.get(view.key);
+      if (death && performance.now() - death.startedAt < DEATH_TOTAL_MS) continue;
       // Личный таймер: пока не истёк — стрелок нет.
       if (!this.isDm && view.readyAt > now) continue;
 
