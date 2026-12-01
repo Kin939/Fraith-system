@@ -1234,7 +1234,10 @@ function collectOptionalFeatures(body) {
   const collected = new Map();
   for (const tag of ['h3', 'h4']) {
     for (const section of headingSections(body, tag)) {
-      const plain = collapse(stripTags(section.body));
+      // Раздел h3 затягивает в себя следующие h4 — режем по первому вложенному
+      // заголовку, иначе текст одного умения прилипает к другому.
+      const scoped = String(section.body).split(/<h[34][^>]*>/i)[0];
+      const plain = collapse(stripTags(scoped));
       const head = plain.slice(0, 240);
       if (!/опциональн[а-яё]*\s+умени/i.test(head)) continue;
       if (isJunkFeatureName(section.title)) continue;
@@ -1247,8 +1250,8 @@ function collectOptionalFeatures(body) {
         plain.replace(/^\d{1,2}\s*[-–]?\s*[йя]\s*уровень[^.]*\.?\s*/i, '').trim(),
         900
       );
-      if (text.length < 20) continue;
-      const level = levelFromBody(section.body) ?? 1;
+      if (text.length < 80) continue;
+      const level = levelFromBody(scoped) ?? 1;
       const replaces = [
         ...parseReplaces(levelLine),
         ...parseReplaces(text),
