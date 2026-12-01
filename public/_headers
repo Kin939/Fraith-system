@@ -16,3 +16,8 @@
 
 /manifest.webmanifest
   Cache-Control: no-cache, must-revalidate
+
+# Звук комнаты: тяжёлый фон не должен тянуться каждый раз, но и не кэшируется
+# навсегда — файлы обновляются вручную.
+/audio/*
+  Cache-Control: public, max-age=604800

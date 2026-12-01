@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { GameRenderer } from '../components/game/gameRenderer';
 import { useGameSocket } from '../hooks/useGameSocket';
+import { GameAudio, isSingleStep } from '../lib/gameAudio';
 import type { GameDir, GamePlayerId } from '../lib/gameMap';
 import type { GameDenyReason } from '../lib/gameProtocol';
 import { useCampaignStore } from '../lib/store';
@@ -41,6 +42,9 @@ export const GamePage: React.FC = () => {
   sendDmMoveRef.current = sendDmMove;
 
   const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
+  const audioRef = useRef<GameAudio | null>(null);
+  const lastCellRef = useRef<{ x: number; y: number } | null>(null);
+  const wallHitRef = useRef(0);
 
   const exit = () => setActiveTab(isDm ? 'dm' : 'character');
 
@@ -65,6 +69,37 @@ export const GamePage: React.FC = () => {
       rendererRef.current = null;
     };
   }, [isDm, selfPlayerId]);
+
+  // Звук живёт только здесь: ушли из комнаты — тишина. Каждый слышит своё,
+  // фон тихий и играет всё время, пока вкладка открыта.
+  useEffect(() => {
+    const audio = new GameAudio();
+    audioRef.current = audio;
+    audio.start();
+    return () => {
+      audio.fadeOutAndStop();
+      audioRef.current = null;
+    };
+  }, []);
+
+  // Свой шаг: клетка сменилась ровно на одну. Прыжок на спавн после смерти —
+  // не шаг, его озвучивает удар о стекло.
+  useEffect(() => {
+    if (selfPlayerId === null) return;
+    const me = players.find((player) => player.playerId === selfPlayerId);
+    if (!me) return;
+    const previous = lastCellRef.current;
+    lastCellRef.current = me.cell;
+    if (isSingleStep(previous, me.cell)) audioRef.current?.playMove();
+  }, [players, selfPlayerId]);
+
+  // Своя смерть о стекло.
+  useEffect(() => {
+    if (!shatter || selfPlayerId === null) return;
+    if (shatter.id === wallHitRef.current) return;
+    wallHitRef.current = shatter.id;
+    if (shatter.payload.playerId === selfPlayerId) audioRef.current?.playWallDamage();
+  }, [shatter, selfPlayerId]);
 
   // Порядок важен: если `shatter` и `players` придут в одном рендере, смерть
   // должна зарегистрироваться раньше — иначе позиция уже отбросит куб на спавн
