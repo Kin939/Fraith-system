@@ -16,7 +16,7 @@ import { useCampaignStore } from '../lib/store';
  */
 
 const DENY_TEXT: Record<GameDenyReason, string> = {
-  cooldown: 'Шаг ещё не вернулся — таймер идёт от прошлого хода',
+  cooldown: 'Шаг ещё не вернулся — подождите пару секунд',
   wall: 'Дальше пустота',
   occupied: 'Клетка занята',
   reserved: 'Это чужая точка возрождения',
@@ -153,7 +153,7 @@ export const GamePage: React.FC = () => {
         <div className="text-[11px] tracking-[0.18em] uppercase text-white/35">
           {isDm
             ? 'ЛКМ — камера · колесо — масштаб · стрелка куба — шаг · Esc — выход'
-            : 'Один шаг в минуту · таймер идёт от прошлого хода · Esc — выход'}
+            : 'Шаг раз в 5 секунд · таймер идёт от прошлого хода · Esc — выход'}
         </div>
       </div>
 
