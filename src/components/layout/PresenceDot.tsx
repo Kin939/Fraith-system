@@ -109,20 +109,23 @@ export const PresenceDot: React.FC<PresenceDotProps> = ({ showLabel = false, siz
               ? 'Соединение со столом активно'
               : 'Переподключение'
       }
-      className={`inline-flex items-center gap-1.5 text-xs text-muted select-none transition-colors ${
+      className={`-m-2 inline-flex items-center gap-1.5 p-2 text-xs text-muted select-none transition-colors ${
         clickable ? 'cursor-pointer hover:text-text' : 'cursor-default'
       }`}
     >
-      {noisy ? (
-        <NoiseCircle size={12} />
-      ) : (
-        <span
-          className={`rounded-full transition-colors duration-500 ${
-            wsConnected ? 'bg-positive' : 'bg-warning'
-          }`}
-          style={{ width: size, height: size }}
-        />
-      )}
+      {/* Фиксированный слот: точка не «прыгает», когда превращается в шум. */}
+      <span className="inline-flex items-center justify-center" style={{ width: 12, height: 12 }}>
+        {noisy ? (
+          <NoiseCircle size={12} />
+        ) : (
+          <span
+            className={`rounded-full transition-colors duration-500 ${
+              wsConnected ? 'bg-positive' : 'bg-warning'
+            }`}
+            style={{ width: size, height: size }}
+          />
+        )}
+      </span>
       {showLabel ? <span>{wsConnected ? 'В сети' : 'Связь…'}</span> : null}
     </button>
   );
