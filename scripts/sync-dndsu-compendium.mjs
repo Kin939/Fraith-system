@@ -1234,25 +1234,40 @@ function collectOptionalFeatures(body) {
   const collected = new Map();
   for (const tag of ['h3', 'h4']) {
     for (const section of headingSections(body, tag)) {
-      const plain = collapse(stripTags(section.body));
-      const head = plain.slice(0, 240);
-      if (!/опциональн[а-яё]*\s+умени/i.test(head)) continue;
+      // Раздел h3 затягивает в себя следующие h4 — режем по первому вложенному
+      // заголовку, иначе текст одного умения прилипает к другому.
+      const scoped = String(section.body).split(/<h[34][^>]*>/i)[0];
+      const headPlain = collapse(stripTags(scoped)).slice(0, 240);
+      if (!/опциональн[а-яё]*\s+умени/i.test(headPlain)) continue;
       if (isJunkFeatureName(section.title)) continue;
       if (collected.has(section.title)) continue;
-      // Подпись уровня у таких умений часто сама говорит, что оно заменяет:
-      // «1-й уровень, опциональное умение следопыта, заменяющее умение
-      // «Исследователь природы»». Разбираем её до того, как отрезать.
-      const levelLine = plain.slice(0, 260);
-      const text = truncate(
-        plain.replace(/^\d{1,2}\s*[-–]?\s*[йя]\s*уровень[^.]*\.?\s*/i, '').trim(),
-        900
-      );
-      if (text.length < 20) continue;
-      const level = levelFromBody(section.body) ?? 1;
+
+      // Подпись уровня («1-й уровень, опциональное умение следопыта,
+      // заменяющее умение «Исследователь природы»») — отдельный абзац с
+      // курсивом. Достаём её, а из тела текста выкидываем.
+      const levelLine =
+        scoped.match(/^\s*<p[^>]*>\s*<(?:em|i)>[\s\S]*?<\/(?:em|i)>\s*<\/p>/i)?.[0] ??
+        scoped.match(/^\s*<(?:em|i)>[\s\S]*?<\/(?:em|i)>/i)?.[0] ??
+        '';
+      const bodyHtml = levelLine ? scoped.slice(scoped.indexOf(levelLine) + levelLine.length) : scoped;
+
+      let text = collapse(stripTags(bodyHtml))
+        .replace(/^\d{1,2}\s*[-–]?\s*[йя]\s*уровень[^.]{0,140}?\.\s*/i, '')
+        // Остатки подписи в начале: «опциональное умение следопыта Вы можете…»
+        .replace(/^.{0,80}?опциональн[а-яё]*\s+умени[а-яё]*(?:\s+[а-яё]+)?\s+(?=[А-ЯЁ«])/i, '')
+        .trim();
+      text = truncate(text, 900);
+      if (text.length < 40) continue;
+
+      const level = levelFromBody(scoped) ?? 1;
       const replaces = [
-        ...parseReplaces(levelLine),
+        ...parseReplaces(collapse(stripTags(levelLine))),
         ...parseReplaces(text),
-      ].filter((name, index, list) => list.findIndex((item) => item.toLowerCase() === name.toLowerCase()) === index);
+      ].filter(
+        (name, index, list) =>
+          list.findIndex((item) => item.toLowerCase() === name.toLowerCase()) === index
+      );
+
       collected.set(section.title, {
         name: section.title,
         level: Math.max(1, Math.min(20, level)),
