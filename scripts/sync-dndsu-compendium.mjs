@@ -1191,15 +1191,36 @@ const OFFICIAL_CLASS_PAGES = {
   artificer: '/class/137-artificer/',
 };
 
-/** Названия умений, которые заменяет опциональная особенность. */
+/**
+ * Названия умений, которые заменяет опциональная особенность.
+ * На dnd.su это фраза вида «Это умение заменяет умения «Избранный враг» и
+ * «Исследователь природы»»; повелительное «Замените … на другой» заменой
+ * не считается.
+ */
 function parseReplaces(text) {
   const names = [];
-  const re = /(?:заменяет|взамен|заменить)\s*:?\s*«?([А-ЯЁA-Z][^».«,;\n]{2,60})/gi;
-  for (const hit of text.matchAll(re)) {
-    const name = collapse(hit[1]).replace(/\s+(?:на|из|в|и)$/i, '').trim();
-    if (name.length < 3 || name.length > 60) continue;
-    if (/умени|способност|черт/i.test(name) && name.split(' ').length <= 2) continue;
-    if (!names.some((item) => item.toLowerCase() === name.toLowerCase())) names.push(name);
+  const add = (raw) => {
+    const value = collapse(String(raw ?? ''))
+      .replace(/[«»"]/g, '')
+      .replace(/[.,;:]+$/, '')
+      .trim();
+    if (value.length < 3 || value.length > 60) return;
+    if (/^(его|её|ее|их|это|этот|эту|другой|другое|другую|иное|иной)$/i.test(value)) return;
+    if (/^(умение|умения|умений|способность|особенность)$/i.test(value)) return;
+    if (!names.some((item) => item.toLowerCase() === value.toLowerCase())) names.push(value);
+  };
+
+  for (const sentence of collapse(text).split(/(?<=[.!?])\s+/)) {
+    if (!/заменя/i.test(sentence)) continue;
+    const quoted = [...sentence.matchAll(/«([^»]{3,60})»/g)].map((hit) => hit[1]);
+    if (quoted.length > 0) {
+      quoted.forEach(add);
+      continue;
+    }
+    const hit = sentence.match(
+      /заменя[а-яё]*\s+(?:собой\s+)?(?:умени[ея]\s+|способност[ьи]\s+)?([А-ЯЁ][^.!?;:]{2,50})/
+    );
+    if (hit) add(hit[1]);
   }
   return names;
 }
