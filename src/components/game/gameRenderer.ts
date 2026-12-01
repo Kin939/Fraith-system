@@ -172,6 +172,8 @@ export class GameRenderer {
     this.canvas.addEventListener('wheel', this.handleWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', this.preventDefault);
 
+    if (this.isDm) this.canvas.style.cursor = 'grab';
+
     this.lastFrameAt = performance.now();
     this.frame = requestAnimationFrame(this.tick);
   }
