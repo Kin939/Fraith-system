@@ -85,6 +85,8 @@ interface DeathAnim {
   at: { x: number; y: number };
   /** Точка возрождения (центр клетки). */
   respawn: { x: number; y: number };
+  /** Случайный наклон надписи — каждое падение своё. */
+  tilt: number;
   burst: boolean;
   landed: boolean;
 }
@@ -105,8 +107,11 @@ const DEATH_ENTER_MS = 360;
 const DEATH_GAP_MS = 90;
 const DEATH_COMET_MS = 820;
 const DEATH_TOTAL_MS = DEATH_ENTER_MS + DEATH_GAP_MS + DEATH_COMET_MS;
-const DEATH_TEXT_MS = 2800;
-const DEATH_TEXT = 'Доступ заблокирован';
+const DEATH_TEXT_MS = 3100;
+/** Надпись печатается по букве: шаг между буквами. */
+const DEATH_TYPE_MS = 46;
+/** Две строки: в пустоте над коридором помещается только узкий столбец. */
+const DEATH_TEXT_LINES = ['Доступ', 'заблокирован'];
 const NOISE_TEXTURE_SIZE = 256;
 const NOISE_REFRESH_MS = 70;
 const MAX_DPR = 2;
@@ -285,6 +290,7 @@ export class GameRenderer {
       from,
       at: { x: payload.at.x, y: payload.at.y },
       respawn: cellCenter(payload.respawn),
+      tilt: (Math.random() < 0.5 ? -1 : 1) * (0.06 + Math.random() * 0.13),
       burst: false,
       landed: false,
     });
@@ -575,7 +581,8 @@ export class GameRenderer {
           view.y = landing.y;
           view.targetX = landing.x;
           view.targetY = landing.y;
-          view.appearAt = now;
+          // Куб уже в полный рост: комета долетела — значит он на месте.
+          view.appearAt = now - 300;
         }
       }
 
@@ -1021,6 +1028,56 @@ export class GameRenderer {
     };
   }
 
+  /**
+   * Хвост кометы — не цепочка квадратиков, а цельная сужающаяся струя:
+   * несколько слоёв с additive-смешиванием, ширина и прозрачность падают
+   * от головы к кончику. Читается как полупрозрачный светящийся след.
+   */
+  private drawCometTail(death: DeathAnim, u: number, cellPx: number): void {
+    const span = Math.min(u, 0.46);
+    if (span <= 0.004) return;
+
+    const ctx = this.ctx;
+    const steps = 40;
+    const points: Array<{ x: number; y: number; t: number }> = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const k = i / steps;
+      const at = clamp(u - span * (1 - k), 0, 1);
+      const point = this.cometPoint(death, at);
+      points.push({ x: this.screenX(point.x), y: this.screenY(point.y), t: k });
+    }
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const layers = [
+      { width: cellPx * 0.34, alpha: 0.03, color: death.color },
+      { width: cellPx * 0.19, alpha: 0.07, color: death.color },
+      { width: cellPx * 0.1, alpha: 0.13, color: this.mix(death.color, '#ffffff', 0.25) },
+      { width: cellPx * 0.042, alpha: 0.24, color: this.mix(death.color, '#ffffff', 0.7) },
+    ];
+
+    for (const layer of layers) {
+      ctx.strokeStyle = layer.color;
+      for (let i = 1; i < points.length; i += 1) {
+        const a = points[i - 1];
+        const b = points[i];
+        // 0 — кончик хвоста, 1 — голова: к голове струя толще и ярче.
+        const taper = Math.pow((a.t + b.t) / 2, 1.25);
+        ctx.globalAlpha = layer.alpha * (0.06 + 0.94 * taper);
+        ctx.lineWidth = Math.max(0.35, layer.width * (0.06 + 0.94 * taper));
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
   /** Маленький вращающийся куб с кометным хвостом летит от барьера на спавн. */
   private drawComets(now: number): void {
     if (this.deaths.size === 0) return;
@@ -1037,21 +1094,7 @@ export class GameRenderer {
       const u = 1 - Math.pow(1 - raw, 1.7);
 
       ctx.save();
-
-      // Хвост: затухающая цепочка квадратиков вдоль пройденной дуги.
-      const segments = 26;
-      for (let i = segments; i >= 1; i -= 1) {
-        const back = clamp(u - i * 0.021, 0, 1);
-        if (back >= u) continue;
-        const point = this.cometPoint(death, back);
-        const fade = 1 - i / segments;
-        const size = cellPx * 0.13 * (0.25 + fade * 0.75);
-        ctx.globalAlpha = fade * fade * 0.6;
-        ctx.fillStyle = i % 4 === 0 ? '#ffffff' : death.color;
-        const sx = this.screenX(point.x);
-        const sy = this.screenY(point.y);
-        ctx.fillRect(sx - size / 2, sy - size / 2, size, size);
-      }
+      this.drawCometTail(death, u, cellPx);
 
       // Голова: кубик вращается вокруг своей оси.
       const head = this.cometPoint(death, u);
@@ -1059,13 +1102,14 @@ export class GameRenderer {
       const hy = this.screenY(head.y);
       const size = cellPx * 0.22 * (1 - 0.18 * raw);
 
-      const halo = ctx.createRadialGradient(hx, hy, 0, hx, hy, size * 2.1);
-      halo.addColorStop(0, this.withAlpha(death.color, 0.4));
+      const halo = ctx.createRadialGradient(hx, hy, 0, hx, hy, size * 2.2);
+      halo.addColorStop(0, this.withAlpha(death.color, 0.45));
+      halo.addColorStop(0.45, this.withAlpha(death.color, 0.16));
       halo.addColorStop(1, this.withAlpha(death.color, 0));
       ctx.globalAlpha = 1;
       ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(hx, hy, size * 2.1, 0, Math.PI * 2);
+      ctx.arc(hx, hy, size * 2.2, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.translate(hx, hy);
@@ -1085,52 +1129,138 @@ export class GameRenderer {
 
   // ------------------------------------------------------------------- labels
 
-  /** Белая надпись у барьера: плавно всплывает и так же тихо гаснет. */
+  /**
+   * Белая надпись у барьера. Живёт строго в пустоте: правый край упирается в
+   * плоскость барьера, левый не заходит на стену комнаты, снизу — коридор.
+   * Появляется под случайным наклоном и печатается по букве.
+   */
   private drawDeathLabels(now: number): void {
     if (this.deaths.size === 0) return;
+    const ctx = this.ctx;
+    const cellPx = this.cell * this.zoom;
+
     for (const death of this.deaths.values()) {
       const local = now - death.startedAt - DEATH_ENTER_MS;
       if (local < 0 || local > DEATH_TEXT_MS) continue;
 
-      const fadeIn = clamp(local / 340, 0, 1);
       const fadeOut = clamp((DEATH_TEXT_MS - local) / 900, 0, 1);
-      const alpha = Math.min(fadeIn, fadeOut);
-      // Надпись всплывает: сначала проявляется снизу, потом медленно уходит вверх.
-      const rise = (1 - fadeIn) * 16 - local * 0.016;
+      const trackingRatio = 0.3;
 
-      // Перед барьером, выше клетки, где рассыпался куб, — на пустоте.
-      // Правый край надписи упирается в плоскость, чтобы не читать сквозь свечение.
-      const rightX = this.screenX(death.at.x - 0.06);
-      const y = this.screenY(death.at.y - 1.85) + rise;
-      this.drawSpacedText(DEATH_TEXT, rightX, y, alpha);
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+
+      // Подбираем кегль так, чтобы блок целиком влез в столбец пустоты.
+      const glassX = this.screenX(death.at.x - 0.1);
+      const wallX = this.screenX(5.1);
+      const available = Math.max(48, glassX - wallX);
+
+      let size = Math.max(7, cellPx * 0.105);
+      let layout = this.measureLines(size, size * trackingRatio);
+      if (layout.width > available) {
+        size = Math.max(5, size * (available / layout.width) * 0.98);
+        layout = this.measureLines(size, size * trackingRatio);
+      }
+
+      const tracking = size * trackingRatio;
+      const lineHeight = size * 1.55;
+      const blockHeight = lineHeight * layout.lines.length;
+
+      // Габарит с наклоном — по нему и держим надпись внутри столбца.
+      const sin = Math.abs(Math.sin(death.tilt));
+      const cos = Math.abs(Math.cos(death.tilt));
+      const halfW = (layout.width * cos + blockHeight * sin) / 2;
+      const halfH = (layout.width * sin + blockHeight * cos) / 2;
+
+      let centerX = glassX - halfW;
+      centerX = Math.max(centerX, wallX + halfW);
+      const centerY = clamp(this.screenY(death.at.y - 1.3), this.screenY(0.1) + halfH, this.screenY(1.95) - halfH);
+
+      ctx.translate(centerX, centerY);
+      ctx.rotate(death.tilt);
+      ctx.font = `500 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+
+      const totalChars = layout.lines.reduce((sum, line) => sum + line.chars.length, 0);
+      const typedCount = clamp(Math.floor(local / DEATH_TYPE_MS) + 1, 0, totalChars);
+      const typingDone = local > totalChars * DEATH_TYPE_MS;
+
+      let index = 0;
+      for (let li = 0; li < layout.lines.length; li += 1) {
+        const line = layout.lines[li];
+        const lineY = (li - (layout.lines.length - 1) / 2) * lineHeight;
+        let cursor = -line.width / 2;
+
+        for (let ci = 0; ci < line.chars.length; ci += 1) {
+          const appearAt = index * DEATH_TYPE_MS;
+          const typed = clamp((local - appearAt) / 120, 0, 1);
+          index += 1;
+
+          if (typed > 0) {
+            const alpha = 0.9 * typed * fadeOut;
+            // Буква вылетает снизу вверх — как будто её впечатали.
+            const dy = (1 - typed) * size * 0.55;
+            ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+            ctx.shadowColor = `rgba(255, 255, 255, ${0.45 * alpha})`;
+            ctx.shadowBlur = 8;
+            ctx.fillText(line.chars[ci], cursor, lineY + dy);
+          }
+          cursor += line.widths[ci] + tracking;
+        }
+      }
+
+      // Курсор печатной машинки: мигает, пока идёт набор.
+      if (!typingDone && typedCount > 0) {
+        const doneLine = this.caretPosition(layout, typedCount - 1, tracking, lineHeight);
+        const blink = 0.45 + 0.35 * Math.sin(local * 0.022);
+        ctx.shadowBlur = 6;
+        ctx.shadowColor = `rgba(255, 255, 255, ${0.5 * blink * fadeOut})`;
+        ctx.fillStyle = `rgba(255, 255, 255, ${blink * fadeOut})`;
+        ctx.fillRect(doneLine.x, doneLine.y - size * 0.52, Math.max(1, size * 0.1), size * 1.04);
+      }
+
+      ctx.restore();
     }
   }
 
-  /** Белая строка с разрядкой, выровненная по правому краю (к барьеру). */
-  private drawSpacedText(text: string, rightX: number, y: number, alpha: number): void {
+  /** Ширины строк и общий блок — для подгонки кегля под столбец пустоты. */
+  private measureLines(size: number, tracking: number): {
+    lines: Array<{ chars: string[]; widths: number[]; width: number }>;
+    width: number;
+  } {
     const ctx = this.ctx;
-    const size = Math.max(11, this.cell * this.zoom * 0.128);
-    const tracking = size * 0.3;
-
-    ctx.save();
+    const previous = ctx.font;
     ctx.font = `500 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
+    const lines = DEATH_TEXT_LINES.map((text) => {
+      const chars = Array.from(text);
+      const widths = chars.map((ch) => ctx.measureText(ch).width);
+      const width = widths.reduce((sum, w) => sum + w, 0) + tracking * Math.max(0, chars.length - 1);
+      return { chars, widths, width };
+    });
+    ctx.font = previous;
+    return { lines, width: Math.max(...lines.map((line) => line.width)) };
+  }
 
-    const chars = Array.from(text);
-    const widths = chars.map((ch) => ctx.measureText(ch).width);
-    const total = widths.reduce((sum, w) => sum + w, 0) + tracking * (chars.length - 1);
-
-    ctx.fillStyle = `rgba(255, 255, 255, ${0.94 * alpha})`;
-    ctx.shadowColor = `rgba(255, 255, 255, ${0.5 * alpha})`;
-    ctx.shadowBlur = 12;
-
-    let cursor = rightX - total;
-    for (let i = 0; i < chars.length; i += 1) {
-      ctx.fillText(chars[i], cursor, y);
-      cursor += widths[i] + tracking;
+  /** Куда поставить курсор: сразу после `index`-й буквы. */
+  private caretPosition(
+    layout: { lines: Array<{ widths: number[]; width: number }> },
+    index: number,
+    tracking: number,
+    lineHeight: number
+  ): { x: number; y: number } {
+    let remaining = index;
+    for (let li = 0; li < layout.lines.length; li += 1) {
+      const line = layout.lines[li];
+      const lineY = (li - (layout.lines.length - 1) / 2) * lineHeight;
+      if (remaining >= line.widths.length) {
+        remaining -= line.widths.length;
+        continue;
+      }
+      let cursor = -line.width / 2;
+      for (let i = 0; i < remaining; i += 1) cursor += line.widths[i] + tracking;
+      cursor += line.widths[remaining] + tracking * 0.3;
+      return { x: cursor, y: lineY };
     }
-    ctx.restore();
+    return { x: 0, y: 0 };
   }
 
   // ------------------------------------------------------------------- shards
@@ -1184,7 +1314,9 @@ export class GameRenderer {
     for (const view of this.views.values()) {
       // Между рассыпанием и приземлением куба нет — вместо него комета.
       const death = this.deaths.get(view.key);
-      if (death && nowMs - death.startedAt >= DEATH_ENTER_MS) continue;
+      if (death && nowMs - death.startedAt < DEATH_TOTAL_MS && nowMs - death.startedAt >= DEATH_ENTER_MS) {
+        continue;
+      }
 
       const isSelf = view.playerId === this.selfPlayerId;
       const sx = this.screenX(view.x);
