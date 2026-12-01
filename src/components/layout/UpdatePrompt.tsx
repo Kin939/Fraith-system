@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
+import { BUILD_AT, BUILD_SHA } from '../../lib/buildInfo';
 
 const CDN_MANIFEST_URLS = [
   'https://gcore.jsdelivr.net/gh/Kin939/Fraith-system@gh-pages/cdn-manifest.json',
@@ -17,9 +18,8 @@ const isLocalHost = (): boolean => {
   );
 };
 
-/** Текущая сборка (подставляется Vite при сборке). */
-export const BUILD_SHA = typeof __FRAITH_BUILD_SHA__ === 'string' ? __FRAITH_BUILD_SHA__ : '';
-export const BUILD_AT = typeof __FRAITH_BUILD_AT__ === 'string' ? __FRAITH_BUILD_AT__ : '';
+/** Текущая сборка (подставляется Vite при сборке) — реэкспорт для сайдбара. */
+export { BUILD_AT, BUILD_SHA } from '../../lib/buildInfo';
 
 /** Коммит и время сборки, которые сейчас опубликованы в CDN-манифесте. */
 async function fetchCdnBuild(): Promise<{ commit: string; builtAt: number } | null> {

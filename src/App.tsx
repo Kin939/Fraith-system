@@ -1,54 +1,57 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { AlertTriangle, ChevronLeft, ChevronRight, RotateCcw, X } from 'lucide-react';
 import { SelectionFormatToolbar } from './components/common/SelectionFormatToolbar';
 import { MentionNotifications } from './components/messenger/MentionNotifications';
 import { Sidebar } from './components/layout/Sidebar';
 import { TabBar } from './components/layout/TabBar';
 import { UpdatePrompt } from './components/layout/UpdatePrompt';
+import { isChunkLoadError, recoverFromChunkError, reloadPage } from './lib/chunkRecovery';
+import { lazyPage } from './lib/lazyPage';
 import { useAuth } from './hooks/useAuth';
 import { useWebSocket } from './hooks/useWebSocket';
+import type { CompendiumKind } from './lib/compendium';
 import { useCampaignStore } from './lib/store';
 import { clearChatDeepLink, parseChatDeepLink, readChatDeepLink } from './lib/deepLink';
 import { fetchPushStatus, getPermissionState, syncSubscription } from './lib/pushClient';
 import { LoginPage } from './pages/LoginPage';
 
-const CharacterPage = lazy(() =>
+const CharacterPage = lazyPage(() =>
   import('./pages/CharacterPage').then((m) => ({ default: m.CharacterPage }))
 );
-const QuestsPage = lazy(() =>
+const QuestsPage = lazyPage(() =>
   import('./pages/QuestsPage').then((m) => ({ default: m.QuestsPage }))
 );
-const BestiaryPage = lazy(() =>
+const BestiaryPage = lazyPage(() =>
   import('./pages/BestiaryPage').then((m) => ({ default: m.BestiaryPage }))
 );
-const SpellsPage = lazy(() =>
+const SpellsPage = lazyPage(() =>
   import('./pages/SpellsPage').then((m) => ({ default: m.SpellsPage }))
 );
-const CompendiumPage = lazy(() =>
+const CompendiumPage = lazyPage<{ kind: CompendiumKind }>(() =>
   import('./pages/CompendiumPage').then((m) => ({ default: m.CompendiumPage }))
 );
-const TalentsPage = lazy(() =>
+const TalentsPage = lazyPage(() =>
   import('./pages/TalentsPage').then((m) => ({ default: m.TalentsPage }))
 );
-const ConnectionsPage = lazy(() =>
+const ConnectionsPage = lazyPage(() =>
   import('./pages/ConnectionsPage').then((m) => ({ default: m.ConnectionsPage }))
 );
-const MessengerPage = lazy(() =>
+const MessengerPage = lazyPage(() =>
   import('./pages/MessengerPage').then((m) => ({ default: m.MessengerPage }))
 );
-const BoardPage = lazy(() =>
+const BoardPage = lazyPage(() =>
   import('./pages/BoardPage').then((m) => ({ default: m.BoardPage }))
 );
-const CombatPage = lazy(() =>
+const CombatPage = lazyPage(() =>
   import('./pages/CombatPage').then((m) => ({ default: m.CombatPage }))
 );
-const LiteraturePage = lazy(() =>
+const LiteraturePage = lazyPage(() =>
   import('./pages/LiteraturePage').then((m) => ({ default: m.LiteraturePage }))
 );
-const DmPage = lazy(() =>
+const DmPage = lazyPage(() =>
   import('./pages/DmPage').then((m) => ({ default: m.DmPage }))
 );
-const GamePage = lazy(() =>
+const GamePage = lazyPage(() =>
   import('./pages/GamePage').then((m) => ({ default: m.GamePage }))
 );
 
@@ -68,23 +71,48 @@ class PageErrorBoundary extends React.Component<
     }
   }
 
+  componentDidCatch(error: Error) {
+    // Чанк раздела не приехал — «Повторить» не поможет: модуль не появится из
+    // воздуха. Пробуем перезагрузиться с другой базы ассетов (см. chunkRecovery).
+    if (isChunkLoadError(error)) recoverFromChunkError();
+  }
+
   render() {
     if (this.state.error) {
+      const chunkError = isChunkLoadError(this.state.error);
       return (
         <div className="glass-panel hud-cut p-8 text-center space-y-3 border border-negative/40 max-w-xl mx-auto my-8">
           <AlertTriangle className="w-5 h-5 text-negative mx-auto" strokeWidth={1.5} />
           <div className="font-medium text-base text-text">
-            Не удалось отобразить раздел
+            {chunkError ? 'Раздел не загрузился' : 'Не удалось отобразить раздел'}
           </div>
-          <p className="text-xs text-muted font-mono">{this.state.error.message}</p>
-          <button
-            type="button"
-            onClick={() => this.setState({ error: null })}
-            className="anime-btn-primary px-4 py-2 text-xs inline-flex items-center gap-2"
-          >
-            <RotateCcw className="w-4 h-4" strokeWidth={1.5} />
-            <span>Повторить</span>
-          </button>
+          {chunkError ? (
+            <p className="text-xs text-muted leading-relaxed">
+              Скорее всего, портал обновился, пока вкладка была открыта, или
+              провайдер оборвал загрузку скриптов. Обновите страницу — данные не
+              потеряются.
+            </p>
+          ) : null}
+          <p className="text-xs text-muted font-mono break-words">{this.state.error.message}</p>
+          <div className="flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={reloadPage}
+              className="anime-btn-primary px-4 py-2 text-xs inline-flex items-center gap-2"
+            >
+              <RotateCcw className="w-4 h-4" strokeWidth={1.5} />
+              <span>Обновить страницу</span>
+            </button>
+            {chunkError ? null : (
+              <button
+                type="button"
+                onClick={() => this.setState({ error: null })}
+                className="px-4 py-2 text-xs text-muted hover:text-text font-mono uppercase tracking-wide"
+              >
+                Повторить
+              </button>
+            )}
+          </div>
         </div>
       );
     }

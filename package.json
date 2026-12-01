@@ -20,7 +20,8 @@
     "e2e:npc-combat": "node scripts/e2e-npc-combat.mjs",
     "e2e:push": "node scripts/e2e-push.mjs",
     "push:keys": "npx @pushforge/builder vapid",
-    "e2e:game": "node scripts/e2e-game.mjs"
+    "e2e:game": "node scripts/e2e-game.mjs",
+    "test:recovery": "node scripts/test-frontend-recovery.mjs"
   },
   "dependencies": {
     "@fontsource/caveat": "^5.3.0",
