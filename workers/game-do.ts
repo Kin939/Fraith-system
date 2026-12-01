@@ -2,10 +2,10 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   GAME_DEFAULT_COLORS,
   GAME_PLAYER_IDS,
-  GAME_TICK_MS,
+  GAME_STEP_COOLDOWN_MS,
   evaluateStep,
   makeOccupancyCheck,
-  pulseOf,
+  moveReadyAt,
   sameCell,
   spawnCellFor,
   type GameCell,
@@ -49,8 +49,8 @@ interface StoredPlayer {
   color: string;
   x: number;
   y: number;
-  /** Тик, на котором игрок уже использовал шаг. */
-  lastMovePulse: number;
+  /** Серверное время последнего шага (мс); 0 — ещё не ходил. */
+  lastMoveAt: number;
 }
 
 interface StoredGame {
@@ -102,6 +102,13 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       dirty = true;
     }
 
+    // Совместимость с прошлой версией снапшота: кулдаун был общим минутным
+    // тиком (`lastMovePulse`) — просто даём такому кубику шаг сразу.
+    for (const pid of GAME_PLAYER_IDS) {
+      const raw = this.players[pid] as unknown as { lastMoveAt?: number } | undefined;
+      if (raw && typeof raw.lastMoveAt !== 'number') raw.lastMoveAt = 0;
+    }
+
     // Три игрока существуют всегда — даже если ещё ни разу не заходили в комнату.
     for (const pid of GAME_PLAYER_IDS) {
       if (!this.players[pid]) {
@@ -112,7 +119,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
           color: GAME_DEFAULT_COLORS[pid],
           x: spawn.x,
           y: spawn.y,
-          lastMovePulse: 0,
+          lastMoveAt: 0,
         };
         dirty = true;
       }
@@ -195,8 +202,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       payload: {
         players: this.snapshotFor(attachment),
         now,
-        pulse: pulseOf(now),
-        tickMs: GAME_TICK_MS,
+        cooldownMs: GAME_STEP_COOLDOWN_MS,
       },
     });
     this.broadcastPlayers();
@@ -213,9 +219,12 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const attachment = ws.deserializeAttachment() as GameAttachment | null;
     if (!attachment) return;
 
-    let parsed: { type?: string; payload?: { dir?: string } } = {};
+    let parsed: { type?: string; payload?: { dir?: string; playerId?: number } } = {};
     try {
-      parsed = JSON.parse(message) as { type?: string; payload?: { dir?: string } };
+      parsed = JSON.parse(message) as {
+        type?: string;
+        payload?: { dir?: string; playerId?: number };
+      };
     } catch {
       return;
     }
@@ -232,8 +241,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         payload: {
           players: this.snapshotFor(attachment),
           now,
-          pulse: pulseOf(now),
-          tickMs: GAME_TICK_MS,
+          cooldownMs: GAME_STEP_COOLDOWN_MS,
         },
       });
       return;
@@ -241,6 +249,11 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
     if (parsed.type === 'move') {
       await this.handleMove(ws, attachment, parsed.payload?.dir);
+      return;
+    }
+
+    if (parsed.type === 'dm-move') {
+      await this.handleDmMove(ws, attachment, parsed.payload?.playerId, parsed.payload?.dir);
       return;
     }
   }
@@ -271,7 +284,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         color: p.color,
         cell: { x: p.x, y: p.y },
         // Чужая готовность к шагу клиенту не нужна и не отдаётся.
-        lastMovePulse: attachment?.playerId === pid ? p.lastMovePulse : 0,
+        readyAt: attachment?.playerId === pid ? moveReadyAt(p.lastMoveAt) : 0,
         online: online.has(pid),
       };
     });
@@ -288,7 +301,6 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
   private broadcastPlayers(): void {
     const now = Date.now();
-    const pulse = pulseOf(now);
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as GameAttachment | null;
       safeSend(ws, {
@@ -296,8 +308,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         payload: {
           players: this.snapshotFor(att),
           now,
-          pulse,
-          tickMs: GAME_TICK_MS,
+          cooldownMs: GAME_STEP_COOLDOWN_MS,
         },
       });
     }
@@ -314,8 +325,8 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     attachment: GameAttachment,
     rawDir: string | undefined
   ): Promise<void> {
-    const dir = rawDir as GameDir | undefined;
-    if (dir !== 'n' && dir !== 'e' && dir !== 's' && dir !== 'w') {
+    const dir = this.parseDir(rawDir);
+    if (!dir) {
       this.deny(ws, 'bad-message');
       return;
     }
@@ -326,13 +337,57 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       return;
     }
 
-    const me = this.players[playerId];
-    const now = Date.now();
-    const pulse = pulseOf(now);
+    await this.applyStep(ws, playerId, dir, { now: Date.now(), enforceCooldown: true });
+  }
 
-    if (me.lastMovePulse >= pulse) {
-      this.deny(ws, 'cooldown', (pulse + 1) * GAME_TICK_MS);
+  /**
+   * Мастер двигает любой кубик сколько угодно часто: личный кулдаун — правило
+   * игрока, а не физика комнаты. Стены, занятые клетки и чужие точки
+   * возрождения остаются неприкосновенными.
+   */
+  private async handleDmMove(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    rawPlayerId: number | undefined,
+    rawDir: string | undefined
+  ): Promise<void> {
+    if (attachment.role !== 'dm') {
+      this.deny(ws, 'spectator');
       return;
+    }
+
+    const playerId: GamePlayerId | null =
+      rawPlayerId === 1 || rawPlayerId === 2 || rawPlayerId === 3
+        ? (rawPlayerId as GamePlayerId)
+        : null;
+    const dir = this.parseDir(rawDir);
+    if (!playerId || !dir) {
+      this.deny(ws, 'bad-message');
+      return;
+    }
+
+    await this.applyStep(ws, playerId, dir, { now: Date.now(), enforceCooldown: false });
+  }
+
+  private parseDir(raw: string | undefined): GameDir | null {
+    return raw === 'n' || raw === 'e' || raw === 's' || raw === 'w' ? raw : null;
+  }
+
+  private async applyStep(
+    ws: WebSocket,
+    playerId: GamePlayerId,
+    dir: GameDir,
+    options: { now: number; enforceCooldown: boolean }
+  ): Promise<void> {
+    const me = this.players[playerId];
+    const now = options.now;
+
+    if (options.enforceCooldown) {
+      const readyAt = moveReadyAt(me.lastMoveAt);
+      if (now < readyAt) {
+        this.deny(ws, 'cooldown', readyAt);
+        return;
+      }
     }
 
     const otherCells: Array<{ key: string; cell: GameCell }> = GAME_PLAYER_IDS.filter(
@@ -351,7 +406,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       return;
     }
 
-    me.lastMovePulse = pulse;
+    // Кубик встал на новую клетку — только с этого момента идёт личный таймер
+    // следующего шага (ход мастера чужой таймер не трогает).
+    if (options.enforceCooldown) me.lastMoveAt = now;
 
     if (outcome.kind === 'cross') {
       const respawn = spawnCellFor(playerId);
@@ -372,7 +429,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       return;
     }
 
-    if (sameCell({ x: me.x, y: me.y }, outcome.cell)) return;
+    if (sameCell(from, outcome.cell)) return;
     me.x = outcome.cell.x;
     me.y = outcome.cell.y;
     await this.persist();

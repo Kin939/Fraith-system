@@ -31,9 +31,13 @@ export interface GameCell {
   y: number;
 }
 
-/** Один шаг в минуту: на границе тика появляется стрелка. */
-export const GAME_TICK_MS = 60_000;
-/** Сколько миллисекунд тик считается «свежим» в интерфейсе (для подсказок). */
+/**
+ * Один шаг в минуту — но таймер личный: он стартует в момент, когда кубик
+ * встал на новую клетку, а не на общей границе минуты. Игрок, зашедший в
+ * комнату в :37, ждёт до :37 следующей минуты, а не до :00.
+ */
+export const GAME_STEP_COOLDOWN_MS = 60_000;
+/** Сторона комнаты в клетках. */
 export const GAME_ROOM_SIZE = 5;
 export const GAME_CORRIDOR_Y = 2;
 export const GAME_CORRIDOR_XS = [5, 6] as const;
@@ -156,24 +160,22 @@ export function makeOccupancyCheck(
   return (cell) => cells.some((entry) => entry.key !== selfKey && sameCell(entry.cell, cell));
 }
 
-/** Номер минутного тика: на каждой границе игроку снова доступен один шаг. */
-export function pulseOf(now: number): number {
-  return Math.floor(now / GAME_TICK_MS);
+/** Момент, когда шаг снова доступен: ход + минута (0 — шаг доступен сразу). */
+export function moveReadyAt(lastMoveAt: number): number {
+  return lastMoveAt > 0 ? lastMoveAt + GAME_STEP_COOLDOWN_MS : 0;
 }
 
-/** Момент старта текущего тика. */
-export function pulseStartAt(now: number): number {
-  return pulseOf(now) * GAME_TICK_MS;
+/** Доступен ли шаг в момент `now` (серверное время). */
+export function isMoveReady(now: number, lastMoveAt: number): boolean {
+  return now >= moveReadyAt(lastMoveAt);
 }
 
-/** Сколько миллисекунд осталось до следующего шага. */
-export function msUntilNextPulse(now: number): number {
-  return GAME_TICK_MS - (now % GAME_TICK_MS);
-}
-
-/** Прогресс текущего тика 0..1 — для ненавязчивого индикатора вокруг куба. */
-export function pulseProgress(now: number): number {
-  return (now % GAME_TICK_MS) / GAME_TICK_MS;
+/** Прогресс восстановления 0..1 — для ненавязчивого кольца вокруг куба. */
+export function readyProgress(now: number, readyAt: number): number {
+  if (readyAt <= 0) return 1;
+  const startedAt = readyAt - GAME_STEP_COOLDOWN_MS;
+  const ratio = (now - startedAt) / GAME_STEP_COOLDOWN_MS;
+  return ratio < 0 ? 0 : ratio > 1 ? 1 : ratio;
 }
 
 /** Центр клетки в мировых координатах. */

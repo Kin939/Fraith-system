@@ -4,14 +4,14 @@ import {
   GAME_NOISE_CELL,
   GAME_PLAYER_IDS,
   GAME_SPAWNS,
-  GAME_TICK_MS,
+  GAME_STEP_COOLDOWN_MS,
   GAME_WORLD,
   cellCenter,
   evaluateStep,
+  isNoiseCell,
   isWalkable,
   makeOccupancyCheck,
-  pulseOf,
-  pulseProgress,
+  readyProgress,
   type GameCell,
   type GameDir,
   type GamePlayerId,
@@ -33,7 +33,8 @@ export interface GameRendererOptions {
   canvas: HTMLCanvasElement;
   isDm: boolean;
   selfPlayerId: GamePlayerId | null;
-  onMove: (dir: GameDir) => void;
+  /** Игрок шагает своим кубом; мастер — любым (второй аргумент). */
+  onMove: (dir: GameDir, playerId?: GamePlayerId) => void;
 }
 
 interface PlayerView {
@@ -46,7 +47,8 @@ interface PlayerView {
   y: number;
   targetX: number;
   targetY: number;
-  lastMovePulse: number;
+  /** Серверное время, когда кубик снова сможет шагнуть (0 — уже может). */
+  readyAt: number;
   online: boolean;
   /** Время «материализации» после рассыпания. */
   appearAt: number;
@@ -67,6 +69,8 @@ interface Shard {
 
 interface ArrowHit {
   dir: GameDir;
+  /** Чей это кубик: у игрока всегда свой, у мастера — любой. */
+  playerId: GamePlayerId;
   x: number;
   y: number;
   radius: number;
@@ -85,34 +89,12 @@ function hash01(n: number): number {
   return s - Math.floor(s);
 }
 
-function roundRectPath(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-): void {
-  const radius = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.lineTo(x + w - radius, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
-  ctx.lineTo(x + w, y + h - radius);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
-  ctx.lineTo(x + radius, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
-  ctx.lineTo(x, y + radius);
-  ctx.quadraticCurveTo(x, y, x + radius, y);
-  ctx.closePath();
-}
-
 export class GameRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly isDm: boolean;
   private readonly selfPlayerId: GamePlayerId | null;
-  private readonly onMove: (dir: GameDir) => void;
+  private readonly onMove: (dir: GameDir, playerId?: GamePlayerId) => void;
 
   private width = 0;
   private height = 0;
@@ -211,7 +193,7 @@ export class GameRenderer {
           y: target.y,
           targetX: target.x,
           targetY: target.y,
-          lastMovePulse: player.lastMovePulse,
+          readyAt: player.readyAt,
           online: player.online,
           appearAt: performance.now(),
         });
@@ -220,7 +202,7 @@ export class GameRenderer {
 
       existing.color = player.color;
       existing.cell = player.cell;
-      existing.lastMovePulse = player.lastMovePulse;
+      existing.readyAt = player.readyAt;
       existing.online = player.online;
       existing.targetX = target.x;
       existing.targetY = target.y;
@@ -291,27 +273,30 @@ export class GameRenderer {
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
 
-    if (this.isDm) {
-      this.pointerDown = { x, y, cameraX: this.camera.x, cameraY: this.camera.y };
-      this.dragging = false;
-      this.canvas.setPointerCapture(event.pointerId);
-      this.canvas.style.cursor = 'grabbing';
-      return;
-    }
-
-    // Игрок: клик только по своей стрелке (чужие стрелки не рисуются вовсе).
+    // Стрелка важнее камеры: у мастера клик по ней двигает кубик, а не тащит вид.
     for (const hit of this.arrowHits) {
       if (Math.hypot(hit.x - x, hit.y - y) <= hit.radius) {
-        this.onMove(hit.dir);
+        this.onMove(hit.dir, this.isDm ? hit.playerId : undefined);
         return;
       }
     }
+
+    if (!this.isDm) return;
+
+    this.pointerDown = { x, y, cameraX: this.camera.x, cameraY: this.camera.y };
+    this.dragging = false;
+    this.canvas.setPointerCapture(event.pointerId);
+    this.canvas.style.cursor = 'grabbing';
   };
 
   private handlePointerMove = (event: PointerEvent) => {
     if (this.isDm) {
       if (!this.pointerDown) {
-        this.canvas.style.cursor = 'grab';
+        const rect = this.canvas.getBoundingClientRect();
+        const x = event.clientX - rect.left;
+        const y = event.clientY - rect.top;
+        const over = this.arrowHits.some((hit) => Math.hypot(hit.x - x, hit.y - y) <= hit.radius);
+        this.canvas.style.cursor = over ? 'pointer' : 'grab';
         return;
       }
       const rect = this.canvas.getBoundingClientRect();
@@ -418,11 +403,29 @@ export class GameRenderer {
     return this.views.get(`p${this.selfPlayerId}`) ?? null;
   }
 
-  /** Клавиатурный шаг: работает только там, где стрелка реально нарисована. */
+  /**
+   * Клавиатурный шаг: работает только там, где стрелка реально нарисована.
+   * У мастера клавиша двигает кубик, чья стрелка ближе всего к центру экрана.
+   */
   press(dir: GameDir): void {
-    if (this.isDm) return;
-    const hit = this.arrowHits.find((entry) => entry.dir === dir);
-    if (hit) this.onMove(hit.dir);
+    const hits = this.arrowHits.filter((entry) => entry.dir === dir);
+    if (hits.length === 0) return;
+    if (!this.isDm) {
+      this.onMove(dir);
+      return;
+    }
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    let best = hits[0];
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const hit of hits) {
+      const distance = Math.hypot(hit.x - cx, hit.y - cy);
+      if (distance < bestDistance) {
+        best = hit;
+        bestDistance = distance;
+      }
+    }
+    this.onMove(best.dir, best.playerId);
   }
 
   // -------------------------------------------------------------------- frame
@@ -580,7 +583,11 @@ export class GameRenderer {
       if (!isWalkable(x - 1, y)) drawEdge(x, y, x, y + 1, true);
       if (!isWalkable(x, y - 1)) drawEdge(x, y, x + 1, y, true);
       if (!isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, true);
-      if (!isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, true);
+      if (!isWalkable(x + 1, y)) {
+        // За последней клеткой коридора стены нет — там начинается белый шум.
+        // Граница с ним остаётся тонкой линией сетки, а не жирной стеной.
+        drawEdge(x + 1, y, x + 1, y + 1, !isNoiseCell(x + 1, y));
+      }
     }
 
     ctx.shadowBlur = 0;
@@ -959,37 +966,36 @@ export class GameRenderer {
       ctx.arc(0, 0, size * 1.15, 0, Math.PI * 2);
       ctx.fill();
 
-      // Сам куб: верхняя грань светлее, нижняя темнее — читается как объём.
+      // Сам куб: строгий квадрат с острыми углами, верх светлее низа — объём.
       const body = ctx.createLinearGradient(-size / 2, -size / 2, size / 2, size / 2);
       body.addColorStop(0, this.mix(color, '#ffffff', 0.42));
       body.addColorStop(0.48, color);
       body.addColorStop(1, this.mix(color, '#000000', 0.58));
       ctx.shadowColor = this.withAlpha(color, 0.75);
       ctx.shadowBlur = isSelf ? 22 : 14;
-      roundRectPath(ctx, -size / 2, -size / 2, size, size, size * 0.12);
       ctx.fillStyle = body;
-      ctx.fill();
+      ctx.fillRect(-size / 2, -size / 2, size, size);
       ctx.shadowBlur = 0;
 
       // Тонкий блик по верхней грани.
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(-size / 2 + size * 0.16, -size / 2 + 1);
-      ctx.lineTo(size / 2 - size * 0.16, -size / 2 + 1);
+      ctx.moveTo(-size / 2 + 1, -size / 2 + 1.5);
+      ctx.lineTo(size / 2 - 1, -size / 2 + 1.5);
       ctx.stroke();
 
       // Офлайн-куб — приглушённый.
       if (!view.online) {
         ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-        roundRectPath(ctx, -size / 2, -size / 2, size, size, size * 0.14);
-        ctx.fill();
+        ctx.fillRect(-size / 2, -size / 2, size, size);
       }
 
-      // Готовность к шагу: почти невидимое кольцо, заполняющееся за минуту.
-      if (isSelf && !this.isMoveAvailable(nowMs)) {
-        // Пока шаг недоступен — тихое кольцо, заполняющееся к следующей минуте.
-        const progress = pulseProgress(nowMs + this.clockOffset);
+      // Готовность к шагу: почти невидимое кольцо личного таймера. Отсчёт идёт
+      // от момента, когда кубик встал на клетку, — у каждого игрока свой.
+      const now = nowMs + this.clockOffset;
+      if (isSelf && view.readyAt > now) {
+        const progress = readyProgress(now, view.readyAt);
         ctx.beginPath();
         ctx.arc(0, 0, size * 0.74, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
@@ -1001,60 +1007,87 @@ export class GameRenderer {
     }
   }
 
-  private isMoveAvailable(nowMs: number): boolean {
-    const me = this.selfView();
-    if (!me) return false;
-    const pulse = pulseOf(nowMs + this.clockOffset);
-    return pulse > me.lastMovePulse;
-  }
-
+  /**
+   * Стрелки шага. Живут ровно на белой линии между клетками: маленький
+   * залитый треугольник цвета куба, остриё смотрит в сторону шага.
+   * Игрок видит только свои стрелки; мастер — стрелки всех кубов сразу,
+   * и без ожидания.
+   */
   private drawArrows(time: number, nowMs: number): void {
     this.arrowHits = [];
-    const me = this.selfView();
-    if (!me || !this.isMoveAvailable(nowMs)) return;
+    const now = nowMs + this.clockOffset;
 
-    const occupied = makeOccupancyCheck(
-      this.players.map((player) => ({ key: player.key, cell: player.cell })),
-      me.key
-    );
+    const targets: PlayerView[] = [];
+    if (this.isDm) {
+      for (const view of this.views.values()) targets.push(view);
+    } else {
+      const me = this.selfView();
+      if (me) targets.push(me);
+    }
+    if (targets.length === 0) return;
 
     const ctx = this.ctx;
-    const cell = this.cell * this.zoom;
-    const cx = this.screenX(me.x);
-    const cy = this.screenY(me.y);
-    const breathe = 0.55 + 0.45 * Math.sin(time * 3.4);
+    const cellPx = this.cell * this.zoom;
+    const breathe = 0.82 + 0.18 * Math.sin(time * 3.4);
 
-    for (const { dir, dx, dy } of GAME_DIRS) {
-      const outcome = evaluateStep(me.cell, dir, me.playerId, occupied);
-      if (outcome.kind === 'blocked') continue;
+    for (const view of targets) {
+      // Личный таймер: пока не истёк — стрелок нет.
+      if (!this.isDm && view.readyAt > now) continue;
 
-      // Стрелка живёт в той же клетке, у самой её кромки.
-      const ax = cx + dx * cell * 0.4;
-      const ay = cy + dy * cell * 0.4;
-      const size = cell * 0.15;
+      const selfOccupied = makeOccupancyCheck(
+        this.players.map((player) => ({ key: player.key, cell: player.cell })),
+        view.key
+      );
+      const cx = this.screenX(view.x);
+      const cy = this.screenY(view.y);
 
-      ctx.save();
-      ctx.translate(ax, ay);
-      ctx.rotate(dx === 1 ? Math.PI / 2 : dx === -1 ? -Math.PI / 2 : dy === 1 ? Math.PI : 0);
+      for (const { dir, dx, dy } of GAME_DIRS) {
+        const outcome = evaluateStep(view.cell, dir, view.playerId, selfOccupied);
+        if (outcome.kind === 'blocked') continue;
 
-      const color = outcome.kind === 'cross' ? 'rgba(255, 236, 236, ' : 'rgba(255, 255, 255, ';
-      ctx.strokeStyle = `${color}${0.55 + 0.4 * breathe})`;
-      ctx.lineWidth = 1.9;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.shadowColor = outcome.kind === 'cross' ? 'rgba(255, 170, 170, 0.9)' : 'rgba(220, 235, 255, 0.9)';
-      ctx.shadowBlur = 12;
-      ctx.beginPath();
-      ctx.moveTo(-size * 0.62, size * 0.38);
-      ctx.lineTo(0, -size * 0.52);
-      ctx.lineTo(size * 0.62, size * 0.38);
-      // Короткий хвост: читается как стрелка, а не как угловая скобка.
-      ctx.moveTo(0, size * 0.66);
-      ctx.lineTo(0, size * 0.02);
-      ctx.stroke();
-      ctx.restore();
+        // Точка ровно на границе клеток: половина клетки от центра куба.
+        const ax = cx + dx * cellPx * 0.5;
+        const ay = cy + dy * cellPx * 0.5;
+        const size = Math.max(6, cellPx * 0.105);
 
-      this.arrowHits.push({ dir, x: ax, y: ay, radius: Math.max(20, cell * 0.21) });
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.rotate(dx === 1 ? Math.PI / 2 : dx === -1 ? -Math.PI / 2 : dy === 1 ? Math.PI : 0);
+        // Чуть наружу от линии: остриё не упирается в сам куб.
+        ctx.translate(0, -size * 0.22);
+        ctx.globalAlpha = breathe;
+
+        // Залитый треугольник в цвете куба — остриё наружу, к следующей клетке.
+        ctx.beginPath();
+        ctx.moveTo(0, -size * 1.05);
+        ctx.lineTo(-size * 0.82, size * 0.52);
+        ctx.lineTo(size * 0.82, size * 0.52);
+        ctx.closePath();
+        const body = ctx.createLinearGradient(0, -size, 0, size * 0.6);
+        body.addColorStop(0, this.mix(view.color, '#ffffff', 0.3));
+        body.addColorStop(1, this.mix(view.color, '#000000', 0.18));
+        ctx.fillStyle = body;
+        ctx.shadowColor = this.withAlpha(view.color, 0.9);
+        ctx.shadowBlur = 12;
+        ctx.fill();
+
+        // Тёмная кромка: цвет остаётся цветом, а не белым пятном в свечении.
+        ctx.shadowBlur = 0;
+        ctx.globalAlpha = 0.4 * breathe;
+        ctx.lineWidth = 1;
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = this.mix(view.color, '#000000', 0.6);
+        ctx.stroke();
+        ctx.restore();
+
+        this.arrowHits.push({
+          dir,
+          playerId: view.playerId,
+          x: ax,
+          y: ay,
+          radius: Math.max(20, cellPx * 0.2),
+        });
+      }
     }
   }
 
@@ -1094,5 +1127,3 @@ export class GameRenderer {
     return { r: 255, g: 255, b: 255 };
   }
 }
-
-export const GAME_RENDER_TICK_MS = GAME_TICK_MS;
