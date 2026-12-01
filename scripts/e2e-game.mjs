@@ -387,6 +387,97 @@ check(
   byId(lastSnapshot(c1again), 3)
 );
 
+/* ------------------------------------------- плиты, проход и смерть на пороге */
+
+if (cDm) {
+  const dm = cDm;
+  const cellsNow = () =>
+    map.GAME_PLAYER_IDS.map((pid) => ({ playerId: pid, cell: byId(lastSnapshot(dm), pid).cell }));
+  const gateOpenNow = () => map.isGateOpen(cellsNow().map((entry) => ({ cell: entry.cell })));
+
+  /** Путь кубика до цели по тем же правилам, что и на сервере. */
+  const pathTo = (from, to, playerId, gateOpen, cells) => {
+    const key = (c) => `${c.x}:${c.y}`;
+    const occupied = (target) =>
+      cells.some((o) => o.playerId !== playerId && o.cell.x === target.x && o.cell.y === target.y);
+    const queue = [{ cell: from, dirs: [] }];
+    const seen = new Set([key(from)]);
+    while (queue.length > 0) {
+      const node = queue.shift();
+      if (node.cell.x === to.x && node.cell.y === to.y) return node.dirs;
+      for (const dir of ['n', 'e', 's', 'w']) {
+        const outcome = map.evaluateStep(node.cell, dir, playerId, occupied, gateOpen);
+        if (outcome.kind !== 'move') continue;
+        if (seen.has(key(outcome.cell))) continue;
+        seen.add(key(outcome.cell));
+        queue.push({ cell: outcome.cell, dirs: [...node.dirs, dir] });
+      }
+    }
+    return null;
+  };
+
+  const dmStep = async (playerId, dir) => {
+    const before = cellsNow().find((entry) => entry.playerId === playerId)?.cell;
+    dm.send({ type: 'dm-move', payload: { playerId, dir } });
+    const msg = await dm
+      .waitFor((m) => {
+        if (m.type !== 'players') return false;
+        const cell = byId(m, playerId)?.cell;
+        return cell && (cell.x !== before?.x || cell.y !== before?.y);
+      }, 4000)
+      .catch(() => null);
+    return Boolean(msg);
+  };
+
+  const walkTo = async (playerId, target) => {
+    for (let guard = 0; guard < 40; guard += 1) {
+      const cells = cellsNow();
+      const me = cells.find((entry) => entry.playerId === playerId)?.cell;
+      if (!me) return false;
+      if (me.x === target.x && me.y === target.y) return true;
+      const dirs = pathTo(me, target, playerId, gateOpenNow(), cells);
+      if (!dirs || dirs.length === 0) return false;
+      if (!(await dmStep(playerId, dirs[0]))) return false;
+    }
+    return false;
+  };
+
+  const a1 = map.GAME_PLATES.a1;
+  const a2 = map.GAME_PLATES.a2;
+  const gate = map.GAME_GATE_CELL;
+
+  const p1OnPlate = await walkTo(1, a1);
+  const p2OnPlate = await walkTo(2, a2);
+  check('мастер довёл игроков на обе плиты', p1OnPlate && p2OnPlate, cellsNow());
+  check('две плиты открыли барьер', gateOpenNow() === true);
+
+  const p3Through = await walkTo(3, gate);
+  check('третий кубик прошёл на порог через открытый барьер', p3Through, cellsNow());
+  const shatterWhileOpen = dm.log.filter((m) => m.type === 'shatter' && m.payload.playerId === 3).length;
+  check('пока барьер открыт, никто не умирает', shatterWhileOpen === 0, shatterWhileOpen);
+
+  // Снимаем одного игрока с плиты — ворота закрываются, а третий стоит на пороге.
+  const leftPlate = await dmStep(1, 'w');
+  const crushed = leftPlate
+    ? await dm.waitFor((m) => m.type === 'shatter' && m.payload.playerId === 3, 4000).catch(() => null)
+    : null;
+  check('плита отпущена — барьер закрылся', gateOpenNow() === false);
+  check('кубик на пороге в момент закрытия умирает', Boolean(crushed), crushed);
+  check('смерть случилась на плоскости барьера', crushed?.payload.at?.x === 6.5, crushed?.payload?.at);
+  await dm
+    .waitFor(
+      (m) =>
+        m.type === 'players' &&
+        JSON.stringify(byId(m, 3)?.cell) === JSON.stringify(crushed?.payload?.respawn)
+    )
+    .catch(() => null);
+  check(
+    'после смерти кубик вернулся на свою точку возрождения',
+    JSON.stringify(byId(lastSnapshot(dm), 3)?.cell) === JSON.stringify(map.GAME_SPAWNS[3]),
+    byId(lastSnapshot(dm), 3)
+  );
+}
+
 const pingAt = Date.now();
 c1again.send({ type: 'ping' });
 const pong = await c1again.waitFor((m) => m.type === 'pong');
@@ -403,8 +494,48 @@ check(
 );
 check('барьер: плоскость на x=6.5', map.evaluateStep({ x: 5, y: 2 }, 'e', 1, free).at?.x === 6.5);
 check(
-  'барьер: за плоскостью — только белый шум',
-  map.evaluateStep({ x: 6, y: 2 }, 'e', 1, free).kind === 'blocked'
+  'за плоскостью — вторая комната',
+  map.evaluateStep({ x: 7, y: 2 }, 'e', 1, free, true).cell?.x === 8 &&
+    map.isWalkable(12, 4) === true &&
+    map.isWalkable(13, 4) === false
+);
+
+/* Плиты: две в первой комнате открывают барьер вдвоём, одна во второй — в одиночку. */
+const onCells = (...cells) => cells.map((cell) => ({ cell }));
+check('барьер закрыт, пока плиты пусты', map.isGateOpen([]) === false);
+check(
+  'две плиты первой комнаты открывают барьер',
+  map.isGateOpen(onCells(map.GAME_PLATES.a1, map.GAME_PLATES.a2)) === true
+);
+check(
+  'одна плита первой комнаты не открывает',
+  map.isGateOpen(onCells(map.GAME_PLATES.a1)) === false
+);
+check(
+  'плита второй комнаты открывает в одиночку',
+  map.isGateOpen(onCells(map.GAME_PLATES.b1)) === true
+);
+check('плиты стоят там, где задумано', 
+  map.plateAt(4, 0) === 'a1' && map.plateAt(4, 4) === 'a2' && map.plateAt(8, 4) === 'b1');
+check(
+  'открытый барьер пускает на порог',
+  map.evaluateStep({ x: 5, y: 2 }, 'e', 1, free, true).kind === 'move'
+);
+check(
+  'закрытый барьер убивает на пороге',
+  map.crushedByGate([
+    { playerId: 1, cell: { x: 4, y: 0 } },
+    { playerId: 2, cell: { x: 6, y: 2 } },
+    { playerId: 3, cell: { x: 4, y: 4 } },
+  ]) === null
+);
+check(
+  'без плит порог убивает',
+  map.crushedByGate([
+    { playerId: 1, cell: { x: 1, y: 1 } },
+    { playerId: 2, cell: { x: 6, y: 2 } },
+    { playerId: 3, cell: { x: 1, y: 3 } },
+  ]) === 2
 );
 check('коридор проходим', map.evaluateStep({ x: 4, y: 2 }, 'e', 1, free).kind === 'move');
 check(

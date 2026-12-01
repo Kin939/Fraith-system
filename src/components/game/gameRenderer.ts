@@ -1,16 +1,20 @@
 import {
   GAME_BARRIER_X,
   GAME_DIRS,
-  GAME_NOISE_CELL,
+  GAME_GATE_CELL,
+  GAME_PLATE_IDS,
+  GAME_PLATES,
   GAME_PLAYER_IDS,
   GAME_SPAWNS,
   GAME_STEP_COOLDOWN_MS,
   GAME_WORLD,
   cellCenter,
   evaluateStep,
-  isNoiseCell,
+  isCorridorCell,
+  isGateOpen,
   isWalkable,
   makeOccupancyCheck,
+  plateAt,
   readyProgress,
   type GameCell,
   type GameDir,
@@ -120,8 +124,8 @@ const DEATH_TYPE_MS = 46;
 const DEATH_TEXT_LINES = ['Доступ', 'заблокирован'];
 /** Мастер не может увести кубик чаще, чем раз в четверть секунды. */
 const DM_STEP_LOCK_MS = 260;
-const NOISE_TEXTURE_SIZE = 256;
-const NOISE_REFRESH_MS = 70;
+/** Плавность исчезновения/появления барьера: секунды до полного состояния. */
+const GATE_FADE_SEC = 0.22;
 const MAX_DPR = 2;
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
@@ -160,6 +164,11 @@ export class GameRenderer {
   private deaths = new Map<string, DeathAnim>();
   /** Последний ход мастера по каждому кубу — защита от спама кликом. */
   private dmStepAt = new Map<GamePlayerId, number>();
+  /** Открыт ли барьер (по плитам) и насколько он уже проявился: 1 — закрыт. */
+  private gateOpen = false;
+  private gateFade = 1;
+  /** Насколько продавлена каждая плита, 0…1 — плавно догоняет состояние. */
+  private plateLevel: Record<string, number> = { a1: 0, a2: 0, b1: 0 };
   /** Когда и на какой высоте кубик коснулся стекла — для разряда. */
   private barrierTouchedAt = -1e9;
   private barrierTouchY = 2.5;
@@ -169,9 +178,6 @@ export class GameRenderer {
   private dragging = false;
 
   private barrierCanvas: HTMLCanvasElement | null = null;
-  private noiseCanvas: HTMLCanvasElement | null = null;
-  private noiseCtx: CanvasRenderingContext2D | null = null;
-  private noiseAt = 0;
 
   private resizeObserver: ResizeObserver | null = null;
 
@@ -191,7 +197,6 @@ export class GameRenderer {
     if (this.running) return;
     this.running = true;
     this.resize();
-    this.setupNoise();
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.canvas);
@@ -442,40 +447,18 @@ export class GameRenderer {
     this.dpr = dpr;
     this.canvas.width = Math.round(width * dpr);
     this.canvas.height = Math.round(height * dpr);
-    this.baseCell = clamp(Math.min(width / 7.2, height / 6.4), 52, 132);
+    // Мастеру показываем обе комнаты целиком: карта выросла вдвое, и ему нужен
+    // обзор, а не крупный план. Игрок по-прежнему видит вокруг своего куба.
+    const fitted = this.isDm
+      ? Math.min(width / (GAME_WORLD.maxX - GAME_WORLD.minX + 0.8), height / 6.2)
+      : Math.min(width / 7.2, height / 6.4);
+    this.baseCell = clamp(fitted, this.isDm ? 34 : 52, 132);
 
     const me = this.selfView();
     if (!this.isDm && me) {
       this.camera.x = me.x;
       this.camera.y = me.y;
     }
-  }
-
-  private setupNoise(): void {
-    const canvas = document.createElement('canvas');
-    canvas.width = NOISE_TEXTURE_SIZE;
-    canvas.height = NOISE_TEXTURE_SIZE;
-    this.noiseCanvas = canvas;
-    this.noiseCtx = canvas.getContext('2d');
-    this.refreshNoise(performance.now());
-  }
-
-  private refreshNoise(now: number): void {
-    if (!this.noiseCtx || !this.noiseCanvas) return;
-    if (now - this.noiseAt < NOISE_REFRESH_MS) return;
-    this.noiseAt = now;
-
-    const { width, height } = this.noiseCanvas;
-    const image = this.noiseCtx.createImageData(width, height);
-    const data = image.data;
-    for (let i = 0; i < data.length; i += 4) {
-      const value = 40 + Math.floor(Math.random() * 215);
-      data[i] = value;
-      data[i + 1] = value;
-      data[i + 2] = value;
-      data[i + 3] = 255;
-    }
-    this.noiseCtx.putImageData(image, 0, 0);
   }
 
   // ---------------------------------------------------------------- transforms
@@ -560,6 +543,17 @@ export class GameRenderer {
   private update(dt: number, now: number): void {
     const ease = 1 - Math.pow(0.0015, dt);
 
+    // Ворота живут по плитам: кто стоит на плите — видно по клеткам из снапшота.
+    this.gateOpen = isGateOpen(this.players);
+    const gateTarget = this.gateOpen ? 0 : 1;
+    this.gateFade += (gateTarget - this.gateFade) * (1 - Math.pow(0.0005, dt));
+
+    for (const id of GAME_PLATE_IDS) {
+      const pressed = this.players.some((p) => plateAt(p.cell.x, p.cell.y) === id);
+      const level = this.plateLevel[id] ?? 0;
+      this.plateLevel[id] = level + ((pressed ? 1 : 0) - level) * (1 - Math.pow(0.0002, dt));
+    }
+
     for (const view of this.views.values()) {
       // Гаснет и зажигается плавно: пропажа игрока не должна «щёлкать».
       const away = view.online && view.present ? 0 : 1;
@@ -603,8 +597,6 @@ export class GameRenderer {
       shard.rot += shard.vr * dt;
     }
     this.shards = this.shards.filter((shard) => shard.life > 0);
-
-    this.refreshNoise(now);
   }
 
   /** Первый такт: куб с ускорением въезжает в плоскость барьера. */
@@ -662,7 +654,7 @@ export class GameRenderer {
     this.drawRoomFloor();
     this.drawGrid();
     this.drawSpawnPads();
-    this.drawNoiseCell(time);
+    this.drawPlates(time);
     this.drawBarrier(time, nowMs);
     this.drawComets(nowMs);
     this.drawShards();
@@ -679,12 +671,20 @@ export class GameRenderer {
     const cell = this.cell * this.zoom;
 
     ctx.save();
-    for (let y = 0; y < 5; y += 1) {
-      for (let x = 0; x < 5; x += 1) {
+    for (let y = 0; y < GAME_WORLD.maxY; y += 1) {
+      for (let x = GAME_WORLD.minX; x < GAME_WORLD.maxX; x += 1) {
         if (!isWalkable(x, y)) continue;
         const sx = this.screenX(x);
         const sy = this.screenY(y);
         if (sx > this.width || sy > this.height || sx + cell < 0 || sy + cell < 0) continue;
+
+        if (isCorridorCell(x, y)) {
+          // Коридор — тот же пол, но плоский.
+          ctx.fillStyle = 'rgba(9, 9, 12, 0.95)';
+          ctx.fillRect(sx, sy, cell + 0.5, cell + 0.5);
+          continue;
+        }
+
         // Едва заметная «глубина» пола: центр чуть светлее краёв.
         const grad = ctx.createRadialGradient(
           sx + cell / 2,
@@ -699,14 +699,6 @@ export class GameRenderer {
         ctx.fillStyle = grad;
         ctx.fillRect(sx, sy, cell + 0.5, cell + 0.5);
       }
-    }
-
-    // Коридор — тот же пол, но плоский.
-    for (const x of [5, 6]) {
-      const sx = this.screenX(x);
-      const sy = this.screenY(2);
-      ctx.fillStyle = 'rgba(9, 9, 12, 0.95)';
-      ctx.fillRect(sx, sy, cell + 0.5, cell + 0.5);
     }
     ctx.restore();
   }
@@ -736,12 +728,12 @@ export class GameRenderer {
       ctx.stroke();
     };
 
-    for (let y = 0; y < 5; y += 1) {
-      for (let x = 0; x < 5; x += 1) {
+    for (let y = GAME_WORLD.minY; y < GAME_WORLD.maxY; y += 1) {
+      for (let x = GAME_WORLD.minX; x < GAME_WORLD.maxX; x += 1) {
         if (!isWalkable(x, y)) continue;
 
         // Внутренние (тонкие) рёбра рисуем один раз — с востока и с юга.
-        if (isWalkable(x + 1, y) && x + 1 < 5) drawEdge(x + 1, y, x + 1, y + 1, false);
+        if (isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, false);
         if (isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, false);
 
         // Внешние (жирные) рёбра — там, где пространство заканчивается.
@@ -749,19 +741,6 @@ export class GameRenderer {
         if (!isWalkable(x, y - 1)) drawEdge(x, y, x + 1, y, true);
         if (!isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, true);
         if (!isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, true);
-      }
-    }
-
-    // Коридор: две клетки вправо от комнаты.
-    for (const x of [5, 6]) {
-      const y = 2;
-      if (!isWalkable(x - 1, y)) drawEdge(x, y, x, y + 1, true);
-      if (!isWalkable(x, y - 1)) drawEdge(x, y, x + 1, y, true);
-      if (!isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, true);
-      if (!isWalkable(x + 1, y)) {
-        // За последней клеткой коридора стены нет — там начинается белый шум.
-        // Граница с ним остаётся тонкой линией сетки, а не жирной стеной.
-        drawEdge(x + 1, y, x + 1, y + 1, !isNoiseCell(x + 1, y));
       }
     }
 
@@ -806,49 +785,110 @@ export class GameRenderer {
     }
   }
 
-  private drawNoiseCell(time: number): void {
-    if (!this.noiseCanvas) return;
+  // ------------------------------------------------------------------- plates
+
+  /**
+   * Нажимные плиты. Полупрозрачный белый квадрат с тонкой рамкой и мягким
+   * ореолом: свободная плита тихо дышит, продавленная — заливается ровным
+   * светом, чуть проседает и подсвечивает углы.
+   */
+  private drawPlates(time: number): void {
     const ctx = this.ctx;
     const cell = this.cell * this.zoom;
-    const sx = this.screenX(GAME_NOISE_CELL.x);
-    const sy = this.screenY(GAME_NOISE_CELL.y);
-    if (sx > this.width || sy > this.height || sx + cell < 0 || sy + cell < 0) return;
 
-    const flicker = 0.84 + 0.16 * Math.sin(time * 9.1) * Math.sin(time * 3.7);
-    const inset = 1;
-    ctx.save();
-    ctx.globalAlpha = clamp(flicker, 0.55, 1) * 0.88;
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(this.noiseCanvas, sx + inset, sy + inset, cell - inset * 2, cell - inset * 2);
-    ctx.restore();
+    for (const id of GAME_PLATE_IDS) {
+      const plate = GAME_PLATES[id];
+      const sx = this.screenX(plate.x);
+      const sy = this.screenY(plate.y);
+      if (sx > this.width || sy > this.height || sx + cell < 0 || sy + cell < 0) continue;
 
-    // Тёмная кромка: шум не «прилипает» к сетке, а живёт внутри клетки.
-    const edge = ctx.createRadialGradient(
-      sx + cell / 2,
-      sy + cell / 2,
-      cell * 0.18,
-      sx + cell / 2,
-      sy + cell / 2,
-      cell * 0.78
-    );
-    edge.addColorStop(0, 'rgba(255, 255, 255, 0)');
-    edge.addColorStop(1, 'rgba(0, 0, 0, 0.72)');
-    ctx.fillStyle = edge;
-    ctx.fillRect(sx + inset, sy + inset, cell - inset * 2, cell - inset * 2);
+      const level = clamp(this.plateLevel[id] ?? 0, 0, 1);
+      // Свободная плита тихо дышит, нажатая — горит ровно.
+      const breathe = 0.5 + 0.5 * Math.sin(time * 1.1 + (id === 'b1' ? 2.1 : 0));
+      const lit = (0.34 + 0.2 * breathe) * (1 - level) + level;
 
-    // Мягкое свечение поверх шума.
-    const glow = ctx.createRadialGradient(
-      sx + cell / 2,
-      sy + cell / 2,
-      cell * 0.05,
-      sx + cell / 2,
-      sy + cell / 2,
-      cell * 0.62
-    );
-    glow.addColorStop(0, 'rgba(255, 255, 255, 0.16)');
-    glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(sx + inset, sy + inset, cell - inset * 2, cell - inset * 2);
+      const inset = cell * (0.13 + 0.03 * level);
+      const x0 = sx + inset;
+      const y0 = sy + inset;
+      const w = cell - inset * 2;
+      const h = w;
+
+      ctx.save();
+
+      // 1. Мягкий ореол вокруг плиты: у свободной еле тлеет, у нажатой светит.
+      const halo = ctx.createRadialGradient(
+        sx + cell / 2,
+        sy + cell / 2,
+        cell * 0.2,
+        sx + cell / 2,
+        sy + cell / 2,
+        cell * 0.72
+      );
+      halo.addColorStop(0, `rgba(226, 240, 255, ${0.07 + 0.2 * lit})`);
+      halo.addColorStop(0.6, `rgba(206, 228, 255, ${0.03 + 0.07 * lit})`);
+      halo.addColorStop(1, 'rgba(206, 228, 255, 0)');
+      ctx.fillStyle = halo;
+      ctx.fillRect(sx, sy, cell, cell);
+
+      // 2. Стеклянная подушка плиты: сверху светлее, книзу уходит в тень.
+      const body = ctx.createLinearGradient(0, y0, 0, y0 + h);
+      body.addColorStop(0, `rgba(255, 255, 255, ${0.15 + 0.26 * lit})`);
+      body.addColorStop(0.5, `rgba(244, 250, 255, ${0.09 + 0.17 * lit})`);
+      body.addColorStop(1, `rgba(226, 240, 255, ${0.05 + 0.1 * lit})`);
+      ctx.fillStyle = body;
+      ctx.fillRect(x0, y0, w, h);
+
+      // 3. Нажатие: светлый центр и тёмные края — плита читается как утопленная.
+      if (level > 0.02) {
+        const pressed = ctx.createRadialGradient(
+          x0 + w / 2,
+          y0 + h / 2,
+          0,
+          x0 + w / 2,
+          y0 + h / 2,
+          w * 0.75
+        );
+        pressed.addColorStop(0, `rgba(255, 255, 255, ${0.16 * level})`);
+        pressed.addColorStop(0.62, `rgba(255, 255, 255, ${0.02 * level})`);
+        pressed.addColorStop(1, `rgba(0, 0, 0, ${0.22 * level})`);
+        ctx.fillStyle = pressed;
+        ctx.fillRect(x0, y0, w, h);
+      }
+
+      // 4. Верхняя грань — толщина стекла.
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.35 + 0.45 * lit})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x0 + 1, y0 + 0.5);
+      ctx.lineTo(x0 + w - 1, y0 + 0.5);
+      ctx.stroke();
+
+      // 5. Рамка с холодным свечением.
+      ctx.strokeStyle = `rgba(240, 248, 255, ${0.42 + 0.45 * lit})`;
+      ctx.shadowColor = `rgba(214, 236, 255, ${0.2 + 0.5 * level})`;
+      ctx.shadowBlur = 6 + 12 * level;
+      ctx.strokeRect(x0 + 0.5, y0 + 0.5, w - 1, h - 1);
+      ctx.shadowBlur = 0;
+
+      // 6. Уголки-риски: четыре штриха, по ним видно «активную» плиту.
+      const tick = Math.max(4, cell * 0.075);
+      ctx.strokeStyle = `rgba(248, 252, 255, ${0.45 + 0.45 * lit})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const [cx0, cy0, dx, dy] of [
+        [x0, y0, 1, 1],
+        [x0 + w, y0, -1, 1],
+        [x0, y0 + h, 1, -1],
+        [x0 + w, y0 + h, -1, -1],
+      ] as const) {
+        ctx.moveTo(cx0 + dx * tick, cy0);
+        ctx.lineTo(cx0, cy0);
+        ctx.lineTo(cx0, cy0 + dy * tick);
+      }
+      ctx.stroke();
+
+      ctx.restore();
+    }
   }
 
   // ------------------------------------------------------------------ barrier
@@ -870,6 +910,9 @@ export class GameRenderer {
 
   private drawBarrier(time: number, now: number): void {
     const ctx = this.ctx;
+    // Барьер существует, только пока его держат плиты: открытый гаснет целиком.
+    const fade = clamp(this.gateFade, 0, 1);
+    if (fade <= 0.01) return;
     const bx = this.screenX(GAME_BARRIER_X);
     const zone = BARRIER_ZONE * this.zoom;
     if (bx + zone < 0 || bx - zone > this.width) return;
@@ -1118,6 +1161,7 @@ export class GameRenderer {
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = fade;
     ctx.drawImage(this.barrierCanvas, left, 0, bandW, bandH);
     ctx.restore();
   }
@@ -1408,7 +1452,7 @@ export class GameRenderer {
     if (this.flash <= 0) return;
     const ctx = this.ctx;
     const bx = this.screenX(GAME_BARRIER_X);
-    const y = this.screenY(GAME_NOISE_CELL.y + 0.5);
+    const y = this.screenY(GAME_GATE_CELL.y + 0.5);
     const radius = 60 + (1 - this.flash) * 260;
     const grad = ctx.createRadialGradient(bx, y, 0, bx, y, radius);
     grad.addColorStop(0, `rgba(255, 255, 255, ${0.35 * this.flash})`);
@@ -1545,7 +1589,7 @@ export class GameRenderer {
       const cy = this.screenY(view.y);
 
       for (const { dir, dx, dy } of GAME_DIRS) {
-        const outcome = evaluateStep(view.cell, dir, view.playerId, selfOccupied);
+        const outcome = evaluateStep(view.cell, dir, view.playerId, selfOccupied, this.gateOpen);
         if (outcome.kind === 'blocked') continue;
 
         // Точка ровно на границе клеток: половина клетки от центра куба.
