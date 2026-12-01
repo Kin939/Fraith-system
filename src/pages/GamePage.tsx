@@ -66,6 +66,13 @@ export const GamePage: React.FC = () => {
     };
   }, [isDm, selfPlayerId]);
 
+  // Порядок важен: если `shatter` и `players` придут в одном рендере, смерть
+  // должна зарегистрироваться раньше — иначе позиция уже отбросит куб на спавн
+  // и анимация поедет в барьер из точки возрождения.
+  useEffect(() => {
+    if (shatter) rendererRef.current?.triggerShatter(shatter.payload);
+  }, [shatter]);
+
   useEffect(() => {
     rendererRef.current?.setPlayers(players);
   }, [players]);
@@ -73,10 +80,6 @@ export const GamePage: React.FC = () => {
   useEffect(() => {
     rendererRef.current?.setClockOffset(clockOffset);
   }, [clockOffset]);
-
-  useEffect(() => {
-    if (shatter) rendererRef.current?.triggerShatter(shatter.payload);
-  }, [shatter]);
 
   useEffect(() => {
     if (!denied) return;
