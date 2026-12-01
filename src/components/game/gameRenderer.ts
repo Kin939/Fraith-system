@@ -102,6 +102,8 @@ interface ArrowHit {
   x: number;
   y: number;
   radius: number;
+  /** Шаг, который кончится смертью о стекло: рисуется знаком «?». */
+  interaction?: boolean;
 }
 
 const BARRIER_ZONE = 280;
@@ -1550,39 +1552,66 @@ export class GameRenderer {
         const ax = cx + dx * cellPx * 0.5;
         const ay = cy + dy * cellPx * 0.5;
         const size = Math.max(6, cellPx * 0.105);
+        // Шаг в барьер — не движение, а взаимодействие со стеклом.
+        const interaction = outcome.kind === 'cross';
+
+        // Кнопки погасшего куба гаснут вместе с ним — иначе мастер видит
+        // яркие знаки вокруг тёмного куба.
+        const arrowDim = clamp(view.dim, 0, 1);
+        const arrowColor = this.mix(view.color, '#08090d', arrowDim * 0.7);
+        const glow = 0.9 * (1 - 0.7 * arrowDim);
+        const blur = 12 * (1 - 0.6 * arrowDim);
 
         ctx.save();
         ctx.translate(ax, ay);
-        ctx.rotate(dx === 1 ? Math.PI / 2 : dx === -1 ? -Math.PI / 2 : dy === 1 ? Math.PI : 0);
-        // Чуть наружу от линии: остриё не упирается в сам куб.
-        ctx.translate(0, -size * 0.22);
         ctx.globalAlpha = breathe;
 
-        // Залитый треугольник в цвете куба — остриё наружу, к следующей клетке.
-        ctx.beginPath();
-        ctx.moveTo(0, -size * 1.05);
-        ctx.lineTo(-size * 0.82, size * 0.52);
-        ctx.lineTo(size * 0.82, size * 0.52);
-        ctx.closePath();
-        // Стрелки погасшего куба гаснут вместе с ним — иначе мастер видит
-        // яркие треугольники вокруг тёмного куба.
-        const arrowDim = clamp(view.dim, 0, 1);
-        const arrowColor = this.mix(view.color, '#08090d', arrowDim * 0.7);
-        const body = ctx.createLinearGradient(0, -size, 0, size * 0.6);
-        body.addColorStop(0, this.mix(arrowColor, '#ffffff', 0.3 * (1 - 0.7 * arrowDim)));
-        body.addColorStop(1, this.mix(arrowColor, '#000000', 0.18));
-        ctx.fillStyle = body;
-        ctx.shadowColor = this.withAlpha(arrowColor, 0.9 * (1 - 0.7 * arrowDim));
-        ctx.shadowBlur = 12 * (1 - 0.6 * arrowDim);
-        ctx.fill();
+        if (interaction) {
+          // Взаимодействие: тот же залитый стиль и то же место на линии, но
+          // вместо стрелки — «?». Кегль в полтора раза крупнее стрелки, чтобы
+          // знак читался как отдельная кнопка, а не как мелкая точка.
+          const fontPx = Math.max(13, cellPx * 0.23);
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = `700 ${fontPx}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+          const mark = ctx.createLinearGradient(0, -fontPx * 0.5, 0, fontPx * 0.5);
+          mark.addColorStop(0, this.mix(arrowColor, '#ffffff', 0.3 * (1 - 0.7 * arrowDim)));
+          mark.addColorStop(1, this.mix(arrowColor, '#000000', 0.18));
+          ctx.fillStyle = mark;
+          ctx.shadowColor = this.withAlpha(arrowColor, glow);
+          ctx.shadowBlur = blur;
+          ctx.fillText('?', 0, fontPx * 0.06);
+          // Тонкий глиф сам по себе легче треугольника — подталкиваем контуром.
+          ctx.lineWidth = Math.max(1, fontPx * 0.055);
+          ctx.strokeStyle = mark;
+          ctx.strokeText('?', 0, fontPx * 0.06);
+        } else {
+          ctx.rotate(dx === 1 ? Math.PI / 2 : dx === -1 ? -Math.PI / 2 : dy === 1 ? Math.PI : 0);
+          // Чуть наружу от линии: остриё не упирается в сам куб.
+          ctx.translate(0, -size * 0.22);
 
-        // Тёмная кромка: цвет остаётся цветом, а не белым пятном в свечении.
-        ctx.shadowBlur = 0;
-        ctx.globalAlpha = 0.4 * breathe;
-        ctx.lineWidth = 1;
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = this.mix(arrowColor, '#000000', 0.6);
-        ctx.stroke();
+          // Залитый треугольник в цвете куба — остриё наружу, к следующей клетке.
+          ctx.beginPath();
+          ctx.moveTo(0, -size * 1.05);
+          ctx.lineTo(-size * 0.82, size * 0.52);
+          ctx.lineTo(size * 0.82, size * 0.52);
+          ctx.closePath();
+          const body = ctx.createLinearGradient(0, -size, 0, size * 0.6);
+          body.addColorStop(0, this.mix(arrowColor, '#ffffff', 0.3 * (1 - 0.7 * arrowDim)));
+          body.addColorStop(1, this.mix(arrowColor, '#000000', 0.18));
+          ctx.fillStyle = body;
+          ctx.shadowColor = this.withAlpha(arrowColor, glow);
+          ctx.shadowBlur = blur;
+          ctx.fill();
+
+          // Тёмная кромка: цвет остаётся цветом, а не белым пятном в свечении.
+          ctx.shadowBlur = 0;
+          ctx.globalAlpha = 0.4 * breathe;
+          ctx.lineWidth = 1;
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = this.mix(arrowColor, '#000000', 0.6);
+          ctx.stroke();
+        }
         ctx.restore();
 
         this.arrowHits.push({
@@ -1590,7 +1619,8 @@ export class GameRenderer {
           playerId: view.playerId,
           x: ax,
           y: ay,
-          radius: Math.max(20, cellPx * 0.2),
+          radius: Math.max(interaction ? 24 : 20, cellPx * (interaction ? 0.22 : 0.2)),
+          interaction,
         });
       }
     }
