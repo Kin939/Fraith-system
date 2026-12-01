@@ -112,6 +112,8 @@ const DEATH_TEXT_MS = 3100;
 const DEATH_TYPE_MS = 46;
 /** Две строки: в пустоте над коридором помещается только узкий столбец. */
 const DEATH_TEXT_LINES = ['Доступ', 'заблокирован'];
+/** Мастер не может увести кубик чаще, чем раз в четверть секунды. */
+const DM_STEP_LOCK_MS = 260;
 const NOISE_TEXTURE_SIZE = 256;
 const NOISE_REFRESH_MS = 70;
 const MAX_DPR = 2;
@@ -150,6 +152,8 @@ export class GameRenderer {
 
   private shards: Shard[] = [];
   private deaths = new Map<string, DeathAnim>();
+  /** Последний ход мастера по каждому кубу — защита от спама кликом. */
+  private dmStepAt = new Map<GamePlayerId, number>();
   private flash = 0;
   private arrowHits: ArrowHit[] = [];
   private pointerDown: { x: number; y: number; cameraX: number; cameraY: number } | null = null;
@@ -286,12 +290,19 @@ export class GameRenderer {
     const now = performance.now();
 
     const previous = this.deaths.get(key);
-    const from =
-      previous && now - previous.startedAt < DEATH_TOTAL_MS
-        ? { x: previous.at.x, y: previous.at.y }
-        : view
-          ? { x: view.x, y: view.y }
-          : { x: payload.at.x, y: payload.at.y };
+    // Кубик умирает, шагнув в барьер из соседней клетки, — это и есть его
+    // «откуда». Позицию вида берём, только если она рядом с плоскостью:
+    // иначе (гонка сообщений shatter/players успела отбросить куб на спавн)
+    // получался кубик, уезжающий в стену из собственной точки возрождения.
+    const approach = { x: payload.at.x - 1, y: payload.at.y };
+    let from: { x: number; y: number };
+    if (previous && now - previous.startedAt < DEATH_TOTAL_MS) {
+      from = { x: previous.at.x, y: previous.at.y };
+    } else if (view && Math.hypot(view.x - payload.at.x, view.y - payload.at.y) <= 1.6) {
+      from = { x: view.x, y: view.y };
+    } else {
+      from = approach;
+    }
 
     this.deaths.set(key, {
       key,
@@ -346,6 +357,7 @@ export class GameRenderer {
     // Стрелка важнее камеры: у мастера клик по ней двигает кубик, а не тащит вид.
     for (const hit of this.arrowHits) {
       if (Math.hypot(hit.x - x, hit.y - y) <= hit.radius) {
+        if (this.isDm && !this.acceptDmStep(hit.playerId)) return;
         this.onMove(hit.dir, this.isDm ? hit.playerId : undefined);
         return;
       }
@@ -495,7 +507,28 @@ export class GameRenderer {
         bestDistance = distance;
       }
     }
+    if (!this.acceptDmStep(best.playerId)) return;
     this.onMove(best.dir, best.playerId);
+  }
+
+  /**
+   * Ход мастера принимается, если куб уже доехал до клетки и с прошлого шага
+   * этого куба прошло не меньше четверти секунды. Так спам кликом не уводит
+   * кубик на несколько клеток за секунду и не рвёт анимацию.
+   */
+  private acceptDmStep(playerId: GamePlayerId): boolean {
+    const now = performance.now();
+    const last = this.dmStepAt.get(playerId);
+    // `undefined` — по этому кубу ещё не ходили (0 как «никогда» ломается,
+    // пока performance.now меньше самого лока).
+    if (last !== undefined && now - last < DM_STEP_LOCK_MS) return false;
+
+    const view = this.views.get(`p${playerId}`);
+    if (view && Math.hypot(view.x - view.targetX, view.y - view.targetY) > 0.08) return false;
+    if (this.deaths.has(`p${playerId}`)) return false;
+
+    this.dmStepAt.set(playerId, now);
+    return true;
   }
 
   // -------------------------------------------------------------------- frame
