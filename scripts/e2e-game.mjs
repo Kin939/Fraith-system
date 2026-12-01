@@ -3,8 +3,8 @@
  * Запуск: node scripts/e2e-game.mjs (нужен локальный сервер на :8788)
  *
  * Покрывает: авторизацию канала, персональные снапшоты (чужая готовность к
- * шагу не утекает), личный таймер хода (стартует после хода, а не по границе
- * минуты), отказ на чужой точке возрождения, свободные ходы мастера за любой
+ * шагу не утекает), личный таймер хода (5 секунд, стартует после хода, а не по
+ * границе минуты), отказ на чужой точке возрождения, свободные ходы мастера за любой
  * кубик, сохранение позиции после переподключения и чистые правила шага
  * (барьер/стены/диагонали) на общем модуле геометрии.
  *
@@ -233,7 +233,7 @@ const preferred = legal.find((d) => d.outcome.kind === 'move') ?? legal.find((d)
 
 const remaining = readyIn(c1, 1);
 if (remaining > 1200) {
-  const wait = Math.min(remaining + 300, 65_000);
+  const wait = Math.min(remaining + 300, 10_000);
   console.log(`  note  личный таймер игрока 1 ещё идёт, жду ~${Math.ceil(wait / 1000)} c`);
   await sleep(wait);
 }
@@ -251,7 +251,7 @@ if (preferred) {
     const readyAt = byId(moved, 1).readyAt;
     check(
       'таймер шага стартует после хода',
-      Math.abs(readyAt - moved.payload.now - map.GAME_STEP_COOLDOWN_MS) < 2000,
+      Math.abs(readyAt - moved.payload.now - map.GAME_STEP_COOLDOWN_MS) < 1000,
       { readyAt, now: moved.payload.now }
     );
 
@@ -267,7 +267,7 @@ if (preferred) {
     check('второй шаг до конца таймера запрещён', deniedCooldown.payload.reason === 'cooldown', deniedCooldown.payload);
     check(
       'отказ называет момент, когда шаг вернётся',
-      Math.abs((deniedCooldown.payload.retryAt ?? 0) - readyAt) < 2000,
+      Math.abs((deniedCooldown.payload.retryAt ?? 0) - readyAt) < 1000,
       { retryAt: deniedCooldown.payload.retryAt, readyAt }
     );
   } else {
@@ -389,14 +389,14 @@ check(
   'диагонали отсутствуют',
   map.GAME_DIRS.every((d) => Math.abs(d.dx) + Math.abs(d.dy) === 1) && map.GAME_DIRS.length === 4
 );
-check('шаг раз в минуту', map.GAME_STEP_COOLDOWN_MS === 60_000);
-check('таймер шага — личный, от момента хода', map.moveReadyAt(1_000) === 61_000);
+check('пауза между шагами — 5 секунд', map.GAME_STEP_COOLDOWN_MS === 5_000);
+check('таймер шага — личный, от момента хода', map.moveReadyAt(1_000) === 6_000);
 check('кубик, который ещё не ходил, готов сразу', map.moveReadyAt(0) === 0);
-check('готовность шага до конца таймера', map.isMoveReady(60_999, 1_000) === false);
-check('готовность шага после таймера', map.isMoveReady(61_000, 1_000) === true);
+check('готовность шага до конца таймера', map.isMoveReady(5_999, 1_000) === false);
+check('готовность шага после таймера', map.isMoveReady(6_000, 1_000) === true);
 check(
-  'прогресс кольца: полминуты — половина',
-  Math.abs(map.readyProgress(31_000, 61_000) - 0.5) < 1e-9
+  'прогресс кольца: половина паузы — половина кольца',
+  Math.abs(map.readyProgress(3_500, 6_000) - 0.5) < 1e-9
 );
 check(
   'три точки возрождения слева',

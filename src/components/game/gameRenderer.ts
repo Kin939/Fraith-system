@@ -67,6 +67,28 @@ interface Shard {
   vr: number;
 }
 
+/**
+ * Смерть кубика о барьер — клиентский спектакль из трёх тактов:
+ *  1. куб плавно въезжает в стекло (DEATH_ENTER_MS);
+ *  2. в точке касания он рассыпается осколками и вспышкой;
+ *  3. маленький вращающийся куб с кометным хвостом летит дугой к спавну.
+ * Полёт сервер уже отработал — здесь только представление.
+ */
+interface DeathAnim {
+  key: string;
+  color: string;
+  /** Когда начался такт (performance.now). */
+  startedAt: number;
+  /** Откуда куб поехал в стекло (его центр в момент смерти). */
+  from: { x: number; y: number };
+  /** Точка на плоскости барьера. */
+  at: { x: number; y: number };
+  /** Точка возрождения (центр клетки). */
+  respawn: { x: number; y: number };
+  burst: boolean;
+  landed: boolean;
+}
+
 interface ArrowHit {
   dir: GameDir;
   /** Чей это кубик: у игрока всегда свой, у мастера — любой. */
@@ -77,6 +99,14 @@ interface ArrowHit {
 }
 
 const BARRIER_ZONE = 280;
+
+/* Такты смерти кубика о барьер. */
+const DEATH_ENTER_MS = 360;
+const DEATH_GAP_MS = 90;
+const DEATH_COMET_MS = 820;
+const DEATH_TOTAL_MS = DEATH_ENTER_MS + DEATH_GAP_MS + DEATH_COMET_MS;
+const DEATH_TEXT_MS = 2800;
+const DEATH_TEXT = 'Доступ заблокирован';
 const NOISE_TEXTURE_SIZE = 256;
 const NOISE_REFRESH_MS = 70;
 const MAX_DPR = 2;
@@ -114,6 +144,7 @@ export class GameRenderer {
   private lastFrameAt = 0;
 
   private shards: Shard[] = [];
+  private deaths = new Map<string, DeathAnim>();
   private flash = 0;
   private arrowHits: ArrowHit[] = [];
   private pointerDown: { x: number; y: number; cameraX: number; cameraY: number } | null = null;
@@ -172,6 +203,7 @@ export class GameRenderer {
     this.canvas.removeEventListener('wheel', this.handleWheel);
     this.canvas.removeEventListener('contextmenu', this.preventDefault);
     this.shards = [];
+    this.deaths.clear();
   }
 
   setPlayers(players: GamePlayerState[]): void {
@@ -207,6 +239,10 @@ export class GameRenderer {
       existing.targetX = target.x;
       existing.targetY = target.y;
 
+      // Пока идёт анимация смерти, позицию куба ведёт она сама.
+      const death = this.deaths.get(player.key);
+      if (death && performance.now() - death.startedAt < DEATH_TOTAL_MS) continue;
+
       // Телепорт (возрождение): не тащим куб через полкарты.
       if (Math.hypot(target.x - existing.x, target.y - existing.y) > 1.6) {
         existing.x = target.x;
@@ -224,26 +260,45 @@ export class GameRenderer {
     this.clockOffset = offset;
   }
 
-  /** Рассыпание кубика о барьер: осколки + вспышка, куб материализуется на спавне. */
+  /**
+   * Смерть кубика о барьер. Кубик не переносится на спавн мгновенно: сначала
+   * он доезжает до стекла, там рассыпается, а затем осколки собираются в
+   * маленький вращающийся куб, который дугой улетает на точку возрождения.
+   */
   triggerShatter(payload: GameShatterPayload): void {
-    const view = this.views.get(`p${payload.playerId}`);
-    if (view) {
-      const respawn = cellCenter(payload.respawn);
-      view.x = respawn.x;
-      view.y = respawn.y;
-      view.targetX = respawn.x;
-      view.targetY = respawn.y;
-      view.appearAt = performance.now() + 260;
-    }
+    const key = `p${payload.playerId}`;
+    const view = this.views.get(key);
+    const now = performance.now();
 
-    const color = payload.color || '#ffffff';
+    const previous = this.deaths.get(key);
+    const from =
+      previous && now - previous.startedAt < DEATH_TOTAL_MS
+        ? { x: previous.at.x, y: previous.at.y }
+        : view
+          ? { x: view.x, y: view.y }
+          : { x: payload.at.x, y: payload.at.y };
+
+    this.deaths.set(key, {
+      key,
+      color: payload.color || '#ffffff',
+      startedAt: now,
+      from,
+      at: { x: payload.at.x, y: payload.at.y },
+      respawn: cellCenter(payload.respawn),
+      burst: false,
+      landed: false,
+    });
+  }
+
+  /** Осколки в точке касания барьера. */
+  private spawnShards(at: { x: number; y: number }, color: string): void {
     for (let i = 0; i < 90; i += 1) {
       const angle = Math.random() * Math.PI * 2;
       const speed = 0.6 + Math.random() * 4.4;
       const life = 0.7 + Math.random() * 0.9;
       this.shards.push({
-        x: payload.at.x + (Math.random() - 0.5) * 0.06,
-        y: payload.at.y + (Math.random() - 0.5) * 1.1,
+        x: at.x + (Math.random() - 0.5) * 0.06,
+        y: at.y + (Math.random() - 0.5) * 1.1,
         vx: Math.cos(angle) * speed * 0.55,
         vy: Math.sin(angle) * speed,
         life,
@@ -254,7 +309,6 @@ export class GameRenderer {
         vr: (Math.random() - 0.5) * 9,
       });
     }
-    this.flash = 1;
   }
 
   // ------------------------------------------------------------------- events
@@ -445,9 +499,16 @@ export class GameRenderer {
     const ease = 1 - Math.pow(0.0015, dt);
 
     for (const view of this.views.values()) {
+      const death = this.deaths.get(view.key);
+      if (death && now - death.startedAt < DEATH_TOTAL_MS) {
+        this.applyDeathPosition(view, death, now);
+        continue;
+      }
       view.x += (view.targetX - view.x) * ease;
       view.y += (view.targetY - view.y) * ease;
     }
+
+    this.advanceDeaths(now);
 
     const me = this.selfView();
     if (!this.isDm && me) {
@@ -480,6 +541,48 @@ export class GameRenderer {
     this.refreshNoise(now);
   }
 
+  /** Первый такт: куб с ускорением въезжает в плоскость барьера. */
+  private applyDeathPosition(view: PlayerView, death: DeathAnim, now: number): void {
+    const t = now - death.startedAt;
+    if (t < DEATH_ENTER_MS) {
+      const k = Math.pow(clamp(t / DEATH_ENTER_MS, 0, 1), 2.1);
+      view.x = death.from.x + (death.at.x - death.from.x) * k;
+      view.y = death.from.y + (death.at.y - death.from.y) * k;
+      return;
+    }
+    view.x = death.at.x;
+    view.y = death.at.y;
+  }
+
+  /** Переключение тактов: осколки, затем «приземление» куба на спавн. */
+  private advanceDeaths(now: number): void {
+    for (const death of this.deaths.values()) {
+      const t = now - death.startedAt;
+
+      if (!death.burst && t >= DEATH_ENTER_MS) {
+        death.burst = true;
+        this.spawnShards(death.at, death.color);
+        this.flash = 1;
+      }
+
+      if (!death.landed && t >= DEATH_TOTAL_MS) {
+        death.landed = true;
+        const view = this.views.get(death.key);
+        if (view) {
+          // Приземляемся туда, где куб на самом деле (мастер мог увести его).
+          const landing = cellCenter(view.cell);
+          view.x = landing.x;
+          view.y = landing.y;
+          view.targetX = landing.x;
+          view.targetY = landing.y;
+          view.appearAt = now;
+        }
+      }
+
+      if (t >= DEATH_TEXT_MS + 160) this.deaths.delete(death.key);
+    }
+  }
+
   private render(time: number, nowMs: number): void {
     const ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -491,10 +594,12 @@ export class GameRenderer {
     this.drawSpawnPads();
     this.drawNoiseCell(time);
     this.drawBarrier(time);
+    this.drawComets(nowMs);
     this.drawShards();
     this.drawPlayers(time, nowMs);
     this.drawArrows(time, nowMs);
     this.drawFlash();
+    this.drawDeathLabels(nowMs);
   }
 
   // ------------------------------------------------------------------- pieces
@@ -895,6 +1000,139 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  // -------------------------------------------------------------------- comet
+
+  /** Точка на дуге полёта: квадратичная кривая от барьера к точке возрождения. */
+  private cometPoint(death: DeathAnim, u: number): { x: number; y: number } {
+    const dx = death.respawn.x - death.at.x;
+    const dy = death.respawn.y - death.at.y;
+    const len = Math.hypot(dx, dy) || 1;
+    // Нормаль к маршруту, повёрнутая «вверх»: дуга уходит над комнатой.
+    const nx = -dy / len;
+    const ny = dx / len;
+    const sign = ny > 0 ? -1 : 1;
+    const lift = Math.min(2.6, Math.max(1.1, len * 0.34));
+    const cx = (death.at.x + death.respawn.x) / 2 + nx * lift * sign;
+    const cy = (death.at.y + death.respawn.y) / 2 + ny * lift * sign;
+    const iu = 1 - u;
+    return {
+      x: iu * iu * death.at.x + 2 * iu * u * cx + u * u * death.respawn.x,
+      y: iu * iu * death.at.y + 2 * iu * u * cy + u * u * death.respawn.y,
+    };
+  }
+
+  /** Маленький вращающийся куб с кометным хвостом летит от барьера на спавн. */
+  private drawComets(now: number): void {
+    if (this.deaths.size === 0) return;
+    const ctx = this.ctx;
+    const cellPx = this.cell * this.zoom;
+
+    for (const death of this.deaths.values()) {
+      const t = now - death.startedAt;
+      const startAt = DEATH_ENTER_MS + DEATH_GAP_MS;
+      if (t < startAt || t > DEATH_TOTAL_MS) continue;
+
+      const raw = clamp((t - startAt) / DEATH_COMET_MS, 0, 1);
+      // К финишу комета притормаживает — так прилёт читается.
+      const u = 1 - Math.pow(1 - raw, 1.7);
+
+      ctx.save();
+
+      // Хвост: затухающая цепочка квадратиков вдоль пройденной дуги.
+      const segments = 26;
+      for (let i = segments; i >= 1; i -= 1) {
+        const back = clamp(u - i * 0.021, 0, 1);
+        if (back >= u) continue;
+        const point = this.cometPoint(death, back);
+        const fade = 1 - i / segments;
+        const size = cellPx * 0.13 * (0.25 + fade * 0.75);
+        ctx.globalAlpha = fade * fade * 0.6;
+        ctx.fillStyle = i % 4 === 0 ? '#ffffff' : death.color;
+        const sx = this.screenX(point.x);
+        const sy = this.screenY(point.y);
+        ctx.fillRect(sx - size / 2, sy - size / 2, size, size);
+      }
+
+      // Голова: кубик вращается вокруг своей оси.
+      const head = this.cometPoint(death, u);
+      const hx = this.screenX(head.x);
+      const hy = this.screenY(head.y);
+      const size = cellPx * 0.22 * (1 - 0.18 * raw);
+
+      const halo = ctx.createRadialGradient(hx, hy, 0, hx, hy, size * 2.1);
+      halo.addColorStop(0, this.withAlpha(death.color, 0.4));
+      halo.addColorStop(1, this.withAlpha(death.color, 0));
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(hx, hy, size * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.translate(hx, hy);
+      ctx.rotate(t * 0.011);
+      ctx.shadowColor = this.withAlpha(death.color, 0.95);
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = death.color;
+      ctx.fillRect(-size / 2, -size / 2, size, size);
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-size / 2, -size / 2, size, size);
+
+      ctx.restore();
+    }
+  }
+
+  // ------------------------------------------------------------------- labels
+
+  /** Белая надпись у барьера: плавно всплывает и так же тихо гаснет. */
+  private drawDeathLabels(now: number): void {
+    if (this.deaths.size === 0) return;
+    for (const death of this.deaths.values()) {
+      const local = now - death.startedAt - DEATH_ENTER_MS;
+      if (local < 0 || local > DEATH_TEXT_MS) continue;
+
+      const fadeIn = clamp(local / 340, 0, 1);
+      const fadeOut = clamp((DEATH_TEXT_MS - local) / 900, 0, 1);
+      const alpha = Math.min(fadeIn, fadeOut);
+      // Надпись всплывает: сначала проявляется снизу, потом медленно уходит вверх.
+      const rise = (1 - fadeIn) * 16 - local * 0.016;
+
+      // Перед барьером, выше клетки, где рассыпался куб, — на пустоте.
+      // Правый край надписи упирается в плоскость, чтобы не читать сквозь свечение.
+      const rightX = this.screenX(death.at.x - 0.06);
+      const y = this.screenY(death.at.y - 1.85) + rise;
+      this.drawSpacedText(DEATH_TEXT, rightX, y, alpha);
+    }
+  }
+
+  /** Белая строка с разрядкой, выровненная по правому краю (к барьеру). */
+  private drawSpacedText(text: string, rightX: number, y: number, alpha: number): void {
+    const ctx = this.ctx;
+    const size = Math.max(11, this.cell * this.zoom * 0.128);
+    const tracking = size * 0.3;
+
+    ctx.save();
+    ctx.font = `500 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+
+    const chars = Array.from(text);
+    const widths = chars.map((ch) => ctx.measureText(ch).width);
+    const total = widths.reduce((sum, w) => sum + w, 0) + tracking * (chars.length - 1);
+
+    ctx.fillStyle = `rgba(255, 255, 255, ${0.94 * alpha})`;
+    ctx.shadowColor = `rgba(255, 255, 255, ${0.5 * alpha})`;
+    ctx.shadowBlur = 12;
+
+    let cursor = rightX - total;
+    for (let i = 0; i < chars.length; i += 1) {
+      ctx.fillText(chars[i], cursor, y);
+      cursor += widths[i] + tracking;
+    }
+    ctx.restore();
+  }
+
   // ------------------------------------------------------------------- shards
 
   private drawShards(): void {
@@ -944,6 +1182,10 @@ export class GameRenderer {
     const cell = this.cell * this.zoom;
 
     for (const view of this.views.values()) {
+      // Между рассыпанием и приземлением куба нет — вместо него комета.
+      const death = this.deaths.get(view.key);
+      if (death && nowMs - death.startedAt >= DEATH_ENTER_MS) continue;
+
       const isSelf = view.playerId === this.selfPlayerId;
       const sx = this.screenX(view.x);
       const sy = this.screenY(view.y);
@@ -1031,6 +1273,8 @@ export class GameRenderer {
     const breathe = 0.82 + 0.18 * Math.sin(time * 3.4);
 
     for (const view of targets) {
+      // Кубик в анимации смерти не ходит — стрелок у него нет ни у кого.
+      if (this.deaths.has(view.key)) continue;
       // Личный таймер: пока не истёк — стрелок нет.
       if (!this.isDm && view.readyAt > now) continue;
 
