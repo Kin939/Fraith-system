@@ -67,6 +67,16 @@ class_name = "CombatRoom"
 tag = "v3"
 new_sqlite_classes = ["CombatRoom"]
 
+# Секретная мини-игра «Комната»: один Durable Object на кампанию.
+# Позиции кубиков, проверка шага (одна клетка в минуту) и рассылка всем игрокам.
+[[durable_objects.bindings]]
+name = "GAME_ROOM"
+class_name = "GameRoom"
+
+[[migrations]]
+tag = "v4"
+new_sqlite_classes = ["GameRoom"]
+
 # Optional Cloudflare R2 Object Storage:
 # Uncomment after enabling R2 in your Cloudflare Dashboard (or bind `BUCKET` in Worker Settings -> Bindings).
 # Until enabled, uploaded quest/bestiary/talent images automatically fall back to D1 storage.

@@ -1,0 +1,1096 @@
+import {
+  GAME_BARRIER_X,
+  GAME_DIRS,
+  GAME_NOISE_CELL,
+  GAME_PLAYER_IDS,
+  GAME_SPAWNS,
+  GAME_TICK_MS,
+  GAME_WORLD,
+  cellCenter,
+  evaluateStep,
+  isWalkable,
+  makeOccupancyCheck,
+  pulseOf,
+  pulseProgress,
+  type GameCell,
+  type GameDir,
+  type GamePlayerId,
+} from '../../lib/gameMap';
+import type { GamePlayerState, GameShatterPayload } from '../../lib/gameProtocol';
+
+/**
+ * Canvas-движок секретной комнаты.
+ *
+ * Стиль: чёрное поле, тонкие белые линии, кубы цвета системы игрока.
+ * Единственный намеренно «лишний» элемент — барьер: объёмное свечение,
+ * телевизионный шум, хроматическая аберрация, разряды и бегущие волны.
+ *
+ * Камера: у игрока жёстко привязана к его кубу (верхний вид), у мастера —
+ * свободная, двигается перетаскиванием ЛКМ.
+ */
+
+export interface GameRendererOptions {
+  canvas: HTMLCanvasElement;
+  isDm: boolean;
+  selfPlayerId: GamePlayerId | null;
+  onMove: (dir: GameDir) => void;
+}
+
+interface PlayerView {
+  key: string;
+  playerId: GamePlayerId;
+  color: string;
+  cell: GameCell;
+  /** Отрисованный центр в мировых координатах (плавно догоняет клетку). */
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  lastMovePulse: number;
+  online: boolean;
+  /** Время «материализации» после рассыпания. */
+  appearAt: number;
+}
+
+interface Shard {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  max: number;
+  size: number;
+  color: string;
+  rot: number;
+  vr: number;
+}
+
+interface ArrowHit {
+  dir: GameDir;
+  x: number;
+  y: number;
+  radius: number;
+}
+
+const BARRIER_ZONE = 280;
+const NOISE_TEXTURE_SIZE = 256;
+const NOISE_REFRESH_MS = 70;
+const MAX_DPR = 2;
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+/** Детерминированный псевдошум 0..1 — для искр и «зерна» без мерцающих скачков. */
+function hash01(n: number): number {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+function roundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+export class GameRenderer {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly isDm: boolean;
+  private readonly selfPlayerId: GamePlayerId | null;
+  private readonly onMove: (dir: GameDir) => void;
+
+  private width = 0;
+  private height = 0;
+  private dpr = 1;
+  private baseCell = 80;
+  private zoom = 1;
+
+  private players: GamePlayerState[] = [];
+  private views = new Map<string, PlayerView>();
+
+  private camera = { x: GAME_WORLD.maxX / 2, y: GAME_WORLD.maxY / 2 };
+  private cameraInitialised = false;
+
+  private clockOffset = 0;
+  private frame = 0;
+  private running = false;
+  private lastFrameAt = 0;
+
+  private shards: Shard[] = [];
+  private flash = 0;
+  private arrowHits: ArrowHit[] = [];
+  private pointerDown: { x: number; y: number; cameraX: number; cameraY: number } | null = null;
+  private dragging = false;
+
+  private barrierCanvas: HTMLCanvasElement | null = null;
+  private noiseCanvas: HTMLCanvasElement | null = null;
+  private noiseCtx: CanvasRenderingContext2D | null = null;
+  private noiseAt = 0;
+
+  private resizeObserver: ResizeObserver | null = null;
+
+  constructor(options: GameRendererOptions) {
+    this.canvas = options.canvas;
+    const ctx = this.canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('Canvas 2D недоступен');
+    this.ctx = ctx;
+    this.isDm = options.isDm;
+    this.selfPlayerId = options.selfPlayerId;
+    this.onMove = options.onMove;
+  }
+
+  // ----------------------------------------------------------------- lifecycle
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.resize();
+    this.setupNoise();
+
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(this.canvas);
+
+    this.canvas.addEventListener('pointerdown', this.handlePointerDown);
+    this.canvas.addEventListener('pointermove', this.handlePointerMove);
+    this.canvas.addEventListener('pointerup', this.handlePointerUp);
+    this.canvas.addEventListener('pointercancel', this.handlePointerUp);
+    this.canvas.addEventListener('wheel', this.handleWheel, { passive: false });
+    this.canvas.addEventListener('contextmenu', this.preventDefault);
+
+    this.lastFrameAt = performance.now();
+    this.frame = requestAnimationFrame(this.tick);
+  }
+
+  destroy(): void {
+    this.running = false;
+    cancelAnimationFrame(this.frame);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
+    this.canvas.removeEventListener('pointermove', this.handlePointerMove);
+    this.canvas.removeEventListener('pointerup', this.handlePointerUp);
+    this.canvas.removeEventListener('pointercancel', this.handlePointerUp);
+    this.canvas.removeEventListener('wheel', this.handleWheel);
+    this.canvas.removeEventListener('contextmenu', this.preventDefault);
+    this.shards = [];
+  }
+
+  setPlayers(players: GamePlayerState[]): void {
+    this.players = players;
+    const seen = new Set<string>();
+
+    for (const player of players) {
+      seen.add(player.key);
+      const target = cellCenter(player.cell);
+      const existing = this.views.get(player.key);
+
+      if (!existing) {
+        this.views.set(player.key, {
+          key: player.key,
+          playerId: player.playerId,
+          color: player.color,
+          cell: player.cell,
+          x: target.x,
+          y: target.y,
+          targetX: target.x,
+          targetY: target.y,
+          lastMovePulse: player.lastMovePulse,
+          online: player.online,
+          appearAt: performance.now(),
+        });
+        continue;
+      }
+
+      existing.color = player.color;
+      existing.cell = player.cell;
+      existing.lastMovePulse = player.lastMovePulse;
+      existing.online = player.online;
+      existing.targetX = target.x;
+      existing.targetY = target.y;
+
+      // Телепорт (возрождение): не тащим куб через полкарты.
+      if (Math.hypot(target.x - existing.x, target.y - existing.y) > 1.6) {
+        existing.x = target.x;
+        existing.y = target.y;
+        existing.appearAt = performance.now();
+      }
+    }
+
+    for (const key of Array.from(this.views.keys())) {
+      if (!seen.has(key)) this.views.delete(key);
+    }
+  }
+
+  setClockOffset(offset: number): void {
+    this.clockOffset = offset;
+  }
+
+  /** Рассыпание кубика о барьер: осколки + вспышка, куб материализуется на спавне. */
+  triggerShatter(payload: GameShatterPayload): void {
+    const view = this.views.get(`p${payload.playerId}`);
+    if (view) {
+      const respawn = cellCenter(payload.respawn);
+      view.x = respawn.x;
+      view.y = respawn.y;
+      view.targetX = respawn.x;
+      view.targetY = respawn.y;
+      view.appearAt = performance.now() + 260;
+    }
+
+    const color = payload.color || '#ffffff';
+    for (let i = 0; i < 90; i += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 0.6 + Math.random() * 4.4;
+      const life = 0.7 + Math.random() * 0.9;
+      this.shards.push({
+        x: payload.at.x + (Math.random() - 0.5) * 0.06,
+        y: payload.at.y + (Math.random() - 0.5) * 1.1,
+        vx: Math.cos(angle) * speed * 0.55,
+        vy: Math.sin(angle) * speed,
+        life,
+        max: life,
+        size: 0.02 + Math.random() * 0.055,
+        color: i % 4 === 0 ? '#ffffff' : color,
+        rot: Math.random() * Math.PI,
+        vr: (Math.random() - 0.5) * 9,
+      });
+    }
+    this.flash = 1;
+  }
+
+  // ------------------------------------------------------------------- events
+
+  private preventDefault = (event: Event) => event.preventDefault();
+
+  private handleWheel = (event: WheelEvent) => {
+    if (!this.isDm) return;
+    event.preventDefault();
+    const next = clamp(this.zoom * (event.deltaY > 0 ? 0.9 : 1.1), 0.55, 2.1);
+    this.zoom = next;
+  };
+
+  private handlePointerDown = (event: PointerEvent) => {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+
+    if (this.isDm) {
+      this.pointerDown = { x, y, cameraX: this.camera.x, cameraY: this.camera.y };
+      this.dragging = false;
+      this.canvas.setPointerCapture(event.pointerId);
+      this.canvas.style.cursor = 'grabbing';
+      return;
+    }
+
+    // Игрок: клик только по своей стрелке (чужие стрелки не рисуются вовсе).
+    for (const hit of this.arrowHits) {
+      if (Math.hypot(hit.x - x, hit.y - y) <= hit.radius) {
+        this.onMove(hit.dir);
+        return;
+      }
+    }
+  };
+
+  private handlePointerMove = (event: PointerEvent) => {
+    if (this.isDm) {
+      if (!this.pointerDown) {
+        this.canvas.style.cursor = 'grab';
+        return;
+      }
+      const rect = this.canvas.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const dx = x - this.pointerDown.x;
+      const dy = y - this.pointerDown.y;
+      if (Math.abs(dx) + Math.abs(dy) > 3) this.dragging = true;
+      const scale = this.cell * this.zoom;
+      this.camera.x = this.pointerDown.cameraX - dx / scale;
+      this.camera.y = this.pointerDown.cameraY - dy / scale;
+      return;
+    }
+
+    const rect = this.canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const over = this.arrowHits.some((hit) => Math.hypot(hit.x - x, hit.y - y) <= hit.radius);
+    this.canvas.style.cursor = over ? 'pointer' : 'default';
+  };
+
+  private handlePointerUp = (event: PointerEvent) => {
+    if (this.isDm) {
+      this.pointerDown = null;
+      this.canvas.style.cursor = 'grab';
+      try {
+        this.canvas.releasePointerCapture(event.pointerId);
+      } catch {
+        /* уже отпущен */
+      }
+    }
+  };
+
+  // ------------------------------------------------------------------- layout
+
+  private get cell(): number {
+    return this.baseCell;
+  }
+
+  private resize(): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const width = Math.max(1, Math.round(rect.width));
+    const height = Math.max(1, Math.round(rect.height));
+    const dpr = Math.min(MAX_DPR, window.devicePixelRatio || 1);
+
+    this.width = width;
+    this.height = height;
+    this.dpr = dpr;
+    this.canvas.width = Math.round(width * dpr);
+    this.canvas.height = Math.round(height * dpr);
+    this.baseCell = clamp(Math.min(width / 7.2, height / 6.4), 52, 132);
+
+    const me = this.selfView();
+    if (!this.isDm && me) {
+      this.camera.x = me.x;
+      this.camera.y = me.y;
+    }
+  }
+
+  private setupNoise(): void {
+    const canvas = document.createElement('canvas');
+    canvas.width = NOISE_TEXTURE_SIZE;
+    canvas.height = NOISE_TEXTURE_SIZE;
+    this.noiseCanvas = canvas;
+    this.noiseCtx = canvas.getContext('2d');
+    this.refreshNoise(performance.now());
+  }
+
+  private refreshNoise(now: number): void {
+    if (!this.noiseCtx || !this.noiseCanvas) return;
+    if (now - this.noiseAt < NOISE_REFRESH_MS) return;
+    this.noiseAt = now;
+
+    const { width, height } = this.noiseCanvas;
+    const image = this.noiseCtx.createImageData(width, height);
+    const data = image.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const value = 40 + Math.floor(Math.random() * 215);
+      data[i] = value;
+      data[i + 1] = value;
+      data[i + 2] = value;
+      data[i + 3] = 255;
+    }
+    this.noiseCtx.putImageData(image, 0, 0);
+  }
+
+  // ---------------------------------------------------------------- transforms
+
+  private screenX(worldX: number): number {
+    return (worldX - this.camera.x) * this.cell * this.zoom + this.width / 2;
+  }
+
+  private screenY(worldY: number): number {
+    return (worldY - this.camera.y) * this.cell * this.zoom + this.height / 2;
+  }
+
+  /** Чёткая линия по пиксельной сетке — сетка не «мылится» при движении камеры. */
+  private crisp(value: number): number {
+    return Math.round(value * this.dpr) / this.dpr;
+  }
+
+  private selfView(): PlayerView | null {
+    if (this.selfPlayerId === null) return null;
+    return this.views.get(`p${this.selfPlayerId}`) ?? null;
+  }
+
+  /** Клавиатурный шаг: работает только там, где стрелка реально нарисована. */
+  press(dir: GameDir): void {
+    if (this.isDm) return;
+    const hit = this.arrowHits.find((entry) => entry.dir === dir);
+    if (hit) this.onMove(hit.dir);
+  }
+
+  // -------------------------------------------------------------------- frame
+
+  private tick = (now: number) => {
+    if (!this.running) return;
+    const dt = Math.min(0.05, Math.max(0, (now - this.lastFrameAt) / 1000));
+    this.lastFrameAt = now;
+
+    this.update(dt, now);
+    this.render(now / 1000, now);
+
+    this.frame = requestAnimationFrame(this.tick);
+  };
+
+  private update(dt: number, now: number): void {
+    const ease = 1 - Math.pow(0.0015, dt);
+
+    for (const view of this.views.values()) {
+      view.x += (view.targetX - view.x) * ease;
+      view.y += (view.targetY - view.y) * ease;
+    }
+
+    const me = this.selfView();
+    if (!this.isDm && me) {
+      this.camera.x += (me.x - this.camera.x) * (1 - Math.pow(0.0008, dt));
+      this.camera.y += (me.y - this.camera.y) * (1 - Math.pow(0.0008, dt));
+      this.cameraInitialised = true;
+    } else {
+      if (!this.cameraInitialised) {
+        this.camera.x = GAME_WORLD.maxX / 2;
+        this.camera.y = GAME_WORLD.maxY / 2;
+        this.cameraInitialised = true;
+      }
+      // Мастер ходит по локации, но не улетает в бесконечную пустоту.
+      this.camera.x = clamp(this.camera.x, GAME_WORLD.minX - 1.2, GAME_WORLD.maxX + 1.2);
+      this.camera.y = clamp(this.camera.y, GAME_WORLD.minY - 1.2, GAME_WORLD.maxY + 1.2);
+    }
+
+    this.flash = Math.max(0, this.flash - dt * 1.6);
+
+    for (const shard of this.shards) {
+      shard.life -= dt;
+      shard.x += shard.vx * dt;
+      shard.y += shard.vy * dt;
+      shard.vx *= 1 - 2.2 * dt;
+      shard.vy *= 1 - 2.2 * dt;
+      shard.rot += shard.vr * dt;
+    }
+    this.shards = this.shards.filter((shard) => shard.life > 0);
+
+    this.refreshNoise(now);
+  }
+
+  private render(time: number, nowMs: number): void {
+    const ctx = this.ctx;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, this.width, this.height);
+
+    this.drawRoomFloor();
+    this.drawGrid();
+    this.drawSpawnPads();
+    this.drawNoiseCell(time);
+    this.drawBarrier(time);
+    this.drawShards();
+    this.drawPlayers(time, nowMs);
+    this.drawArrows(time, nowMs);
+    this.drawFlash();
+  }
+
+  // ------------------------------------------------------------------- pieces
+
+  private drawRoomFloor(): void {
+    const ctx = this.ctx;
+    const cell = this.cell * this.zoom;
+
+    ctx.save();
+    for (let y = 0; y < 5; y += 1) {
+      for (let x = 0; x < 5; x += 1) {
+        if (!isWalkable(x, y)) continue;
+        const sx = this.screenX(x);
+        const sy = this.screenY(y);
+        if (sx > this.width || sy > this.height || sx + cell < 0 || sy + cell < 0) continue;
+        // Едва заметная «глубина» пола: центр чуть светлее краёв.
+        const grad = ctx.createRadialGradient(
+          sx + cell / 2,
+          sy + cell / 2,
+          cell * 0.1,
+          sx + cell / 2,
+          sy + cell / 2,
+          cell * 0.95
+        );
+        grad.addColorStop(0, 'rgba(20, 21, 26, 0.55)');
+        grad.addColorStop(1, 'rgba(6, 6, 8, 0.9)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(sx, sy, cell + 0.5, cell + 0.5);
+      }
+    }
+
+    // Коридор — тот же пол, но плоский.
+    for (const x of [5, 6]) {
+      const sx = this.screenX(x);
+      const sy = this.screenY(2);
+      ctx.fillStyle = 'rgba(9, 9, 12, 0.95)';
+      ctx.fillRect(sx, sy, cell + 0.5, cell + 0.5);
+    }
+    ctx.restore();
+  }
+
+  private drawGrid(): void {
+    const ctx = this.ctx;
+
+    ctx.save();
+    ctx.lineCap = 'butt';
+
+    const drawEdge = (x1: number, y1: number, x2: number, y2: number, thick: boolean) => {
+      const ax = this.crisp(this.screenX(x1));
+      const ay = this.crisp(this.screenY(y1));
+      const bx = this.crisp(this.screenX(x2));
+      const by = this.crisp(this.screenY(y2));
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.strokeStyle = thick ? 'rgba(245, 248, 255, 0.62)' : 'rgba(235, 242, 255, 0.16)';
+      ctx.lineWidth = thick ? 2.4 : 1;
+      if (thick) {
+        ctx.shadowColor = 'rgba(190, 215, 255, 0.35)';
+        ctx.shadowBlur = 9;
+      } else {
+        ctx.shadowBlur = 0;
+      }
+      ctx.stroke();
+    };
+
+    for (let y = 0; y < 5; y += 1) {
+      for (let x = 0; x < 5; x += 1) {
+        if (!isWalkable(x, y)) continue;
+
+        // Внутренние (тонкие) рёбра рисуем один раз — с востока и с юга.
+        if (isWalkable(x + 1, y) && x + 1 < 5) drawEdge(x + 1, y, x + 1, y + 1, false);
+        if (isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, false);
+
+        // Внешние (жирные) рёбра — там, где пространство заканчивается.
+        if (!isWalkable(x - 1, y)) drawEdge(x, y, x, y + 1, true);
+        if (!isWalkable(x, y - 1)) drawEdge(x, y, x + 1, y, true);
+        if (!isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, true);
+        if (!isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, true);
+      }
+    }
+
+    // Коридор: две клетки вправо от комнаты.
+    for (const x of [5, 6]) {
+      const y = 2;
+      if (!isWalkable(x - 1, y)) drawEdge(x, y, x, y + 1, true);
+      if (!isWalkable(x, y - 1)) drawEdge(x, y, x + 1, y, true);
+      if (!isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, true);
+      if (!isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, true);
+    }
+
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  private drawSpawnPads(): void {
+    const ctx = this.ctx;
+    const cell = this.cell * this.zoom;
+
+    for (const pid of GAME_PLAYER_IDS) {
+      const spawn = GAME_SPAWNS[pid];
+      const view = this.views.get(`p${pid}`);
+      const color = view?.color ?? '#7a8296';
+      const sx = this.screenX(spawn.x);
+      const sy = this.screenY(spawn.y);
+
+      // Тёмная, почти чёрная клетка с оттенком владельца.
+      const grad = ctx.createRadialGradient(
+        sx + cell / 2,
+        sy + cell / 2,
+        0,
+        sx + cell / 2,
+        sy + cell / 2,
+        cell * 0.72
+      );
+      grad.addColorStop(0, this.withAlpha(color, 0.16));
+      grad.addColorStop(0.62, this.withAlpha(color, 0.06));
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.save();
+      ctx.fillStyle = grad;
+      ctx.fillRect(sx, sy, cell, cell);
+
+      // Кольцо-«пятак» возрождения.
+      ctx.beginPath();
+      ctx.arc(sx + cell / 2, sy + cell / 2, cell * 0.31, 0, Math.PI * 2);
+      ctx.strokeStyle = this.withAlpha(color, 0.34);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawNoiseCell(time: number): void {
+    if (!this.noiseCanvas) return;
+    const ctx = this.ctx;
+    const cell = this.cell * this.zoom;
+    const sx = this.screenX(GAME_NOISE_CELL.x);
+    const sy = this.screenY(GAME_NOISE_CELL.y);
+    if (sx > this.width || sy > this.height || sx + cell < 0 || sy + cell < 0) return;
+
+    const flicker = 0.84 + 0.16 * Math.sin(time * 9.1) * Math.sin(time * 3.7);
+    const inset = 1;
+    ctx.save();
+    ctx.globalAlpha = clamp(flicker, 0.55, 1) * 0.88;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.noiseCanvas, sx + inset, sy + inset, cell - inset * 2, cell - inset * 2);
+    ctx.restore();
+
+    // Тёмная кромка: шум не «прилипает» к сетке, а живёт внутри клетки.
+    const edge = ctx.createRadialGradient(
+      sx + cell / 2,
+      sy + cell / 2,
+      cell * 0.18,
+      sx + cell / 2,
+      sy + cell / 2,
+      cell * 0.78
+    );
+    edge.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    edge.addColorStop(1, 'rgba(0, 0, 0, 0.72)');
+    ctx.fillStyle = edge;
+    ctx.fillRect(sx + inset, sy + inset, cell - inset * 2, cell - inset * 2);
+
+    // Мягкое свечение поверх шума.
+    const glow = ctx.createRadialGradient(
+      sx + cell / 2,
+      sy + cell / 2,
+      cell * 0.05,
+      sx + cell / 2,
+      sy + cell / 2,
+      cell * 0.62
+    );
+    glow.addColorStop(0, 'rgba(255, 255, 255, 0.16)');
+    glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(sx + inset, sy + inset, cell - inset * 2, cell - inset * 2);
+  }
+
+  // ------------------------------------------------------------------ barrier
+
+  private drawBarrier(time: number): void {
+    const ctx = this.ctx;
+    const bx = this.screenX(GAME_BARRIER_X);
+    const zone = BARRIER_ZONE * this.zoom;
+    if (bx + zone < 0 || bx - zone > this.width) return;
+
+    // Полотно рисуем в отдельный слой и гасим сверху/снизу маской: так у
+    // «стекла» нет резких прямоугольных краёв — оно уходит в темноту.
+    const left = Math.max(0, Math.floor(bx - zone));
+    const right = Math.min(this.width, Math.ceil(bx + zone));
+    const bandW = Math.max(2, right - left);
+    const bandH = this.height;
+
+    if (!this.barrierCanvas) this.barrierCanvas = document.createElement('canvas');
+    const scaledW = Math.max(1, Math.round(bandW * this.dpr));
+    const scaledH = Math.max(1, Math.round(bandH * this.dpr));
+    if (this.barrierCanvas.width !== scaledW || this.barrierCanvas.height !== scaledH) {
+      this.barrierCanvas.width = scaledW;
+      this.barrierCanvas.height = scaledH;
+    }
+    const bctx = this.barrierCanvas.getContext('2d');
+    if (!bctx) return;
+
+    bctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    bctx.globalCompositeOperation = 'source-over';
+    bctx.clearRect(0, 0, bandW, bandH);
+    bctx.globalCompositeOperation = 'lighter';
+
+    const cx = bx - left;
+    const breathe = 0.5 + 0.5 * Math.sin(time * 1.15);
+    const pulse = 0.5 + 0.5 * Math.sin(time * 0.47 + 1.1);
+    const zoom = this.zoom;
+
+    // 1. Объёмное свечение плоскости.
+    const glow = bctx.createLinearGradient(cx - zone, 0, cx + zone, 0);
+    glow.addColorStop(0, 'rgba(70, 110, 180, 0)');
+    glow.addColorStop(0.3, `rgba(120, 170, 235, ${0.02 + 0.014 * breathe})`);
+    glow.addColorStop(0.46, `rgba(190, 225, 255, ${0.09 + 0.05 * breathe})`);
+    glow.addColorStop(0.5, `rgba(255, 255, 255, ${0.28 + 0.1 * breathe})`);
+    glow.addColorStop(0.54, `rgba(190, 225, 255, ${0.09 + 0.05 * breathe})`);
+    glow.addColorStop(0.7, `rgba(120, 170, 235, ${0.02 + 0.014 * breathe})`);
+    glow.addColorStop(1, 'rgba(70, 110, 180, 0)');
+    bctx.fillStyle = glow;
+    bctx.fillRect(0, 0, bandW, bandH);
+
+    // 2. Само «стекло»: узкая полоса с градиентом поперёк.
+    const sheetWidth = 20 * zoom;
+    const sheet = bctx.createLinearGradient(cx - sheetWidth / 2, 0, cx + sheetWidth / 2, 0);
+    sheet.addColorStop(0, 'rgba(200, 228, 255, 0)');
+    sheet.addColorStop(0.34, `rgba(226, 241, 255, ${0.07 + 0.05 * breathe})`);
+    sheet.addColorStop(0.5, `rgba(255, 255, 255, ${0.22 + 0.10 * breathe})`);
+    sheet.addColorStop(0.66, `rgba(226, 241, 255, ${0.07 + 0.05 * breathe})`);
+    sheet.addColorStop(1, 'rgba(200, 228, 255, 0)');
+    bctx.fillStyle = sheet;
+    bctx.fillRect(cx - sheetWidth / 2, 0, sheetWidth, bandH);
+
+    // 3. Каустика: тонкие волнистые линии — свет «преломляется» в толще.
+    for (let line = 0; line < 7; line += 1) {
+      const offset = (line - 3) * 4.6 * zoom;
+      const phase = line * 1.7;
+      bctx.beginPath();
+      for (let y = -8; y <= bandH + 8; y += 11) {
+        const wobble =
+          Math.sin(y * 0.028 + time * 2.6 + phase) * (1.1 + line * 0.25) +
+          Math.sin(y * 0.009 - time * 1.1 + phase * 0.6) * 1.8;
+        const x = cx + offset + wobble * zoom;
+        if (y <= -8) bctx.moveTo(x, y);
+        else bctx.lineTo(x, y);
+      }
+      bctx.strokeStyle = `rgba(215, 238, 255, ${0.05 + 0.03 * Math.sin(time * 2 + line)})`;
+      bctx.lineWidth = 0.7;
+      bctx.stroke();
+    }
+
+    // 4. «Телевизионный» шум мембраны.
+    for (let i = 0; i < 150; i += 1) {
+      const y = Math.random() * bandH;
+      const h = 3 + Math.random() * 38;
+      const alpha = 0.012 + Math.random() * 0.085;
+      const dx = (Math.random() - 0.5) * 12 * zoom;
+      bctx.fillStyle = `rgba(232, 244, 255, ${alpha})`;
+      bctx.fillRect(cx + dx, y, 0.9, h);
+    }
+
+    // 5. Дрожащее ядро.
+    const corePath = () => {
+      bctx.beginPath();
+      for (let y = -10; y <= bandH + 10; y += 7) {
+        const wobble =
+          Math.sin(y * 0.021 + time * 2.3) * 1.2 +
+          Math.sin(y * 0.0061 - time * 1.35) * 2.2 +
+          Math.sin(y * 0.11 + time * 5.1) * 0.3;
+        const x = cx + wobble * zoom;
+        if (y <= -10) bctx.moveTo(x, y);
+        else bctx.lineTo(x, y);
+      }
+    };
+
+    corePath();
+    bctx.strokeStyle = `rgba(255, 255, 255, ${0.68 + 0.28 * breathe})`;
+    bctx.lineWidth = 2.2;
+    bctx.shadowColor = 'rgba(206, 233, 255, 0.95)';
+    bctx.shadowBlur = 22;
+    bctx.stroke();
+
+    // Призрачный «двойник» ядра — ощущение толщины.
+    bctx.shadowBlur = 0;
+    bctx.strokeStyle = `rgba(214, 236, 255, ${0.1 + 0.07 * breathe})`;
+    bctx.lineWidth = 6;
+    bctx.stroke();
+
+    // 6. Хроматическая аберрация — стекло, а не линия.
+    const fringe = (offset: number, color: string) => {
+      bctx.beginPath();
+      for (let y = -10; y <= bandH + 10; y += 9) {
+        const wobble =
+          Math.sin(y * 0.021 + time * 2.3) * 1.2 + Math.sin(y * 0.0061 - time * 1.35) * 2.2;
+        const x = cx + (wobble + offset) * zoom;
+        if (y <= -10) bctx.moveTo(x, y);
+        else bctx.lineTo(x, y);
+      }
+      bctx.strokeStyle = color;
+      bctx.lineWidth = 1.1;
+      bctx.stroke();
+    };
+    fringe(-2.6, 'rgba(255, 72, 92, 0.2)');
+    fringe(2.6, 'rgba(64, 204, 255, 0.2)');
+
+    // 7. Разряды, бегущие вдоль плоскости.
+    for (let arc = 0; arc < 4; arc += 1) {
+      const phase = time * (0.5 + arc * 0.17) + arc * 2.2;
+      const span = 240 + 140 * Math.sin(time * 0.6 + arc);
+      const y0 = ((phase * 150) % (bandH + 2 * span)) - span;
+      bctx.beginPath();
+      for (let i = 0; i <= 30; i += 1) {
+        const t = i / 30;
+        const y = y0 + span * t;
+        const envelope = Math.sin(t * Math.PI);
+        const x = cx + Math.sin(i * 0.82 + phase * 4.4) * 9 * envelope * zoom;
+        if (i === 0) bctx.moveTo(x, y);
+        else bctx.lineTo(x, y);
+      }
+      bctx.strokeStyle = `rgba(216, 238, 255, ${0.14 + 0.16 * (0.5 + 0.5 * Math.sin(time * 4 + arc))})`;
+      bctx.lineWidth = 1.2;
+      bctx.shadowColor = 'rgba(190, 225, 255, 0.9)';
+      bctx.shadowBlur = 16;
+      bctx.stroke();
+    }
+    bctx.shadowBlur = 0;
+
+    // 8. Сканирующая линия, бегущая вверх по плоскости, — без резких краёв.
+    for (let wave = 0; wave < 2; wave += 1) {
+      const y = ((time * 150 + wave * (bandH / 2)) % (bandH + 300)) - 150;
+      const halfW = 74 * zoom;
+      const line = bctx.createLinearGradient(cx - halfW, 0, cx + halfW, 0);
+      line.addColorStop(0, 'rgba(220, 238, 255, 0)');
+      line.addColorStop(0.5, `rgba(235, 246, 255, ${0.16 + 0.1 * pulse})`);
+      line.addColorStop(1, 'rgba(220, 238, 255, 0)');
+      bctx.fillStyle = line;
+      bctx.fillRect(cx - halfW, y, halfW * 2, 1.4);
+
+      // Круглое свечение вокруг линии: без прямоугольных краёв.
+      const halo = bctx.createRadialGradient(cx, y, 0, cx, y, halfW * 0.8);
+      halo.addColorStop(0, `rgba(228, 243, 255, ${0.12 + 0.06 * pulse})`);
+      halo.addColorStop(0.45, `rgba(214, 236, 255, ${0.05 + 0.03 * pulse})`);
+      halo.addColorStop(1, 'rgba(210, 234, 255, 0)');
+      bctx.fillStyle = halo;
+      bctx.beginPath();
+      bctx.arc(cx, y, halfW * 0.8, 0, Math.PI * 2);
+      bctx.fill();
+    }
+
+    // 9. Короткие горизонтальные разряды-«трещины» поперёк мембраны.
+    for (let i = 0; i < 9; i += 1) {
+      const seed = i * 7.13 + Math.floor(time * 9);
+      const y = hash01(seed) * bandH;
+      const len = (6 + hash01(seed + 2) * 46) * zoom;
+      const side = hash01(seed + 4) > 0.5 ? 1 : -1;
+      const start = cx + side * (1 + hash01(seed + 6) * 3);
+      const streak = bctx.createLinearGradient(start, 0, start + side * len, 0);
+      streak.addColorStop(0, 'rgba(255, 255, 255, 0.5)');
+      streak.addColorStop(1, 'rgba(200, 230, 255, 0)');
+      bctx.strokeStyle = streak;
+      bctx.lineWidth = 1;
+      bctx.beginPath();
+      bctx.moveTo(start, y);
+      bctx.lineTo(start + side * len, y + (hash01(seed + 8) - 0.5) * 5);
+      bctx.stroke();
+    }
+
+    // 10. Искры.
+    for (let i = 0; i < 24; i += 1) {
+      const seed = i * 12.9898;
+      const speed = 0.05 + hash01(seed) * 0.1;
+      const y = bandH - ((time * speed * bandH + hash01(seed + 3) * bandH) % (bandH + 80));
+      const spread = (hash01(seed + 7) - 0.5) * 18;
+      const alpha = 0.14 + 0.24 * hash01(seed + 11) * (0.6 + 0.4 * Math.sin(time * 6 + i));
+      bctx.fillStyle = `rgba(238, 247, 255, ${clamp(alpha, 0, 0.45)})`;
+      bctx.fillRect(cx + spread * zoom, y, 1.4, 1.4);
+    }
+
+    // Маска: мягкое затухание к верхнему и нижнему краю экрана.
+    bctx.globalCompositeOperation = 'destination-in';
+    const mask = bctx.createLinearGradient(0, 0, 0, bandH);
+    mask.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    mask.addColorStop(0.16, 'rgba(0, 0, 0, 1)');
+    mask.addColorStop(0.84, 'rgba(0, 0, 0, 1)');
+    mask.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    bctx.fillStyle = mask;
+    bctx.fillRect(0, 0, bandW, bandH);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(this.barrierCanvas, left, 0, bandW, bandH);
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------- shards
+
+  private drawShards(): void {
+    if (this.shards.length === 0) return;
+    const ctx = this.ctx;
+    const cell = this.cell * this.zoom;
+
+    ctx.save();
+    for (const shard of this.shards) {
+      const alpha = clamp(shard.life / shard.max, 0, 1);
+      const size = Math.max(1, shard.size * cell);
+      const sx = this.screenX(shard.x);
+      const sy = this.screenY(shard.y);
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(shard.rot);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = shard.color;
+      ctx.shadowColor = shard.color;
+      ctx.shadowBlur = 8;
+      ctx.fillRect(-size / 2, -size / 2, size, size);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  private drawFlash(): void {
+    if (this.flash <= 0) return;
+    const ctx = this.ctx;
+    const bx = this.screenX(GAME_BARRIER_X);
+    const y = this.screenY(GAME_NOISE_CELL.y + 0.5);
+    const radius = 60 + (1 - this.flash) * 260;
+    const grad = ctx.createRadialGradient(bx, y, 0, bx, y, radius);
+    grad.addColorStop(0, `rgba(255, 255, 255, ${0.35 * this.flash})`);
+    grad.addColorStop(0.4, `rgba(190, 220, 255, ${0.16 * this.flash})`);
+    grad.addColorStop(1, 'rgba(160, 200, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(bx, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // ------------------------------------------------------------------ players
+
+  private drawPlayers(time: number, nowMs: number): void {
+    const ctx = this.ctx;
+    const cell = this.cell * this.zoom;
+
+    for (const view of this.views.values()) {
+      const isSelf = view.playerId === this.selfPlayerId;
+      const sx = this.screenX(view.x);
+      const sy = this.screenY(view.y);
+
+      const birth = clamp((nowMs - view.appearAt) / 420, 0, 1);
+      const scale = 0.4 + 0.6 * (1 - Math.pow(1 - birth, 3));
+      const size = cell * 0.666 * scale;
+      if (size <= 0.5) continue;
+
+      const color = view.color;
+      ctx.save();
+      ctx.translate(sx, sy);
+
+      // Мягкая тень/ореол под кубом.
+      const halo = ctx.createRadialGradient(0, 0, size * 0.3, 0, 0, size * 1.15);
+      halo.addColorStop(0, this.withAlpha(color, isSelf ? 0.42 : 0.3));
+      halo.addColorStop(1, this.withAlpha(color, 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 1.15, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Сам куб: верхняя грань светлее, нижняя темнее — читается как объём.
+      const body = ctx.createLinearGradient(-size / 2, -size / 2, size / 2, size / 2);
+      body.addColorStop(0, this.mix(color, '#ffffff', 0.42));
+      body.addColorStop(0.48, color);
+      body.addColorStop(1, this.mix(color, '#000000', 0.58));
+      ctx.shadowColor = this.withAlpha(color, 0.75);
+      ctx.shadowBlur = isSelf ? 22 : 14;
+      roundRectPath(ctx, -size / 2, -size / 2, size, size, size * 0.12);
+      ctx.fillStyle = body;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // Тонкий блик по верхней грани.
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(-size / 2 + size * 0.16, -size / 2 + 1);
+      ctx.lineTo(size / 2 - size * 0.16, -size / 2 + 1);
+      ctx.stroke();
+
+      // Офлайн-куб — приглушённый.
+      if (!view.online) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+        roundRectPath(ctx, -size / 2, -size / 2, size, size, size * 0.14);
+        ctx.fill();
+      }
+
+      // Готовность к шагу: почти невидимое кольцо, заполняющееся за минуту.
+      if (isSelf && !this.isMoveAvailable(nowMs)) {
+        // Пока шаг недоступен — тихое кольцо, заполняющееся к следующей минуте.
+        const progress = pulseProgress(nowMs + this.clockOffset);
+        ctx.beginPath();
+        ctx.arc(0, 0, size * 0.74, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  private isMoveAvailable(nowMs: number): boolean {
+    const me = this.selfView();
+    if (!me) return false;
+    const pulse = pulseOf(nowMs + this.clockOffset);
+    return pulse > me.lastMovePulse;
+  }
+
+  private drawArrows(time: number, nowMs: number): void {
+    this.arrowHits = [];
+    const me = this.selfView();
+    if (!me || !this.isMoveAvailable(nowMs)) return;
+
+    const occupied = makeOccupancyCheck(
+      this.players.map((player) => ({ key: player.key, cell: player.cell })),
+      me.key
+    );
+
+    const ctx = this.ctx;
+    const cell = this.cell * this.zoom;
+    const cx = this.screenX(me.x);
+    const cy = this.screenY(me.y);
+    const breathe = 0.55 + 0.45 * Math.sin(time * 3.4);
+
+    for (const { dir, dx, dy } of GAME_DIRS) {
+      const outcome = evaluateStep(me.cell, dir, me.playerId, occupied);
+      if (outcome.kind === 'blocked') continue;
+
+      // Стрелка живёт в той же клетке, у самой её кромки.
+      const ax = cx + dx * cell * 0.4;
+      const ay = cy + dy * cell * 0.4;
+      const size = cell * 0.15;
+
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.rotate(dx === 1 ? Math.PI / 2 : dx === -1 ? -Math.PI / 2 : dy === 1 ? Math.PI : 0);
+
+      const color = outcome.kind === 'cross' ? 'rgba(255, 236, 236, ' : 'rgba(255, 255, 255, ';
+      ctx.strokeStyle = `${color}${0.55 + 0.4 * breathe})`;
+      ctx.lineWidth = 1.9;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.shadowColor = outcome.kind === 'cross' ? 'rgba(255, 170, 170, 0.9)' : 'rgba(220, 235, 255, 0.9)';
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.moveTo(-size * 0.62, size * 0.38);
+      ctx.lineTo(0, -size * 0.52);
+      ctx.lineTo(size * 0.62, size * 0.38);
+      // Короткий хвост: читается как стрелка, а не как угловая скобка.
+      ctx.moveTo(0, size * 0.66);
+      ctx.lineTo(0, size * 0.02);
+      ctx.stroke();
+      ctx.restore();
+
+      this.arrowHits.push({ dir, x: ax, y: ay, radius: Math.max(20, cell * 0.21) });
+    }
+  }
+
+  // -------------------------------------------------------------------- utils
+
+  private withAlpha(hex: string, alpha: number): string {
+    const { r, g, b } = this.parseHex(hex);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  private mix(hex: string, target: string, ratio: number): string {
+    const a = this.parseHex(hex);
+    const b = this.parseHex(target);
+    const clampRatio = clamp(ratio, 0, 1);
+    const r = Math.round(a.r + (b.r - a.r) * clampRatio);
+    const g = Math.round(a.g + (b.g - a.g) * clampRatio);
+    const bl = Math.round(a.b + (b.b - a.b) * clampRatio);
+    return `rgb(${r}, ${g}, ${bl})`;
+  }
+
+  private parseHex(hex: string): { r: number; g: number; b: number } {
+    const cleaned = hex.replace('#', '').trim();
+    if (cleaned.length === 3) {
+      return {
+        r: parseInt(cleaned[0] + cleaned[0], 16) || 0,
+        g: parseInt(cleaned[1] + cleaned[1], 16) || 0,
+        b: parseInt(cleaned[2] + cleaned[2], 16) || 0,
+      };
+    }
+    if (cleaned.length >= 6) {
+      return {
+        r: parseInt(cleaned.slice(0, 2), 16) || 0,
+        g: parseInt(cleaned.slice(2, 4), 16) || 0,
+        b: parseInt(cleaned.slice(4, 6), 16) || 0,
+      };
+    }
+    return { r: 255, g: 255, b: 255 };
+  }
+}
+
+export const GAME_RENDER_TICK_MS = GAME_TICK_MS;

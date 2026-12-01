@@ -22,6 +22,7 @@ import {
 import { resolvePublicAssetUrl } from '../../lib/cdnAssets';
 import { apiFetch } from '../../lib/api';
 import { CampaignTabId, useCampaignStore } from '../../lib/store';
+import { PresenceDot } from './PresenceDot';
 import type { PlayerId } from '../../lib/types';
 import { PeerAvatar } from '../common/PeerAvatar';
 import { BUILD_AT, BUILD_SHA } from './UpdatePrompt';
@@ -34,7 +35,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ onLogout }) => {
   const user = useCampaignStore((s) => s.user);
   const activeTab = useCampaignStore((s) => s.activeTab);
   const setActiveTab = useCampaignStore((s) => s.setActiveTab);
-  const wsConnected = useCampaignStore((s) => s.wsConnected);
   const onlineUsers = useCampaignStore((s) => s.onlineUsers);
   const inspirationPoints = useCampaignStore((s) => s.inspirationPoints);
   const unreadChatCount = useCampaignStore((s) => s.unreadChatCount);
@@ -161,17 +161,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onLogout }) => {
             </span>
           </div>
 
-          <span
-            title={wsConnected ? 'Соединение со столом активно' : 'Переподключение'}
-            className="inline-flex items-center gap-1.5 text-xs text-muted"
-          >
-            <span
-              className={`w-2 h-2 rounded-full ${
-                wsConnected ? 'bg-positive' : 'bg-warning'
-              }`}
-            />
-            <span>{wsConnected ? 'В сети' : 'Связь…'}</span>
-          </span>
+          <PresenceDot showLabel />
         </div>
 
         {/* Shared Inspiration Row */}

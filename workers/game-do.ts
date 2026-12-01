@@ -1,0 +1,381 @@
+import { DurableObject } from 'cloudflare:workers';
+import {
+  GAME_DEFAULT_COLORS,
+  GAME_PLAYER_IDS,
+  GAME_TICK_MS,
+  evaluateStep,
+  makeOccupancyCheck,
+  pulseOf,
+  sameCell,
+  spawnCellFor,
+  type GameCell,
+  type GameDir,
+  type GamePlayerId,
+} from '../src/lib/gameMap';
+import type {
+  GameDenyReason,
+  GamePlayerState,
+  GameServerMessage,
+} from '../src/lib/gameProtocol';
+
+/**
+ * GameRoom — один Durable Object на кампанию для секретной мини-игры «Комната».
+ *
+ * Ответственность:
+ *  • хранит позиции трёх кубиков в SQLite-хранилище DO (позиция живёт вечно);
+ *  • проверяет шаг: одна клетка, без диагоналей, одна попытка в минуту;
+ *  • не пускает двоих в одну клетку и на чужую точку возрождения;
+ *  • рассылает позиции всем подключённым (игроки видят друг друга);
+ *  • отдаёт каждому клиенту персональный снапшот: доступность шагов другого
+ *    игрока (стрелки) не утекает.
+ *
+ * DO однопоточный, а запись в storage мы всегда дожидаемся (input gates
+ * блокируют следующие события на время записи), поэтому два одновременных
+ * нажатия не могут поставить два кубика в одну клетку.
+ */
+
+export type GameRoomEnv = Record<string, never>;
+
+interface GameAttachment {
+  userId: number;
+  role: 'dm' | 'player';
+  playerId: GamePlayerId | null;
+  color: string;
+}
+
+interface StoredPlayer {
+  playerId: GamePlayerId;
+  userId: number | null;
+  color: string;
+  x: number;
+  y: number;
+  /** Тик, на котором игрок уже использовал шаг. */
+  lastMovePulse: number;
+}
+
+interface StoredGame {
+  version: 1;
+  players: Record<string, StoredPlayer>;
+}
+
+const STORAGE_KEY = 'game-state';
+
+function normalizeColor(raw: string | null, fallback: string): string {
+  if (!raw) return fallback;
+  return /^#[0-9a-fA-F]{3,8}$/.test(raw) ? raw : fallback;
+}
+
+function safeSend(ws: WebSocket, message: GameServerMessage): void {
+  try {
+    ws.send(JSON.stringify(message));
+  } catch {
+    /* сокет закрылся во время рассылки */
+  }
+}
+
+export class GameRoom extends DurableObject<GameRoomEnv> {
+  private players: Record<string, StoredPlayer> = {};
+  private loaded = false;
+  private loading: Promise<void> | null = null;
+
+  // ---------------------------------------------------------------- lifecycle
+
+  private ensureLoaded(): Promise<void> {
+    if (this.loaded) return Promise.resolve();
+    if (!this.loading) {
+      this.loading = this.load().finally(() => {
+        this.loaded = true;
+        this.loading = null;
+      });
+    }
+    return this.loading;
+  }
+
+  private async load(): Promise<void> {
+    const stored = await this.ctx.storage.get<StoredGame>(STORAGE_KEY);
+    let dirty = false;
+
+    if (stored?.players) {
+      this.players = stored.players;
+    } else {
+      this.players = {};
+      dirty = true;
+    }
+
+    // Три игрока существуют всегда — даже если ещё ни разу не заходили в комнату.
+    for (const pid of GAME_PLAYER_IDS) {
+      if (!this.players[pid]) {
+        const spawn = spawnCellFor(pid);
+        this.players[pid] = {
+          playerId: pid,
+          userId: null,
+          color: GAME_DEFAULT_COLORS[pid],
+          x: spawn.x,
+          y: spawn.y,
+          lastMovePulse: 0,
+        };
+        dirty = true;
+      }
+    }
+
+    if (dirty) await this.persist();
+  }
+
+  private async persist(): Promise<void> {
+    await this.ctx.storage.put<StoredGame>(STORAGE_KEY, {
+      version: 1,
+      players: this.players,
+    });
+  }
+
+  // ------------------------------------------------------------------- fetch
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('GameRoom Durable Object Active', { status: 200 });
+    }
+
+    await this.ensureLoaded();
+
+    const userId = Number.parseInt(url.searchParams.get('userId') || '0', 10);
+    if (!userId) return new Response('Forbidden', { status: 403 });
+
+    const rawPid = Number.parseInt(url.searchParams.get('playerId') || '', 10);
+    const playerId: GamePlayerId | null =
+      rawPid === 1 || rawPid === 2 || rawPid === 3 ? (rawPid as GamePlayerId) : null;
+    const role: 'dm' | 'player' = url.searchParams.get('role') === 'dm' ? 'dm' : 'player';
+    const fallback = playerId ? GAME_DEFAULT_COLORS[playerId] : '#7a8296';
+    const color = normalizeColor(url.searchParams.get('color'), fallback);
+
+    // Палитра всех игроков из D1: чтобы чужие кубики были нужного цвета даже
+    // когда владелец сейчас офлайн.
+    let paletteChanged = false;
+    const rawPalette = url.searchParams.get('palette');
+    if (rawPalette) {
+      try {
+        const palette = JSON.parse(rawPalette) as Record<string, string>;
+        for (const pid of GAME_PLAYER_IDS) {
+          const next = normalizeColor(palette[String(pid)] ?? null, this.players[pid].color);
+          if (next.toLowerCase() !== this.players[pid].color.toLowerCase()) {
+            this.players[pid].color = next;
+            paletteChanged = true;
+          }
+        }
+      } catch {
+        /* битую палитру игнорируем */
+      }
+    }
+
+    if (playerId) {
+      const me = this.players[playerId];
+      if (me.color.toLowerCase() !== color.toLowerCase()) {
+        me.color = color;
+        paletteChanged = true;
+      }
+      if (me.userId !== userId) {
+        me.userId = userId;
+        paletteChanged = true;
+      }
+    }
+
+    if (paletteChanged) await this.persist();
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    const attachment: GameAttachment = { userId, role, playerId, color };
+
+    this.ctx.acceptWebSocket(server, [`user:${userId}`]);
+    server.serializeAttachment(attachment);
+
+    const now = Date.now();
+    safeSend(server, {
+      type: 'sync',
+      payload: {
+        players: this.snapshotFor(attachment),
+        now,
+        pulse: pulseOf(now),
+        tickMs: GAME_TICK_MS,
+      },
+    });
+    this.broadcastPlayers();
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // -------------------------------------------------------------- WS handlers
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (typeof message !== 'string') return;
+    await this.ensureLoaded();
+
+    const attachment = ws.deserializeAttachment() as GameAttachment | null;
+    if (!attachment) return;
+
+    let parsed: { type?: string; payload?: { dir?: string } } = {};
+    try {
+      parsed = JSON.parse(message) as { type?: string; payload?: { dir?: string } };
+    } catch {
+      return;
+    }
+
+    if (parsed.type === 'ping') {
+      safeSend(ws, { type: 'pong', payload: { now: Date.now() } });
+      return;
+    }
+
+    if (parsed.type === 'hello') {
+      const now = Date.now();
+      safeSend(ws, {
+        type: 'sync',
+        payload: {
+          players: this.snapshotFor(attachment),
+          now,
+          pulse: pulseOf(now),
+          tickMs: GAME_TICK_MS,
+        },
+      });
+      return;
+    }
+
+    if (parsed.type === 'move') {
+      await this.handleMove(ws, attachment, parsed.payload?.dir);
+      return;
+    }
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    await this.ensureLoaded();
+    try {
+      ws.close();
+    } catch {
+      /* уже закрыт */
+    }
+    this.broadcastPlayers();
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.webSocketClose(ws);
+  }
+
+  // ------------------------------------------------------------------ helpers
+
+  private snapshotFor(attachment: GameAttachment | null): GamePlayerState[] {
+    const online = this.onlinePlayerIds();
+    return GAME_PLAYER_IDS.map((pid) => {
+      const p = this.players[pid];
+      return {
+        key: `p${pid}`,
+        playerId: pid,
+        color: p.color,
+        cell: { x: p.x, y: p.y },
+        // Чужая готовность к шагу клиенту не нужна и не отдаётся.
+        lastMovePulse: attachment?.playerId === pid ? p.lastMovePulse : 0,
+        online: online.has(pid),
+      };
+    });
+  }
+
+  private onlinePlayerIds(): Set<GamePlayerId> {
+    const online = new Set<GamePlayerId>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as GameAttachment | null;
+      if (att?.playerId) online.add(att.playerId);
+    }
+    return online;
+  }
+
+  private broadcastPlayers(): void {
+    const now = Date.now();
+    const pulse = pulseOf(now);
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as GameAttachment | null;
+      safeSend(ws, {
+        type: 'players',
+        payload: {
+          players: this.snapshotFor(att),
+          now,
+          pulse,
+          tickMs: GAME_TICK_MS,
+        },
+      });
+    }
+  }
+
+  private deny(ws: WebSocket, reason: GameDenyReason, retryAt?: number): void {
+    safeSend(ws, { type: 'denied', payload: retryAt ? { reason, retryAt } : { reason } });
+  }
+
+  // -------------------------------------------------------------------- move
+
+  private async handleMove(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    rawDir: string | undefined
+  ): Promise<void> {
+    const dir = rawDir as GameDir | undefined;
+    if (dir !== 'n' && dir !== 'e' && dir !== 's' && dir !== 'w') {
+      this.deny(ws, 'bad-message');
+      return;
+    }
+
+    const playerId = attachment.playerId;
+    if (!playerId) {
+      this.deny(ws, 'spectator');
+      return;
+    }
+
+    const me = this.players[playerId];
+    const now = Date.now();
+    const pulse = pulseOf(now);
+
+    if (me.lastMovePulse >= pulse) {
+      this.deny(ws, 'cooldown', (pulse + 1) * GAME_TICK_MS);
+      return;
+    }
+
+    const otherCells: Array<{ key: string; cell: GameCell }> = GAME_PLAYER_IDS.filter(
+      (pid) => pid !== playerId
+    ).map((pid) => ({
+      key: `p${pid}`,
+      cell: { x: this.players[pid].x, y: this.players[pid].y },
+    }));
+    const isOccupied = makeOccupancyCheck(otherCells, `p${playerId}`);
+
+    const from: GameCell = { x: me.x, y: me.y };
+    const outcome = evaluateStep(from, dir, playerId, isOccupied);
+
+    if (outcome.kind === 'blocked') {
+      this.deny(ws, outcome.reason);
+      return;
+    }
+
+    me.lastMovePulse = pulse;
+
+    if (outcome.kind === 'cross') {
+      const respawn = spawnCellFor(playerId);
+      me.x = respawn.x;
+      me.y = respawn.y;
+      await this.persist();
+      const payload = {
+        playerId,
+        color: me.color,
+        at: outcome.at,
+        respawn,
+        serverNow: now,
+      };
+      for (const socket of this.ctx.getWebSockets()) {
+        safeSend(socket, { type: 'shatter', payload });
+      }
+      this.broadcastPlayers();
+      return;
+    }
+
+    if (sameCell({ x: me.x, y: me.y }, outcome.cell)) return;
+    me.x = outcome.cell.x;
+    me.y = outcome.cell.y;
+    await this.persist();
+    this.broadcastPlayers();
+  }
+}

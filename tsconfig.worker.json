@@ -30,6 +30,8 @@
     "src/lib/push-events.ts",
     "src/lib/compendiumDb.ts",
     "src/lib/characterBuild.ts",
-    "src/lib/compendium.ts"
+    "src/lib/compendium.ts",
+    "src/lib/gameMap.ts",
+    "src/lib/gameProtocol.ts"
   ]
 }
