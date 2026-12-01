@@ -1174,6 +1174,113 @@ async function loadHomebrewClass(link) {
   };
 }
 
+/** Официальные классы: ключ приложения → страница dnd.su. */
+const OFFICIAL_CLASS_PAGES = {
+  barbarian: '/class/87-barbarian/',
+  bard: '/class/88-bard/',
+  cleric: '/class/89-cleric/',
+  druid: '/class/90-druid/',
+  fighter: '/class/91-fighter/',
+  monk: '/class/93-monk/',
+  paladin: '/class/94-paladin/',
+  ranger: '/class/97-ranger/',
+  rogue: '/class/99-rogue/',
+  sorcerer: '/class/101-sorcerer/',
+  warlock: '/class/104-warlock/',
+  wizard: '/class/105-wizard/',
+  artificer: '/class/137-artificer/',
+};
+
+/**
+ * Названия умений, которые заменяет опциональная особенность.
+ * На dnd.su это фраза вида «Это умение заменяет умения «Избранный враг» и
+ * «Исследователь природы»»; повелительное «Замените … на другой» заменой
+ * не считается.
+ */
+function parseReplaces(text) {
+  const names = [];
+  const add = (raw) => {
+    const value = collapse(String(raw ?? ''))
+      .replace(/[«»"]/g, '')
+      .replace(/[.,;:]+$/, '')
+      .trim();
+    if (value.length < 3 || value.length > 60) return;
+    if (/^(его|её|ее|их|это|этот|эту|другой|другое|другую|иное|иной)$/i.test(value)) return;
+    if (/^(умение|умения|умений|способность|особенность)$/i.test(value)) return;
+    if (!names.some((item) => item.toLowerCase() === value.toLowerCase())) names.push(value);
+  };
+
+  for (const sentence of collapse(text).split(/(?<=[.!?])\s+/)) {
+    if (!/заменя/i.test(sentence)) continue;
+    const quoted = [...sentence.matchAll(/«([^»]{3,60})»/g)].map((hit) => hit[1]);
+    if (quoted.length > 0) {
+      quoted.forEach(add);
+      continue;
+    }
+    const hit = sentence.match(
+      /заменя[а-яё]*\s+(?:собой\s+)?(?:умени[ея]\s+|способност[ьи]\s+)?([А-ЯЁ][^.!?;:]{2,50})/
+    );
+    if (hit) add(hit[1]);
+  }
+  return names;
+}
+
+/**
+ * Опциональные умения класса (Tasha): на dnd.su это разделы, у которых в
+ * подписи уровня стоит «опциональное умение <класса>». Многие из них пишут,
+ * какое умение заменяют, — это уходит в `replaces`.
+ */
+function collectOptionalFeatures(body) {
+  const collected = new Map();
+  for (const tag of ['h3', 'h4']) {
+    for (const section of headingSections(body, tag)) {
+      const plain = collapse(stripTags(section.body));
+      const head = plain.slice(0, 240);
+      if (!/опциональн[а-яё]*\s+умени/i.test(head)) continue;
+      if (isJunkFeatureName(section.title)) continue;
+      if (collected.has(section.title)) continue;
+      // Подпись уровня у таких умений часто сама говорит, что оно заменяет:
+      // «1-й уровень, опциональное умение следопыта, заменяющее умение
+      // «Исследователь природы»». Разбираем её до того, как отрезать.
+      const levelLine = plain.slice(0, 260);
+      const text = truncate(
+        plain.replace(/^\d{1,2}\s*[-–]?\s*[йя]\s*уровень[^.]*\.?\s*/i, '').trim(),
+        900
+      );
+      if (text.length < 20) continue;
+      const level = levelFromBody(section.body) ?? 1;
+      const replaces = [
+        ...parseReplaces(levelLine),
+        ...parseReplaces(text),
+      ].filter((name, index, list) => list.findIndex((item) => item.toLowerCase() === name.toLowerCase()) === index);
+      collected.set(section.title, {
+        name: section.title,
+        level: Math.max(1, Math.min(20, level)),
+        text,
+        replaces,
+      });
+    }
+  }
+  return [...collected.values()];
+}
+
+async function syncOfficialOptionals() {
+  console.log('→ опциональные умения классов (Tasha)');
+  const entries = [];
+  for (const [key, page] of Object.entries(OFFICIAL_CLASS_PAGES)) {
+    try {
+      const html = await fetchHtml(`${BASE}${page}`);
+      const body = extractBody(html);
+      const features = collectOptionalFeatures(body);
+      console.log(`  ${key}: ${features.length}`);
+      if (features.length > 0) entries.push({ key, name: key, features });
+    } catch (err) {
+      console.warn(`  ! ${key}: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+  return entries;
+}
+
 async function syncHomebrewClasses() {
   console.log('→ homebrew-классы: индекс /homebrew/class/');
   const links = await readIndex(
@@ -1212,8 +1319,11 @@ async function main() {
     ['backgrounds.json', syncBackgrounds],
     ['artifacts.json', syncArtifacts],
     ['homebrew-classes.json', syncHomebrewClasses],
+    ['class-optionals.json', syncOfficialOptionals],
   ];
   const ALIASES = {
+    optionals: 'class-optionals',
+    'class-optionals': 'class-optionals',
     items: 'artifacts',
     item: 'artifacts',
     artifact: 'artifacts',
@@ -1247,14 +1357,27 @@ async function main() {
       }
     }
     const payload =
-      file === 'homebrew-classes.json' ? { version: 1, classes: clean } : clean;
+      file === 'homebrew-classes.json'
+        ? { version: 1, classes: clean }
+        : file === 'class-optionals.json'
+          ? {
+              version: 1,
+              classes: Object.fromEntries(
+                clean.map((entry) => [entry.key, entry.features ?? []])
+              ),
+            }
+          : clean;
     await writeFile(path.join(OUT_DIR, file), `${JSON.stringify(payload, null, 1)}\n`, 'utf8');
     REPORT.totals = { ...(REPORT.totals ?? {}), [file]: clean.length };
     const withImages = clean.filter((entry) => entry.image).length;
     const withTraits = clean.filter((entry) => (entry.traits?.length ?? 0) > 0).length;
     console.log(`✓ ${file}: ${clean.length} записей, ${withImages} с картинкой, ${withTraits} с особенностями`);
     if (clean[0]) {
-      console.log(`  образец: ${JSON.stringify({ ...clean[0], description: `${clean[0].description.slice(0, 120)}…` })}`);
+      const sample = { ...clean[0] };
+      if (typeof sample.description === 'string') {
+        sample.description = `${sample.description.slice(0, 120)}…`;
+      }
+      console.log(`  образец: ${JSON.stringify(sample)}`);
     }
   }
   REPORT.finishedAt = new Date().toISOString();

@@ -104,6 +104,10 @@ export interface ClassFeature {
   name: string;
   text: string;
   choice?: ClassFeatureChoice;
+  /** Опциональное умение (Tasha): берётся по желанию игрока. */
+  optional?: boolean;
+  /** Названия умений, которые эта опция заменяет. */
+  replaces?: string[];
 }
 
 export interface SubclassData {
@@ -142,6 +146,8 @@ export interface ClassData {
   subclassTitle: string;
   resources: Array<{ name: string; text: string }>;
   features: ClassFeature[];
+  /** Опциональные умения класса (даются Мастером, берутся по желанию). */
+  optionals?: ClassFeature[];
   subclasses: SubclassData[];
   /** Класс с dnd.su из раздела Homebrew (не из официальных книг). */
   homebrew?: boolean;
@@ -218,6 +224,37 @@ async function loadHomebrewClasses(): Promise<ClassData[]> {
 }
 
 /** Полный справочник классов: официальные книги + homebrew с dnd.su. */
+/** Опциональные умения классов: { класс: [особенности] }. */
+export interface ClassOptionalsFile {
+  version: number;
+  classes: Record<string, ClassFeature[]>;
+}
+
+export async function loadClassOptionals(): Promise<Record<string, ClassFeature[]>> {
+  try {
+    const payload = await fetchStaticJsonWithFallback<ClassOptionalsFile>(
+      '/data/compendium/class-optionals.json',
+      'Не удалось загрузить опциональные умения'
+    );
+    return payload?.classes ?? {};
+  } catch {
+    // Файла может ещё не быть — это не ошибка: опциональные умения необязательны.
+    return {};
+  }
+}
+
+function withOptionals(classes: ClassData[], optionals: Record<string, ClassFeature[]>): ClassData[] {
+  return classes.map((cls) => {
+    const extra = optionals[cls.key];
+    if (!extra || extra.length === 0) return cls;
+    const known = new Set((cls.features ?? []).map((feature) => feature.name.toLowerCase()));
+    const list = extra
+      .filter((feature) => !known.has(feature.name.toLowerCase()))
+      .map((feature) => ({ ...feature, optional: true }));
+    return list.length > 0 ? { ...cls, optionals: list } : cls;
+  });
+}
+
 export function loadClassCompendium(): Promise<ClassCompendium> {
   if (!classCompendiumPromise) {
     classCompendiumPromise = Promise.all([
@@ -226,10 +263,11 @@ export function loadClassCompendium(): Promise<ClassCompendium> {
         'Не удалось загрузить классы'
       ),
       loadHomebrewClasses(),
+      loadClassOptionals(),
     ])
-      .then(([official, homebrew]) => ({
+      .then(([official, homebrew, optionals]) => ({
         ...official,
-        classes: [...official.classes, ...homebrew],
+        classes: withOptionals([...official.classes, ...homebrew], optionals),
       }))
       .catch((err) => {
         classCompendiumPromise = null;
