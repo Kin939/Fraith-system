@@ -12,10 +12,11 @@ export interface GamePlayerState {
   color: string;
   cell: GameCell;
   /**
-   * Тик, на котором игрок уже сходил. Чужие значения всегда приходят нулевыми:
-   * доступность шагов другого игрока не видна.
+   * Серверное время (мс), когда кубик снова сможет шагнуть; `0` — можно прямо
+   * сейчас. Считается от момента хода, поэтому таймер у каждого свой. Чужие
+   * значения всегда приходят нулевыми: готовность другого игрока не видна.
    */
-  lastMovePulse: number;
+  readyAt: number;
   /** Есть ли у игрока живое соединение. */
   online: boolean;
 }
@@ -24,8 +25,8 @@ export interface GameSnapshotPayload {
   players: GamePlayerState[];
   /** Серверное время (мс) — клиент считает смещение часов. */
   now: number;
-  pulse: number;
-  tickMs: number;
+  /** Длительность личного кулдауна шага. */
+  cooldownMs: number;
 }
 
 export interface GameShatterPayload {
@@ -43,12 +44,14 @@ export type GameDenyReason = 'cooldown' | 'wall' | 'occupied' | 'reserved' | 'sp
 export type GameClientMessage =
   | { type: 'hello' }
   | { type: 'ping' }
-  | { type: 'move'; payload: { dir: GameDir } };
+  | { type: 'move'; payload: { dir: GameDir } }
+  /** Мастер двигает чужой кубик: без кулдауна, но по тем же правилам клеток. */
+  | { type: 'dm-move'; payload: { playerId: GamePlayerId; dir: GameDir } };
 
 export type GameServerMessage =
   | { type: 'sync'; payload: GameSnapshotPayload }
   | { type: 'players'; payload: GameSnapshotPayload }
-  | { type: 'clock'; payload: { now: number; pulse: number } }
+  | { type: 'clock'; payload: { now: number } }
   | { type: 'shatter'; payload: GameShatterPayload }
   | { type: 'denied'; payload: { reason: GameDenyReason; retryAt?: number } }
   | { type: 'pong'; payload: { now: number } };

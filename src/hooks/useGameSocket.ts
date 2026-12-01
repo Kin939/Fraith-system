@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { GameDir } from '../lib/gameMap';
+import type { GameDir, GamePlayerId } from '../lib/gameMap';
 import type {
   GameDenyReason,
   GamePlayerState,
@@ -180,5 +180,12 @@ export function useGameSocket(enabled: boolean) {
     socket.send(JSON.stringify({ type: 'move', payload: { dir } }));
   }, []);
 
-  return { status, players, clockOffset, shatter, denied, sendMove };
+  /** Мастер двигает конкретный кубик — без ожидания (решает сервер). */
+  const sendDmMove = useCallback((playerId: GamePlayerId, dir: GameDir) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'dm-move', payload: { playerId, dir } }));
+  }, []);
+
+  return { status, players, clockOffset, shatter, denied, sendMove, sendDmMove };
 }

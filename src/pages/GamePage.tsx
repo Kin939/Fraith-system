@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import { GameRenderer } from '../components/game/gameRenderer';
 import { useGameSocket } from '../hooks/useGameSocket';
 import type { GameDir, GamePlayerId } from '../lib/gameMap';
@@ -16,7 +16,7 @@ import { useCampaignStore } from '../lib/store';
  */
 
 const DENY_TEXT: Record<GameDenyReason, string> = {
-  cooldown: 'Шаг уже сделан — следующий через минуту',
+  cooldown: 'Шаг ещё не вернулся — таймер идёт от прошлого хода',
   wall: 'Дальше пустота',
   occupied: 'Клетка занята',
   reserved: 'Это чужая точка возрождения',
@@ -31,12 +31,14 @@ export const GamePage: React.FC = () => {
   const isDm = user?.role === 'dm';
   const selfPlayerId = (user?.role === 'player' ? user.playerId : null) as GamePlayerId | null;
 
-  const { status, players, clockOffset, shatter, denied, sendMove } = useGameSocket(true);
+  const { status, players, clockOffset, shatter, denied, sendMove, sendDmMove } = useGameSocket(true);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<GameRenderer | null>(null);
   const sendMoveRef = useRef(sendMove);
   sendMoveRef.current = sendMove;
+  const sendDmMoveRef = useRef(sendDmMove);
+  sendDmMoveRef.current = sendDmMove;
 
   const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
   const [showHint, setShowHint] = useState(true);
@@ -51,7 +53,11 @@ export const GamePage: React.FC = () => {
       canvas,
       isDm,
       selfPlayerId,
-      onMove: (dir: GameDir) => sendMoveRef.current(dir),
+      // Игрок двигает свой кубик; мастер — тот, по чьей стрелке кликнул.
+      onMove: (dir: GameDir, playerId?: GamePlayerId) => {
+        if (playerId) sendDmMoveRef.current(playerId, dir);
+        else sendMoveRef.current(dir);
+      },
     });
     rendererRef.current = renderer;
     renderer.start();
@@ -122,14 +128,20 @@ export const GamePage: React.FC = () => {
     <div className="fixed inset-0 z-[120] bg-black select-none overflow-hidden">
       <canvas ref={canvasRef} className="absolute inset-0 w-full h-full block touch-none" />
 
-      {/* Выход: почти невидим, проявляется при наведении. */}
+      {/* Возврат в обычное меню: едва заметная стрелка, загорается под курсором. */}
       <button
         type="button"
         onClick={exit}
-        title="Выйти (Esc)"
-        className="absolute top-4 right-4 z-10 h-9 w-9 flex items-center justify-center border border-white/10 text-white/25 hover:text-white/80 hover:border-white/30 transition-colors"
+        title="Назад в меню (Esc)"
+        aria-label="Назад в меню"
+        className="group absolute top-4 left-4 z-10 flex h-10 w-10 items-center justify-center text-white/15 transition-all duration-300 hover:text-white focus-visible:text-white focus-visible:outline-none"
       >
-        <X className="w-4 h-4" strokeWidth={1.5} />
+        {/* Ореол загорается только под курсором. */}
+        <span className="pointer-events-none absolute inset-0 rounded-full bg-white/0 blur-md transition-colors duration-300 group-hover:bg-white/10" />
+        <ArrowLeft
+          className="h-5 w-5 transition-all duration-300 group-hover:drop-shadow-[0_0_10px_rgba(255,255,255,0.75)] group-hover:-translate-x-0.5"
+          strokeWidth={1.4}
+        />
       </button>
 
       {/* Подсказка на входе, затем гаснет. */}
@@ -139,7 +151,9 @@ export const GamePage: React.FC = () => {
         }`}
       >
         <div className="text-[11px] tracking-[0.18em] uppercase text-white/35">
-          {isDm ? 'ЛКМ — камера · колесо — масштаб · Esc — выход' : 'Одна стрелка в минуту · один шаг · Esc — выход'}
+          {isDm
+            ? 'ЛКМ — камера · колесо — масштаб · стрелка куба — шаг · Esc — выход'
+            : 'Один шаг в минуту · таймер идёт от прошлого хода · Esc — выход'}
         </div>
       </div>
 
