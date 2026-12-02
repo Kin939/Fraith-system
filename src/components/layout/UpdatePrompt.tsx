@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { BUILD_AT, BUILD_SHA } from '../../lib/buildInfo';
+import { reloadWithFreshAssets } from '../../lib/chunkRecovery';
 
 const CDN_MANIFEST_URLS = [
   'https://gcore.jsdelivr.net/gh/Kin939/Fraith-system@gh-pages/cdn-manifest.json',
@@ -57,6 +58,25 @@ async function fetchMainHead(): Promise<{ commit: string; at: number } | null> {
 }
 
 /**
+ * Сборка, которую сейчас отдаёт наш origin: тянем сам index.html мимо кэша и
+ * читаем зашитый в него тег `cdn-<sha>`. Это последний рубеж: jsDelivr и
+ * api.github.com в РФ часто недоступны, а origin — тот же хост, что и портал.
+ */
+async function fetchOriginBuild(): Promise<{ commit: string; at: number } | null> {
+  try {
+    const res = await fetch(`./?v=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const meta = html.match(/<meta\s+name="fraith-build"\s+content="([^"|]*)\|([^"]*)"/i);
+    if (meta) return { commit: meta[1].slice(0, 12), at: Date.parse(meta[2]) || 0 };
+    const tag = html.match(/cdn-([0-9a-f]{7,40})/i);
+    return tag ? { commit: tag[1], at: 0 } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Подсказка об обновлении.
  *
  * В РФ портал грузит бандл с CDN-зеркала, поэтому браузер может держать старый
@@ -73,17 +93,31 @@ export const UpdatePrompt: React.FC = () => {
     let cancelled = false;
     const builtAt = BUILD_AT ? Date.parse(BUILD_AT) : 0;
     const check = async () => {
-      const [cdn, head] = await Promise.all([fetchCdnBuild(), fetchMainHead()]);
+      const [cdn, head, origin] = await Promise.all([
+        fetchCdnBuild(),
+        fetchMainHead(),
+        fetchOriginBuild(),
+      ]);
       if (cancelled) return;
+      // Origin — самый честный сигнал: именно с него приходит index.html.
+      // Сравниваем по времени сборки, чтобы не предложить «обновление» на
+      // старую версию, если зеркало ушло вперёд.
+      const originNewer = Boolean(
+        origin &&
+          BUILD_SHA &&
+          !BUILD_SHA.startsWith(origin.commit) &&
+          origin.at > builtAt + 30_000
+      );
       // Сравниваем со сборкой по времени: устаревший кэш jsDelivr (gh-pages)
       // отдаёт манифест старше нашего — это не обновление.
       const candidates = [cdn?.commit, head?.commit].filter(
         (value): value is string => Boolean(value) && !BUILD_SHA.startsWith(value!)
       );
       const isNewer =
+        originNewer ||
         Boolean(cdn && cdn.builtAt > builtAt + 30_000) ||
         Boolean(head && head.at > builtAt + 30_000 && !BUILD_SHA.startsWith(head.commit));
-      setRemote(isNewer && candidates.length > 0 ? candidates[0] : null);
+      setRemote(isNewer ? (origin?.commit ?? candidates[0] ?? 'свежая') : null);
     };
 
     void check();
@@ -107,7 +141,7 @@ export const UpdatePrompt: React.FC = () => {
       </span>
       <button
         type="button"
-        onClick={() => window.location.reload()}
+        onClick={reloadWithFreshAssets}
         className="anime-btn-primary px-2.5 py-1 text-[11px] flex items-center gap-1"
       >
         <RefreshCw className="w-3 h-3" strokeWidth={1.75} /> Обновить

@@ -5,7 +5,7 @@ import { MentionNotifications } from './components/messenger/MentionNotification
 import { Sidebar } from './components/layout/Sidebar';
 import { TabBar } from './components/layout/TabBar';
 import { UpdatePrompt } from './components/layout/UpdatePrompt';
-import { isChunkLoadError, recoverFromChunkError, reloadPage } from './lib/chunkRecovery';
+import { isRecoverableSectionError, recoverFromChunkError, reloadPage } from './lib/chunkRecovery';
 import { lazyPage } from './lib/lazyPage';
 import { useAuth } from './hooks/useAuth';
 import { useWebSocket } from './hooks/useWebSocket';
@@ -15,45 +15,19 @@ import { clearChatDeepLink, parseChatDeepLink, readChatDeepLink } from './lib/de
 import { fetchPushStatus, getPermissionState, syncSubscription } from './lib/pushClient';
 import { LoginPage } from './pages/LoginPage';
 
-const CharacterPage = lazyPage(() =>
-  import('./pages/CharacterPage').then((m) => ({ default: m.CharacterPage }))
-);
-const QuestsPage = lazyPage(() =>
-  import('./pages/QuestsPage').then((m) => ({ default: m.QuestsPage }))
-);
-const BestiaryPage = lazyPage(() =>
-  import('./pages/BestiaryPage').then((m) => ({ default: m.BestiaryPage }))
-);
-const SpellsPage = lazyPage(() =>
-  import('./pages/SpellsPage').then((m) => ({ default: m.SpellsPage }))
-);
-const CompendiumPage = lazyPage<{ kind: CompendiumKind }>(() =>
-  import('./pages/CompendiumPage').then((m) => ({ default: m.CompendiumPage }))
-);
-const TalentsPage = lazyPage(() =>
-  import('./pages/TalentsPage').then((m) => ({ default: m.TalentsPage }))
-);
-const ConnectionsPage = lazyPage(() =>
-  import('./pages/ConnectionsPage').then((m) => ({ default: m.ConnectionsPage }))
-);
-const MessengerPage = lazyPage(() =>
-  import('./pages/MessengerPage').then((m) => ({ default: m.MessengerPage }))
-);
-const BoardPage = lazyPage(() =>
-  import('./pages/BoardPage').then((m) => ({ default: m.BoardPage }))
-);
-const CombatPage = lazyPage(() =>
-  import('./pages/CombatPage').then((m) => ({ default: m.CombatPage }))
-);
-const LiteraturePage = lazyPage(() =>
-  import('./pages/LiteraturePage').then((m) => ({ default: m.LiteraturePage }))
-);
-const DmPage = lazyPage(() =>
-  import('./pages/DmPage').then((m) => ({ default: m.DmPage }))
-);
-const GamePage = lazyPage(() =>
-  import('./pages/GamePage').then((m) => ({ default: m.GamePage }))
-);
+const CharacterPage = lazyPage(() => import('./pages/CharacterPage'), 'CharacterPage');
+const QuestsPage = lazyPage(() => import('./pages/QuestsPage'), 'QuestsPage');
+const BestiaryPage = lazyPage(() => import('./pages/BestiaryPage'), 'BestiaryPage');
+const SpellsPage = lazyPage(() => import('./pages/SpellsPage'), 'SpellsPage');
+const CompendiumPage = lazyPage<{ kind: CompendiumKind }>(() => import('./pages/CompendiumPage'), 'CompendiumPage');
+const TalentsPage = lazyPage(() => import('./pages/TalentsPage'), 'TalentsPage');
+const ConnectionsPage = lazyPage(() => import('./pages/ConnectionsPage'), 'ConnectionsPage');
+const MessengerPage = lazyPage(() => import('./pages/MessengerPage'), 'MessengerPage');
+const BoardPage = lazyPage(() => import('./pages/BoardPage'), 'BoardPage');
+const CombatPage = lazyPage(() => import('./pages/CombatPage'), 'CombatPage');
+const LiteraturePage = lazyPage(() => import('./pages/LiteraturePage'), 'LiteraturePage');
+const DmPage = lazyPage(() => import('./pages/DmPage'), 'DmPage');
+const GamePage = lazyPage(() => import('./pages/GamePage'), 'GamePage');
 
 class PageErrorBoundary extends React.Component<
   { resetKey: string; children: React.ReactNode },
@@ -72,14 +46,14 @@ class PageErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error) {
-    // Чанк раздела не приехал — «Повторить» не поможет: модуль не появится из
-    // воздуха. Пробуем перезагрузиться с другой базы ассетов (см. chunkRecovery).
-    if (isChunkLoadError(error)) recoverFromChunkError();
+    // Чанк раздела не приехал или приехал пустым — «Повторить» не поможет:
+    // модуль не появится из воздуха. Перезагружаемся начисто (см. chunkRecovery).
+    if (isRecoverableSectionError(error)) recoverFromChunkError();
   }
 
   render() {
     if (this.state.error) {
-      const chunkError = isChunkLoadError(this.state.error);
+      const chunkError = isRecoverableSectionError(this.state.error);
       return (
         <div className="glass-panel hud-cut p-8 text-center space-y-3 border border-negative/40 max-w-xl mx-auto my-8">
           <AlertTriangle className="w-5 h-5 text-negative mx-auto" strokeWidth={1.5} />

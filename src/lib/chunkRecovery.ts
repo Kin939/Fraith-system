@@ -33,6 +33,28 @@ type FraithBootWindow = Window & {
 
 type RecoveryState = { sha?: string; base?: string; reloads?: number };
 
+/**
+ * Раздел не приехал: чанк загрузился, но нужного экспорта в нём нет (или вместо
+ * модуля пришёл `undefined` — так Vite иногда отвечает, когда чанк не доехал).
+ * Это провал загрузки, а не баг страницы, поэтому такой раздел надо перезагрузить,
+ * а не показывать игроку техническую ошибку.
+ */
+export class SectionLoadError extends Error {
+  constructor(readonly section: string) {
+    super(`Раздел не загрузился (${section})`);
+    this.name = 'SectionLoadError';
+  }
+}
+
+/** Любая беда с ленивым разделом, после которой стоит перезагрузиться. */
+export function isRecoverableSectionError(error: unknown): boolean {
+  if (error instanceof SectionLoadError) return true;
+  if (error && typeof error === 'object' && (error as { name?: string }).name === 'SectionLoadError') {
+    return true;
+  }
+  return isChunkLoadError(error);
+}
+
 function bootWindow(): FraithBootWindow | null {
   return typeof window === 'undefined' ? null : (window as FraithBootWindow);
 }
@@ -125,13 +147,49 @@ export function recoverFromChunkError(): boolean {
 
   // Полезно в консоли: видно, что портал не «сломался», а чинится сам.
   console.warn('[fraith] раздел не загрузился, перезагружаю портал с базы', next);
-  window.location.reload();
+  navigateWithFreshHtml();
   return true;
+}
+
+/**
+ * Уйти на тот же адрес с новым `?v=`.
+ *
+ * `location.reload()` отдаёт тот же адрес, и браузер вправе взять документ из
+ * своего кэша — тогда после деплоя вкладка так и остаётся на старой сборке, а
+ * её чанков на сервере уже нет. Новый `?v=` — это другой запрос: HTML приходит
+ * свежий, и бутстрап в нём заново выбирает базу ассетов. Query и hash (deep
+ * link на чат) сохраняются.
+ */
+function navigateWithFreshHtml(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('v', `${BUILD_SHA || 'build'}-${Date.now()}`);
+    window.location.replace(url.toString());
+  } catch {
+    window.location.reload();
+  }
+}
+
+/**
+ * «Обновить» по кнопке: тот же переход начисто, но ещё и со снятой закреплённой
+ * базой — новая сборка имеет право заново выбрать зеркало и свои две попытки
+ * авто-восстановления.
+ */
+export function reloadWithFreshAssets(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem(ASSET_BASE_STORAGE_KEY);
+    sessionStorage.removeItem(RECOVERY_KEY);
+  } catch {
+    /* приватный режим — не беда */
+  }
+  navigateWithFreshHtml();
 }
 
 /** Жёсткая перезагрузка по кнопке — когда автопопытки кончились. */
 export function reloadPage(): void {
-  if (typeof window !== 'undefined') window.location.reload();
+  reloadWithFreshAssets();
 }
 
 /**

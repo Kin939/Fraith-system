@@ -1,4 +1,5 @@
 import type { GameTvEmotion, GameTvPhase } from '../../lib/gameProtocol';
+import { resolvePublicAssetUrl } from '../../lib/cdnAssets';
 import { TV_FACE_GEOMETRY, TV_FACE_METRICS, type TvFacePart } from './tvFaceArt';
 
 /**
@@ -83,21 +84,39 @@ export function setTvImageFactory(
   imageCache.clear();
 }
 
+/**
+ * Откуда брать картинку морды: сначала CDN-зеркало (в РФ Cloudflare режут на
+ * 16 КБ, а спрайты как раз мелкие), при ошибке — свой origin.
+ */
+function faceSources(src: string): string[] {
+  const originPath = `/${src}`;
+  const cdn = resolvePublicAssetUrl(src);
+  return cdn === originPath ? [originPath] : [cdn, originPath];
+}
+
 function facePart(name: string): TvImage | null {
   const src = `${artBase}${name}.png`;
   const cached = imageCache.get(src);
   if (cached) return cached.width > 0 ? cached : null;
   if (!createImage && typeof Image === 'undefined') return null;
-  let img: TvImage;
+
   if (createImage) {
-    img = createImage(src);
-  } else {
-    const browserImage = new Image();
-    browserImage.src = src;
-    img = browserImage as unknown as TvImage;
+    const injected = createImage(src);
+    imageCache.set(src, injected);
+    return injected.width > 0 ? injected : null;
   }
-  imageCache.set(src, img);
-  return img.width > 0 ? img : null;
+
+  const image = new Image();
+  const sources = faceSources(src);
+  let index = 0;
+  image.addEventListener('error', () => {
+    if (index + 1 >= sources.length) return;
+    index += 1;
+    image.src = sources[index];
+  });
+  image.src = sources[0];
+  imageCache.set(src, image as unknown as TvImage);
+  return null;
 }
 
 /** Насколько сильно глаза тянутся за курсором: чуть-чуть, но заметно. */
