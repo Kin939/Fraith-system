@@ -27,10 +27,22 @@ export interface GamePlayerState {
   present: boolean;
 }
 
-/** Эмоции телевизора — четыре квадрата на панели мастера. */
-export type GameTvEmotion = 'neutral' | 'sad' | 'happy' | 'angry';
+/**
+ * Эмоции телевизора — квадраты на панели мастера. `natural` — обычное лицо,
+ * остальные — из пака спрайтов: радость, грусть, злость, скепсис, подозрение
+ * и безумие. У каждой есть «говорящий» вариант с открытым ртом.
+ */
+export type GameTvEmotion = 'natural' | 'happy' | 'sad' | 'angry' | 'sceptic' | 'sus' | 'maniac';
 
-export const GAME_TV_EMOTIONS: GameTvEmotion[] = ['neutral', 'sad', 'happy', 'angry'];
+export const GAME_TV_EMOTIONS: GameTvEmotion[] = [
+  'natural',
+  'happy',
+  'sad',
+  'angry',
+  'sceptic',
+  'sus',
+  'maniac',
+];
 
 /**
  * Фазы телевизора:

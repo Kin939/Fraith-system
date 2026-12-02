@@ -41,28 +41,98 @@ const TV_TEXT_COLORS = ['#f4f8ff', '#ff5d5d', '#ffc857', '#7cf0a8', '#6cc8ff', '
 const PLAYER_CHAT_MAX_CHARS = 140;
 
 const EMOTION_LABEL: Record<GameTvEmotion, string> = {
-  neutral: 'Спокойно',
-  sad: 'Грусть',
+  natural: 'Спокойно',
   happy: 'Радость',
+  sad: 'Грусть',
   angry: 'Злость',
+  sceptic: 'Скепсис',
+  sus: 'Подозрение',
+  maniac: 'Безумие',
 };
 
-/** Маленькая морда телевизора для панели мастера: те же овальные глаза. */
+/**
+ * Мини-морда для панели мастера: те же формы, что на экране телевизора,
+ * только в SVG. Глаза без зрачков — как в паке спрайтов.
+ */
 const TvFaceIcon: React.FC<{ emotion: GameTvEmotion }> = ({ emotion }) => {
-  const tilt = emotion === 'angry' ? 12 : emotion === 'happy' ? -8 : emotion === 'sad' ? 8 : 0;
-  const mouth =
-    emotion === 'happy'
-      ? 'M5.4 13.4 Q10 17.2 14.6 13.4'
-      : emotion === 'sad'
-        ? 'M5.4 15.6 Q10 11.4 14.6 15.6'
-        : emotion === 'angry'
-          ? 'M5 14.4 L7.4 12.8 L9.6 14.4 L12 12.8 L14.4 14.4'
-          : 'M6.2 14 H13.8';
+  const eyes = (() => {
+    switch (emotion) {
+      case 'happy':
+        return (
+          <>
+            <path d="M4.4 9.6 V7.4 A2 2 0 0 1 8.4 7.4 V9.6 Q6.4 10.4 4.4 9.6 Z" fill="currentColor" stroke="none" />
+            <path d="M11.6 9.6 V7.4 A2 2 0 0 1 15.6 7.4 V9.6 Q13.6 10.4 11.6 9.6 Z" fill="currentColor" stroke="none" />
+          </>
+        );
+      case 'sad':
+        return (
+          <>
+            <path d="M6.4 4.2 C8.2 6 8.4 8.6 6.4 10 C4.4 8.6 4.6 6 6.4 4.2 Z" fill="currentColor" stroke="none" />
+            <path d="M13.6 4.2 C15.4 6 15.6 8.6 13.6 10 C11.6 8.6 11.8 6 13.6 4.2 Z" fill="currentColor" stroke="none" />
+          </>
+        );
+      case 'angry':
+        return (
+          <>
+            <path d="M7 4 L8.8 10 L5 9.4 Z" fill="currentColor" stroke="none" />
+            <path d="M13 4 L12.2 9.4 L15 10 Z" fill="currentColor" stroke="none" />
+          </>
+        );
+      case 'sceptic':
+        return (
+          <>
+            <path d="M4.4 7.6 H8.6 Q8.2 10.4 6.6 10.4 Q5 10.4 4.4 7.6 Z" fill="currentColor" stroke="none" />
+            <path d="M11.4 7.6 H15.6 Q15 10.4 13.4 10.4 Q11.8 10.4 11.4 7.6 Z" fill="currentColor" stroke="none" />
+          </>
+        );
+      case 'sus':
+        return (
+          <>
+            <ellipse cx="6.4" cy="7.4" rx="1.9" ry="2.6" fill="currentColor" stroke="none" />
+            <path d="M11.6 7.2 H15.6 Q15 10.2 13.6 10.2 Q12.2 10.2 11.6 7.2 Z" fill="currentColor" stroke="none" />
+          </>
+        );
+      case 'maniac':
+        return (
+          <>
+            <ellipse cx="6.5" cy="7.2" rx="1.1" ry="1.7" fill="currentColor" stroke="none" />
+            <ellipse cx="13.5" cy="7.2" rx="1.1" ry="1.7" fill="currentColor" stroke="none" />
+            <ellipse cx="6.5" cy="7.2" rx="2" ry="2.6" fill="none" stroke="currentColor" strokeWidth="0.9" />
+            <ellipse cx="13.5" cy="7.2" rx="2" ry="2.6" fill="none" stroke="currentColor" strokeWidth="0.9" />
+          </>
+        );
+      default:
+        return (
+          <>
+            <ellipse cx="6.5" cy="7.2" rx="1.9" ry="2.7" fill="currentColor" stroke="none" />
+            <ellipse cx="13.5" cy="7.2" rx="1.9" ry="2.7" fill="currentColor" stroke="none" />
+          </>
+        );
+    }
+  })();
+
+  const mouth = (() => {
+    switch (emotion) {
+      case 'happy':
+        return <path d="M5.4 13.2 Q10 16.8 14.6 13.2 Q10 15 5.4 13.2 Z" fill="currentColor" stroke="none" />;
+      case 'sad':
+        return <path d="M5.6 15.4 Q10 11.8 14.4 15.4 Q10 13.6 5.6 15.4 Z" fill="currentColor" stroke="none" />;
+      case 'angry':
+        return <path d="M4.6 15.6 Q10 12.6 15.4 15.6 Q10 14.2 4.6 15.6 Z" fill="currentColor" stroke="none" />;
+      case 'maniac':
+        return <path d="M3.6 13.6 Q10 19 16.4 13.6 Q10 16.2 3.6 13.6 Z" fill="currentColor" stroke="none" />;
+      case 'sceptic':
+      case 'sus':
+        return <path d="M7.4 14.6 H12.6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />;
+      default:
+        return <rect x="7" y="13.6" width="6" height="1.7" rx="0.85" fill="currentColor" stroke="none" />;
+    }
+  })();
+
   return (
-    <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={1.3} strokeLinecap="round">
-      <ellipse cx="7" cy="8.4" rx="1.5" ry="2.5" transform={`rotate(${-tilt} 7 8.4)`} fill="currentColor" fillOpacity={0.85} stroke="none" />
-      <ellipse cx="13" cy="8.4" rx="1.5" ry="2.5" transform={`rotate(${tilt} 13 8.4)`} fill="currentColor" fillOpacity={0.85} stroke="none" />
-      <path d={mouth} />
+    <svg viewBox="0 0 20 20" className="h-5 w-5">
+      {eyes}
+      {mouth}
     </svg>
   );
 };
@@ -538,7 +608,7 @@ export const GamePage: React.FC = () => {
         </div>
       )}
 
-      {/* Панель мастера: четыре эмоции и крестик освобождения контроля справа. */}
+      {/* Панель мастера: семь морд из пака и крестик освобождения контроля справа. */}
       {isDm && (
         <div
           className={`absolute bottom-10 left-1/2 z-20 -translate-x-1/2 transition-all duration-500 ${
@@ -547,7 +617,7 @@ export const GamePage: React.FC = () => {
         >
           <div className="flex items-center gap-1.5 border border-white/15 bg-black/70 p-1.5 backdrop-blur-sm">
             {GAME_TV_EMOTIONS.map((emotion) => {
-              const active = (tv?.emotion ?? 'neutral') === emotion;
+              const active = (tv?.emotion ?? 'natural') === emotion;
               return (
                 <button
                   key={emotion}

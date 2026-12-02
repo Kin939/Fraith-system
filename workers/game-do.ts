@@ -23,6 +23,7 @@ import {
   type GameDir,
   type GamePlayerId,
 } from '../src/lib/gameMap';
+import { GAME_TV_EMOTIONS } from '../src/lib/gameProtocol';
 import type {
   GameChatEntry,
   GameDenyReason,
@@ -93,13 +94,13 @@ interface StoredGame {
 const TV_DEFAULT: StoredTv = {
   phase: 'off',
   phaseAt: 0,
-  emotion: 'neutral',
+  emotion: 'natural',
   lookX: 0,
   lookY: 0,
   message: null,
 };
 
-const TV_EMOTIONS: GameTvEmotion[] = ['neutral', 'sad', 'happy', 'angry'];
+const TV_EMOTIONS: GameTvEmotion[] = GAME_TV_EMOTIONS;
 /** Палитра, которой мастер красит выделенные куски текста. */
 const TV_TEXT_COLORS = ['#f4f8ff', '#ff5d5d', '#ffc857', '#7cf0a8', '#6cc8ff', '#c9a6ff'];
 const TV_MAX_RUNS = 48;
@@ -320,6 +321,8 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       if (attachment.visible !== visible) {
         ws.serializeAttachment({ ...attachment, visible });
         this.broadcastPlayers();
+        // Мастер ушёл с вкладки — телевизор остаётся без хозяина и засыпает.
+        if (!visible && attachment.role === 'dm') await this.sleepTv();
       }
       return;
     }
@@ -393,6 +396,15 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       this.deny(ws, 'spectator');
       return;
     }
+    await this.sleepTv();
+  }
+
+  /**
+   * Телевизор засыпает сам, если мастер ушёл: свернул вкладку комнаты,
+   * закрыл её или потерял соединение. Существо не должно говорить в пустоту.
+   */
+  private async sleepTv(): Promise<void> {
+    if (this.tv.phase === 'off') return;
     const now = Date.now();
     this.tv.phase = 'sleeping';
     this.tv.phaseAt = now;
@@ -559,11 +571,14 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
   async webSocketClose(ws: WebSocket): Promise<void> {
     await this.ensureLoaded();
+    const attachment = ws.deserializeAttachment() as GameAttachment | null;
     try {
       ws.close();
     } catch {
       /* уже закрыт */
     }
+    // Мастер закрыл вкладку — телевизор за ним не идёт, он остаётся один.
+    if (attachment?.role === 'dm') await this.sleepTv();
     this.broadcastPlayers();
   }
 

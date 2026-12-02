@@ -9,9 +9,11 @@ import {
   GAME_SPAWNS,
   GAME_STEP_COOLDOWN_MS,
   GAME_TV_CENTER,
+  GAME_TV_MOUTH_FRAME_MS,
   GAME_TV_RECT,
   GAME_TV_TYPE_MS,
   GAME_TV_WAKE_MS,
+  GAME_VISION_RADIUS,
   GAME_WORLD,
   cellCenter,
   evaluateStep,
@@ -34,6 +36,7 @@ import type {
   GameTextRun,
   GameTvEmotion,
   GameTvMessage,
+  GameTvPhase,
   GameTvState,
 } from '../../lib/gameProtocol';
 import { drawTelevision } from './tvView';
@@ -222,7 +225,12 @@ export class GameRenderer {
   private tvLook = { x: 0, y: 0 };
   /** 0 — спит (шум), 1 — проснулся. */
   private tvAwake = 0;
-  private tvMouth = 0;
+  /** Кадр рта: в Undertale спрайт не «плывёт», а переключается. */
+  private tvMouthOpen = false;
+  /** Фаза и прогресс перехода — для глифов «включение/выключение». */
+  private tvPhase: GameTvPhase = 'off';
+  private tvProgress = 0;
+  /** Дрожь текста у злой морды. */
   private tvFury = 0;
   private tvHover = false;
   private tvLookSentAt = 0;
@@ -237,6 +245,8 @@ export class GameRenderer {
   private fogKey = '';
 
   private resizeObserver: ResizeObserver | null = null;
+  /** Маска тумана в низком разрешении: растягивается — значит, края мягкие. */
+  private fogCanvas: HTMLCanvasElement | null = null;
 
   constructor(options: GameRendererOptions) {
     this.canvas = options.canvas;
@@ -414,7 +424,9 @@ export class GameRenderer {
    */
   private updateFog(): void {
     const me = this.selfView();
-    const key = this.isDm || !me ? 'dm' : `${me.playerId}:${me.cell.x}:${me.cell.y}`;
+    // Открытые ворота открывают и обзор: видно узкий проход, а за ним коридор.
+    const gate = this.gateOpen;
+    const key = this.isDm || !me ? 'dm' : `${me.playerId}:${me.cell.x}:${me.cell.y}:${gate ? 1 : 0}`;
     if (key === this.fogKey) return;
     this.fogKey = key;
 
@@ -423,7 +435,7 @@ export class GameRenderer {
       return;
     }
 
-    this.visibleCells = visionFrom(me.cell);
+    this.visibleCells = visionFrom(me.cell, GAME_VISION_RADIUS, gate);
     let grown = false;
     for (const cell of this.visibleCells) {
       if (!this.exploredCells.has(cell)) {
@@ -432,6 +444,69 @@ export class GameRenderer {
       }
     }
     if (grown) this.persistExplored();
+  }
+
+  /**
+   * Туман рисуется маской: тёмный слой во весь экран с «дырами» там, где
+   * игроку видно. Маска считается в низком разрешении и растягивается с
+   * размытием, поэтому границы получаются мягкими, а не рублеными по клеткам.
+   * Свой куб всегда в центре дыры; телевизор и надписи идут поверх тумана.
+   */
+  private drawFog(): void {
+    if (this.isDm || this.selfPlayerId === null) return;
+    if (this.visibleCells.size === 0 && this.exploredCells.size === 0) return;
+
+    const scale = 0.25;
+    const fw = Math.max(8, Math.round(this.width * scale));
+    const fh = Math.max(8, Math.round(this.height * scale));
+    if (!this.fogCanvas) this.fogCanvas = document.createElement('canvas');
+    if (this.fogCanvas.width !== fw || this.fogCanvas.height !== fh) {
+      this.fogCanvas.width = fw;
+      this.fogCanvas.height = fh;
+    }
+    const fctx = this.fogCanvas.getContext('2d');
+    if (!fctx) return;
+
+    const size = this.cell * this.zoom;
+    const cellPx = size * scale;
+
+    fctx.setTransform(1, 0, 0, 1, 0, 0);
+    fctx.globalCompositeOperation = 'source-over';
+    fctx.clearRect(0, 0, fw, fh);
+    fctx.fillStyle = '#000000';
+    fctx.fillRect(0, 0, fw, fh);
+
+    // Дырки: сначала память (чёрный слой редеет, но не исчезает)…
+    fctx.globalCompositeOperation = 'destination-out';
+    fctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+    for (const key of this.exploredCells) {
+      if (this.visibleCells.has(key)) continue;
+      const [cx, cy] = key.split(':').map(Number);
+      const sx = this.screenX(cx) * scale;
+      const sy = this.screenY(cy) * scale;
+      if (sx > fw || sy > fh || sx + cellPx < 0 || sy + cellPx < 0) continue;
+      fctx.fillRect(sx, sy, cellPx, cellPx);
+    }
+
+    // …затем то, что видно прямо сейчас — полная дыра.
+    fctx.fillStyle = '#000000';
+    for (const key of this.visibleCells) {
+      const [cx, cy] = key.split(':').map(Number);
+      const sx = this.screenX(cx) * scale;
+      const sy = this.screenY(cy) * scale;
+      if (sx > fw || sy > fh || sx + cellPx < 0 || sy + cellPx < 0) continue;
+      fctx.fillRect(sx, sy, cellPx, cellPx);
+    }
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    // Размытие доводит маску до «сферы»: углов клеток не видно вовсе.
+    ctx.filter = `blur(${Math.max(3, size * 0.13)}px)`;
+    ctx.drawImage(this.fogCanvas, 0, 0, this.width, this.height);
+    ctx.filter = 'none';
+    ctx.restore();
   }
 
   /** 1 — клетку видно сейчас, 0.22 — видели раньше, 0 — не видели никогда. */
@@ -832,7 +907,8 @@ export class GameRenderer {
     const tv = this.tv;
     if (!tv) {
       this.tvAwake += (0 - this.tvAwake) * (1 - Math.pow(0.0005, dt));
-      this.tvMouth = Math.max(0, this.tvMouth - dt * 6);
+      this.tvMouthOpen = false;
+      this.tvFury += (0 - this.tvFury) * (1 - Math.pow(0.002, dt));
       return;
     }
 
@@ -854,9 +930,12 @@ export class GameRenderer {
     const typing = message ? this.tvTyped(message) : 0;
     const speaking = Boolean(message) && typing < (message?.chars ?? 0);
 
-    // Рот: пока говорят — открывается на каждом слоге, иначе тихо дышит.
-    const mouthTarget = speaking ? 0.45 + 0.45 * Math.abs(Math.sin(now / 92)) : 0;
-    this.tvMouth += (mouthTarget - this.tvMouth) * (1 - Math.pow(0.0000001, dt));
+    // Рот как в Undertale: пока печатается сообщение, картинка перескакивает
+    // между закрытым и открытым ртом кадр раз в 130 мс. В покое рот закрыт —
+    // никакого случайного «дыхания».
+    this.tvMouthOpen = speaking && Math.floor(now / GAME_TV_MOUTH_FRAME_MS) % 2 === 0;
+    this.tvPhase = tv.phase;
+    this.tvProgress = tv.phase === 'waking' || tv.phase === 'sleeping' ? wakeProgress : 0;
 
     const furyTarget = tv.emotion === 'angry' && this.tvAwake > 0.4 ? 1 : 0;
     this.tvFury += (furyTarget - this.tvFury) * (1 - Math.pow(0.002, dt));
@@ -937,12 +1016,15 @@ export class GameRenderer {
     this.drawGrid();
     this.drawSpawnPads();
     this.drawPlates(time);
-    this.drawTv(time, nowMs);
     this.drawBarrier(time, nowMs);
     this.drawComets(nowMs);
     this.drawShards();
     this.drawPlayers(time, nowMs);
     this.drawArrows(time);
+    // Туман — мягкой маской поверх мира: он гасит всё, что игрок не видит,
+    // но не трогает ни телевизор, ни надписи, ни реплики.
+    this.drawFog();
+    this.drawTv(time, nowMs);
     this.drawFlash();
     this.drawDeathLabels(nowMs);
     this.drawChats();
@@ -1223,12 +1305,13 @@ export class GameRenderer {
       w: rect.w,
       h: rect.h,
       awake: clamp(this.tvAwake, 0, 1),
-      mouth: clamp(this.tvMouth, 0, 1),
-      blink: this.tvBlink(nowMs),
+      phase: this.tvPhase,
+      progress: clamp(this.tvProgress, 0, 1),
       emotion: this.tv.emotion,
+      mouthOpen: this.tvMouthOpen,
+      blink: this.tvBlink(nowMs),
       look: this.tvLook,
       time,
-      fury: clamp(this.tvFury, 0, 1),
     });
 
     // Мастеру подсказка: корпус, который можно взять под контроль, подсвечен.
@@ -1309,7 +1392,8 @@ export class GameRenderer {
   private layoutRuns(
     runs: GameTextRun[],
     typed: number,
-    maxWidth: number
+    maxWidth: number,
+    tracking = 0
   ): Array<{ segments: Array<{ text: string; color: string }>; width: number }> {
     const ctx = this.ctx;
     const lines: Array<{ segments: Array<{ text: string; color: string }>; width: number }> = [];
@@ -1327,7 +1411,7 @@ export class GameRenderer {
         const take = Math.min(token.length, remaining);
         remaining -= take;
         let text = token.slice(0, take);
-        let width = ctx.measureText(text).width;
+        let width = ctx.measureText(text).width + tracking * text.length;
 
         if (current.width + width > maxWidth && current.segments.length > 0) {
           lines.push(current);
@@ -1339,7 +1423,7 @@ export class GameRenderer {
           let cut = text.length;
           while (cut > 1 && ctx.measureText(text.slice(0, cut)).width > maxWidth) cut -= 1;
           const head = text.slice(0, cut);
-          const headWidth = ctx.measureText(head).width;
+          const headWidth = ctx.measureText(head).width + tracking * head.length;
           const last = current.segments[current.segments.length - 1];
           if (last && last.color === run.color) last.text += head;
           else current.segments.push({ text: head, color: run.color });
@@ -1347,7 +1431,7 @@ export class GameRenderer {
           lines.push(current);
           current = { segments: [], width: 0 };
           text = text.slice(cut);
-          width = ctx.measureText(text).width;
+          width = ctx.measureText(text).width + tracking * text.length;
         }
         // Пробел в начале строки не рисуем — иначе текст уезжает от края.
         if (current.segments.length === 0 && text.trim() === '') continue;
@@ -1418,12 +1502,15 @@ export class GameRenderer {
       blockEdge = this.width - margin;
     }
 
+    // Шрифт и начертание — как у надписи «Доступ / заблокирован»: та же
+    // гарнитура, вес 500 и разрядка, поэтому буквы выглядят так же гладко.
+    const tracking = size * 0.12;
     ctx.save();
-    ctx.font = `400 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+    ctx.font = `500 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
 
-    const lines = this.layoutRuns(message.runs, typed, blockWidth);
+    const lines = this.layoutRuns(message.runs, typed, blockWidth, tracking);
     const total = lines.length * lineHeight;
     const top = clamp(
       tvRect.y + tvRect.h / 2 - total / 2 + size,
@@ -1441,11 +1528,15 @@ export class GameRenderer {
 
       for (const segment of line.segments) {
         ctx.globalAlpha = alpha;
-        ctx.fillStyle = segment.color;
-        ctx.shadowColor = shake > 0.05 ? 'rgba(255, 60, 60, 0.35)' : 'rgba(0, 0, 0, 0.9)';
-        ctx.shadowBlur = shake > 0.05 ? 14 : 8;
-        ctx.fillText(segment.text, x, y);
-        x += ctx.measureText(segment.text).width;
+        // По букве, как в надписи о смерти: разрядка и мягкое свечение дают
+        // ту же гладкость контура.
+        for (const char of segment.text) {
+          ctx.fillStyle = segment.color;
+          ctx.shadowColor = shake > 0.05 ? 'rgba(255, 70, 74, 0.55)' : this.withAlpha(segment.color, 0.5);
+          ctx.shadowBlur = size * (shake > 0.05 ? 0.7 : 0.45);
+          ctx.fillText(char, x, y);
+          x += ctx.measureText(char).width + tracking;
+        }
       }
 
       // Курсор печати — маленький мигающий блок в конце последней строки.
@@ -1455,7 +1546,7 @@ export class GameRenderer {
           ctx.globalAlpha = alpha * 0.8;
           ctx.fillStyle = 'rgba(245, 248, 255, 0.85)';
           ctx.shadowBlur = 0;
-          ctx.fillRect(x + 2, y - size * 0.62, size * 0.34, size * 0.72);
+          ctx.fillRect(x + tracking * 0.5, y - size * 0.62, size * 0.34, size * 0.72);
         }
       }
     });
