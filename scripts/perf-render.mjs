@@ -171,6 +171,16 @@ try {
     renderer.render(i * 0.016, i * 16);
   }
 
+  // Вспышка вселения и прыжок тока между предметами: в тяжёлом кадре должно
+  // быть и то, и другое — переключение кубик → телевизор даёт разряд.
+  if (effectMode) {
+    if (typeof renderer.spawnPossession === 'function') {
+      renderer.spawnPossession(12.5, 0.45, '#f3c08a');
+      renderer.spawnPossession(9.59, -0.59, '#cfd9e8', { w: 1.78, h: 0.94 });
+    }
+    renderer.possessions = renderer.possessions.slice(-1);
+  }
+
   counters.clear();
   const started = process.hrtime.bigint();
   for (let i = 0; i < FRAMES; i += 1) {
@@ -182,6 +192,8 @@ try {
       renderer.possessions = [];
       renderer.spawnPossession(12.5, 0.45, '#f3c08a');
       renderer.possessions[0].startedAt = 1000 + i * 16 - 320;
+      // Прыжок тока держим в полёте: он живёт меньше вспышки.
+      for (const link of renderer.possessionLinks ?? []) link.startedAt = 1000 + i * 16 - 210;
     }
     renderer.update?.(1 / 60, 1000 + i * 16);
     renderer.render(1000 + i * 0.016, 1000 + i * 16);

@@ -70,6 +70,14 @@ export { setTvImageFactory } from './tvView';
 const DM_CUBE_DIM = 0.62;
 /** Сколько живёт электричество вселения. */
 const POSSESSION_MS = 1100;
+/**
+ * Размер кубика в клетках (`size = cell * 0.666`). Эффект вселения всегда
+ * берёт размер у самого предмета, поэтому у телевизора он свой — широкий.
+ */
+const POSSESSION_CUBE_SIZE = { w: 0.666, h: 0.666 };
+/** Прыжок тока между предметами: сколько он живёт и сколько помним «прошлый». */
+const POSSESSION_LINK_MS = 560;
+const POSSESSION_LINK_GRACE_MS = 900;
 
 export interface GameRendererOptions {
   canvas: HTMLCanvasElement;
@@ -229,8 +237,31 @@ export class GameRenderer {
   private deaths = new Map<string, DeathAnim>();
   /** Последний ход мастера по каждому кубу — защита от спама кликом. */
   private dmStepAt = new Map<GameCubeId, number>();
-  /** Электричество вселения: вспышки вокруг кубика, в который вошёл мастер. */
-  private possessions: Array<{ x: number; y: number; color: string; sizeScale: number; startedAt: number; seed: number }> = [];
+  /**
+   * Электричество вселения: вспышки вокруг предмета, в который вошёл мастер.
+   * `size` — размер самого предмета в клетках: эффект копирует его, поэтому
+   * кубик и телевизор получают разные полотна.
+   */
+  private possessions: Array<{
+    x: number;
+    y: number;
+    color: string;
+    size: { w: number; h: number };
+    startedAt: number;
+    seed: number;
+  }> = [];
+  /** Прыжок тока от предмета к предмету при переключении без отпускания. */
+  private possessionLinks: Array<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    color: string;
+    startedAt: number;
+    seed: number;
+  }> = [];
+  /** Предмет, в котором сейчас мастер: от него считается прыжок тока. */
+  private possessionOwner: { x: number; y: number; color: string; active: boolean; changedAt: number } | null = null;
   /** Полотно разряда: маленький квадрат под эффект, собирается аддитивно. */
   private possessionCanvas: HTMLCanvasElement | null = null;
   /**
@@ -393,9 +424,12 @@ export class GameRenderer {
       // Вселение мастера: ток втягивается в кубик. Отпускание контроля — без
       // эффекта: кубик просто гаснет обратно в «спящий», лишней вспышки нет.
       if (player.dmCube && player.controlled === true && !existing.controlled) {
-        this.spawnPossession(existing.x, existing.y, player.color);
+        this.spawnPossession(existing.x, existing.y, player.color, POSSESSION_CUBE_SIZE);
         // Кубик остаётся тёмным, пока в него не войдёт ток.
         this.cubeWakeAt = performance.now() + 120;
+      }
+      if (player.dmCube && player.controlled !== true && existing.controlled) {
+        this.releasePossessionOwner(existing.x, existing.y);
       }
 
       existing.color = player.color;
@@ -434,8 +468,14 @@ export class GameRenderer {
     const previous = this.tv?.phase;
     this.tv = state;
     // Мастер вселился в телевизор — та же электрическая вспышка, что и у кубика.
+    if (state && (state.phase === 'sleeping' || state.phase === 'off')) {
+      this.releasePossessionOwner(GAME_TV_CENTER.x, GAME_TV_CENTER.y);
+    }
     if (state && previous !== 'waking' && state.phase === 'waking') {
-      this.spawnPossession(GAME_TV_CENTER.x, GAME_TV_CENTER.y, '#cfd9e8', 2);
+      this.spawnPossession(GAME_TV_CENTER.x, GAME_TV_CENTER.y, '#cfd9e8', {
+        w: GAME_TV_RECT.w,
+        h: GAME_TV_RECT.h,
+      });
     }
   }
 
@@ -2574,19 +2614,39 @@ export class GameRenderer {
    * прилёт тока: жилы снаружи втягиваются в объект, разряды ползут по его грани
    * и в конце защёлкиваются контуром.
    *
-   * Круглых волн и симметричных колец здесь нет намеренно: кубик квадратный, и
-   * вся сцена привязана к его граням. Собирается всё на отдельном маленьком
-   * полотне аддитивно, поэтому свет складывается без полноэкранного размытия.
-   *
-   * `sizeScale` — во сколько раз сцена больше кубика (у телевизора экран шире).
+   * Круглых волн и симметричных колец здесь нет намеренно: вся сцена привязана
+   * к рёбрам предмета. Размер берётся у самого предмета (`size` в клетках), а не
+   * из «универсального радиуса»: кубик — 0.666×0.666, телевизор — свой
+   * прямоугольник. Поэтому эффект всегда обтекает то, во что вселились.
    */
-  spawnPossession(x: number, y: number, color: string, sizeScale = 1): void {
+  spawnPossession(x: number, y: number, color: string, size: { w: number; h: number } = POSSESSION_CUBE_SIZE): void {
+    const now = performance.now();
+    const owner = this.possessionOwner;
+    // Переключение без отпускания: мастер держал один предмет и взял другой —
+    // от старого к новому проскакивает быстрый разряд (см. drawPossessionLinks).
+    if (owner && (owner.active || now - owner.changedAt < POSSESSION_LINK_GRACE_MS)) {
+      const gap = Math.hypot(x - owner.x, y - owner.y);
+      if (gap > 0.6) {
+        this.possessionLinks.push({
+          x1: owner.x,
+          y1: owner.y,
+          x2: x,
+          y2: y,
+          color: owner.color,
+          startedAt: now,
+          seed: Math.random() * 100,
+        });
+        if (this.possessionLinks.length > 4) this.possessionLinks.shift();
+      }
+    }
+    this.possessionOwner = { x, y, color, active: true, changedAt: now };
+
     this.possessions.push({
       x,
       y,
       color,
-      sizeScale,
-      startedAt: performance.now(),
+      size: { w: size.w, h: size.h },
+      startedAt: now,
       seed: Math.random() * 100,
     });
     if (this.possessions.length > 6) this.possessions.shift();
@@ -2594,7 +2654,16 @@ export class GameRenderer {
     this.flash = Math.max(this.flash, 0.08);
   }
 
+  /** Контроль отпущен: эффекта нет, но помним, что предмет больше не под током. */
+  private releasePossessionOwner(x: number, y: number): void {
+    const owner = this.possessionOwner;
+    if (!owner) return;
+    if (Math.hypot(x - owner.x, y - owner.y) > 0.6) return;
+    this.possessionOwner = { ...owner, active: false, changedAt: performance.now() };
+  }
+
   private drawPossessions(now: number): void {
+    this.drawPossessionLinks(now);
     if (this.possessions.length === 0) return;
     const ctx = this.ctx;
     const cellPx = this.cell * this.zoom;
@@ -2606,8 +2675,12 @@ export class GameRenderer {
 
       const sx = this.screenX(burst.x);
       const sy = this.screenY(burst.y);
-      // Полотно заметно больше кубика: жилы приходят снаружи.
-      const reach = cellPx * 1.15 * burst.sizeScale;
+      // Полотно заметно больше предмета: жилы приходят снаружи. Запас
+      // фиксированный, поэтому широкий телевизор получает широкое полотно,
+      // а кубик — маленькое.
+      const halfW = (cellPx * burst.size.w) / 2;
+      const halfH = (cellPx * burst.size.h) / 2;
+      const reach = Math.max(halfW, halfH) + cellPx * 0.8;
       const px = Math.max(48, Math.ceil(reach * 2 * this.dpr));
 
       if (!this.possessionCanvas) this.possessionCanvas = document.createElement('canvas');
@@ -2650,12 +2723,154 @@ export class GameRenderer {
   }
 
   /**
+   * Прыжок тока между предметами. Мастер может, не отпуская контроль, взять
+   * другой предмет — тогда от старого к новому проскакивает быстрый разряд:
+   * не сплошная линия, а ломаная с тающим хвостом, которая за доли секунды
+   * добегает до цели и вспыхивает на ней.
+   *
+   * Рисуется сразу в экранных координатах (а не на маленьком полотне): прыжок
+   * идёт через полкомнаты, и ореол ему не нужен.
+   */
+  private drawPossessionLinks(now: number): void {
+    if (this.possessionLinks.length === 0) return;
+    const ctx = this.ctx;
+    const cellPx = this.cell * this.zoom;
+
+    for (const link of this.possessionLinks) {
+      const elapsed = now - link.startedAt;
+      const t = clamp(elapsed / POSSESSION_LINK_MS, 0, 1);
+      if (t >= 1) continue;
+
+      const x1 = this.screenX(link.x1);
+      const y1 = this.screenY(link.y1);
+      const x2 = this.screenX(link.x2);
+      const y2 = this.screenY(link.y2);
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len = Math.hypot(dx, dy);
+      if (len < cellPx * 0.5) continue;
+      const angle = Math.atan2(dy, dx);
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+
+      // Голова добегает за первые ~55% времени, дальше висит на цели и тает.
+      const headK = t < 0.55 ? t / 0.55 : 1;
+      const head = len * headK * headK * (3 - 2 * headK) * 1.02;
+      const tail = Math.min(len * 0.62, cellPx * 2.6) * (1 - 0.2 * headK);
+      const fade = t < 0.55 ? 1 : clamp(1 - (t - 0.55) / 0.45, 0, 1);
+      if (fade <= 0.01) continue;
+
+      const crackle = Math.floor(elapsed / 32);
+      const segments = 10;
+      const jitter = cellPx * 0.2;
+      // Ломаная: излом резкий, к предметам ток идёт ровнее.
+      const trace = (amplitude: number, salt: number) => {
+        ctx.beginPath();
+        for (let i = 0; i <= segments; i += 1) {
+          const k = i / segments;
+          const along = head - tail * k;
+          const spread = amplitude * (0.3 + 0.7 * Math.sin(Math.PI * Math.min(1, k * 1.05)));
+          const wobble = (hash01(link.seed + salt + i * 3.77 + crackle * 0.61) - 0.5) * spread;
+          const px = x1 + cosA * along - sinA * wobble;
+          const py = y1 + sinA * along + cosA * wobble;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+      };
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      trace(jitter, 0);
+      ctx.lineWidth = Math.max(2, cellPx * 0.075);
+      ctx.strokeStyle = this.withAlpha(link.color, 0.36 * fade);
+      ctx.stroke();
+      ctx.lineWidth = Math.max(0.9, cellPx * 0.024);
+      ctx.strokeStyle = `rgba(206, 232, 255, ${0.45 * fade})`;
+      ctx.stroke();
+      ctx.lineWidth = Math.max(0.7, cellPx * 0.011);
+      ctx.strokeStyle = `rgba(253, 255, 255, ${0.95 * fade})`;
+      ctx.stroke();
+
+      // Вторая нить: расходится и догоняет — ток не идёт одной проволокой.
+      trace(jitter * 1.15, 13.1);
+      ctx.lineWidth = Math.max(0.5, cellPx * 0.0075);
+      ctx.strokeStyle = `rgba(236, 248, 255, ${0.3 * fade})`;
+      ctx.stroke();
+
+      // Отростки посередине: короткие вилки в стороны.
+      const forks = 2;
+      for (let f = 0; f < forks; f += 1) {
+        const fs = link.seed + 5.3 + f * 4.7;
+        if (hash01(fs) < 0.3) continue;
+        const at = head - tail * (0.25 + 0.45 * hash01(fs + 1.1));
+        const side = hash01(fs + 2.9) > 0.5 ? 1 : -1;
+        const fork = angle + side * (0.6 + 0.6 * hash01(fs + 3.7));
+        const arm = cellPx * (0.3 + 0.35 * hash01(fs + 4.3));
+        const fromX = x1 + cosA * at;
+        const fromY = y1 + sinA * at;
+        ctx.beginPath();
+        ctx.moveTo(fromX, fromY);
+        ctx.lineTo(fromX + Math.cos(fork) * arm * 0.55, fromY + Math.sin(fork) * arm * 0.55);
+        ctx.lineTo(fromX + Math.cos(fork) * arm, fromY + Math.sin(fork) * arm);
+        ctx.lineWidth = Math.max(0.5, cellPx * 0.009);
+        ctx.strokeStyle = `rgba(236, 246, 255, ${0.5 * fade})`;
+        ctx.stroke();
+      }
+
+      // Отрыв: короткая вспышка там, где ток покинул первый предмет.
+      const departure = clamp(1 - elapsed / 170, 0, 1);
+      if (departure > 0.01) {
+        for (const [ratio, alpha] of [[0.06, 0.34], [0.12, 0.14]] as Array<[number, number]>) {
+          const side = cellPx * ratio;
+          ctx.fillStyle = `rgba(244, 250, 255, ${alpha * departure})`;
+          ctx.fillRect(x1 - side / 2, y1 - side / 2, side, side);
+        }
+      }
+
+      // Голова прыжка: точка с крестом и коротким шлейфом искр.
+      const headX = x1 + cosA * head;
+      const headY = y1 + sinA * head;
+      const dot = Math.max(1.4, cellPx * 0.032);
+      ctx.fillStyle = `rgba(255, 255, 255, ${0.95 * fade})`;
+      ctx.fillRect(headX - dot / 2, headY - dot / 2, dot, dot);
+      const arm2 = cellPx * 0.055;
+      ctx.beginPath();
+      ctx.moveTo(headX - arm2, headY);
+      ctx.lineTo(headX + arm2, headY);
+      ctx.moveTo(headX, headY - arm2);
+      ctx.lineTo(headX, headY + arm2);
+      ctx.lineWidth = Math.max(0.5, cellPx * 0.008);
+      ctx.strokeStyle = `rgba(240, 251, 255, ${0.5 * fade})`;
+      ctx.stroke();
+
+      // Прибытие: вспышка на цели — дальше её подхватывает сам эффект вселения.
+      if (headK >= 0.999 && fade > 0.02) {
+        const flare = 1 - fade;
+        for (const [ratio, alpha] of [[0.07, 0.4], [0.14, 0.16], [0.24, 0.06]] as Array<[number, number]>) {
+          const side = cellPx * ratio * (0.6 + 0.4 * flare);
+          ctx.fillStyle = `rgba(240, 250, 255, ${alpha * fade})`;
+          ctx.fillRect(x2 - side / 2, y2 - side / 2, side, side);
+        }
+      }
+      ctx.restore();
+    }
+
+    this.possessionLinks = this.possessionLinks.filter((link) => now - link.startedAt < POSSESSION_LINK_MS);
+  }
+
+  /**
    * Сама сцена захвата. `t` — прогресс 0…1, `elapsed` — миллисекунды: по нему
    * разряды пересобираются каждые 40 мс, поэтому картинка «трещит».
+   *
+   * Геометрия — прямоугольник предмета: `hw`/`hh` это его полусторона и
+   * полувысота в пикселях. Ничего не привязано к квадрату, поэтому телевизор
+   * получает широкую сцену, а кубик — квадратную.
    */
   private paintPossession(
     pctx: CanvasRenderingContext2D,
-    burst: { color: string; seed: number; sizeScale: number },
+    burst: { color: string; seed: number; size: { w: number; h: number } },
     t: number,
     elapsed: number,
     cellPx: number,
@@ -2665,12 +2880,21 @@ export class GameRenderer {
     const seed = burst.seed;
     const color = burst.color;
     const crackle = Math.floor(elapsed / 40);
-    // Полусторона кубика (`size = cell * 0.666`) и отступ контура наружу.
-    const half = cellPx * 0.333 * burst.sizeScale;
+    const hw = Math.max(4, (cellPx * burst.size.w) / 2);
+    const hh = Math.max(4, (cellPx * burst.size.h) / 2);
+    // «Радиус» предмета — по большей стороне: на нём живут круглые мелочи
+    // (сердцевина, пыль, волны искр).
+    const half = Math.max(hw, hh);
     const pad = Math.max(1.2, cellPx * 0.022);
     const smooth = (x: number) => {
       const k = clamp(x, 0, 1);
       return k * k * (3 - 2 * k);
+    };
+    // Расстояние от центра до ребра прямоугольника под углом.
+    const rectEdge = (angle: number) => {
+      const c = Math.abs(Math.cos(angle));
+      const s = Math.abs(Math.sin(angle));
+      return 1 / Math.max(c / hw, s / hh, 1e-6);
     };
 
     // Огибающие: прилёт, удержание, затухание. «Защёлка» — короткий момент,
@@ -2679,17 +2903,18 @@ export class GameRenderer {
     const hold = t < 0.55 ? 1 : clamp(1 - (t - 0.55) / 0.4, 0, 1);
     const lock = clamp((t - 0.3) / 0.12, 0, 1) * clamp(1 - (t - 0.6) / 0.24, 0, 1);
 
-    // 1. Свет самого объекта: три расширяющихся квадрата, а не круглый ореол.
-    //    Свечение повторяет форму предмета и не выглядит «фонарём».
+    // 1. Свет самого объекта: три расширяющихся прямоугольника, а не круглый
+    //    ореол. Свечение повторяет форму предмета и не выглядит «фонарём».
     const halo: Array<[number, number]> = [
       [0.5, 0.032],
       [0.26, 0.043],
       [0.1, 0.05],
     ];
     for (const [expand, alpha] of halo) {
-      const side = (half + pad) * (1 + expand) * 2;
+      const w = (hw + pad) * (1 + expand) * 2;
+      const h = (hh + pad) * (1 + expand) * 2;
       pctx.fillStyle = this.withAlpha(color, alpha * arrive * hold);
-      pctx.fillRect(-side / 2, -side / 2, side, side);
+      pctx.fillRect(-w / 2, -h / 2, w, h);
     }
 
     // 1.5. Отблеск на полу: три полосы под предметом гаснут книзу. Без них свет
@@ -2701,13 +2926,13 @@ export class GameRenderer {
     ];
     for (const [from, scale, alpha] of spill) {
       pctx.fillStyle = this.withAlpha(color, alpha * arrive * hold);
-      const w = (half + pad) * 2 * scale;
-      pctx.fillRect(-w / 2, half + pad + (from - 0.1) * half, w, half * 0.5 * (1 - from));
+      const w = (hw + pad) * 2 * scale;
+      pctx.fillRect(-w / 2, hh + pad + (from - 0.1) * hh, w, hh * 0.5 * (1 - from));
     }
 
     // Мягкая сердцевина: короткая вспышка внутри предмета, сразу остывает,
-    // кубик виден сквозь неё.
-    const coreR = half * 1.55;
+    // предмет виден сквозь неё.
+    const coreR = half * 1.35;
     const core = pctx.createRadialGradient(0, 0, 0, 0, 0, coreR);
     core.addColorStop(0, `rgba(255, 255, 255, ${0.07 * arrive * (0.5 + 0.5 * lock)})`);
     core.addColorStop(0.55, this.withAlpha(color, 0.05 * arrive * hold));
@@ -2721,54 +2946,55 @@ export class GameRenderer {
     //    предмет как будто «считывают» перед захватом.
     const bandK = clamp((t - 0.1) / 0.36, 0, 1);
     if (bandK > 0 && bandK < 1) {
-      const by = -half + 2 * half * bandK;
-      const bandH = half * 0.75;
+      const by = -hh + 2 * hh * bandK;
+      const bandH = hh * 0.9;
       const band = pctx.createLinearGradient(0, by - bandH / 2, 0, by + bandH / 2);
       band.addColorStop(0, this.withAlpha(color, 0));
       band.addColorStop(0.5, `rgba(238, 248, 255, ${0.11 * hold})`);
       band.addColorStop(1, this.withAlpha(color, 0));
       pctx.fillStyle = band;
-      pctx.fillRect(-half, by - bandH / 2, half * 2, bandH);
+      pctx.fillRect(-hw, by - bandH / 2, hw * 2, bandH);
       // Кромка полосы с аберрацией: красная строка выше, голубая ниже.
       const line = Math.max(0.6, cellPx * 0.011);
       pctx.fillStyle = `rgba(255, 96, 112, ${0.22 * hold})`;
-      pctx.fillRect(-half, by - line * 1.8, half * 2, line);
+      pctx.fillRect(-hw, by - line * 1.8, hw * 2, line);
       pctx.fillStyle = `rgba(250, 252, 255, ${0.34 * hold})`;
-      pctx.fillRect(-half, by - line * 0.5, half * 2, line * 0.85);
+      pctx.fillRect(-hw, by - line * 0.5, hw * 2, line * 0.85);
       pctx.fillStyle = `rgba(104, 214, 255, ${0.22 * hold})`;
-      pctx.fillRect(-half, by + line * 0.9, half * 2, line);
+      pctx.fillRect(-hw, by + line * 0.9, hw * 2, line);
     }
 
     // 3. Ток ползёт по самой грани: ломаные идут от края внутрь, с ветвями.
     //    Именно этот слой читается как «электричество внутри предмета».
+    const crawlSpan = half * 0.95;
     const crawlers = 7;
     for (let c = 0; c < crawlers; c += 1) {
       const cs = seed + c * 5.37;
       const side = Math.floor(hash01(cs) * 4) % 4;
-      const along = (hash01(cs + 1.1) * 2 - 1) * half * 0.86;
+      const along = hash01(cs + 1.1) * 2 - 1;
       let startX = 0;
       let startY = 0;
       let dirX = 0;
       let dirY = 0;
       const skew = (hash01(cs + 2.2) - 0.5) * 0.9;
       if (side === 0) {
-        startX = along;
-        startY = -half + pad;
+        startX = along * hw * 0.86;
+        startY = -hh + pad;
         dirX = skew;
         dirY = 1;
       } else if (side === 1) {
-        startX = along;
-        startY = half - pad;
+        startX = along * hw * 0.86;
+        startY = hh - pad;
         dirX = skew;
         dirY = -1;
       } else if (side === 2) {
-        startX = -half + pad;
-        startY = along;
+        startX = -hw + pad;
+        startY = along * hh * 0.86;
         dirX = 1;
         dirY = skew;
       } else {
-        startX = half - pad;
-        startY = along;
+        startX = hw - pad;
+        startY = along * hh * 0.86;
         dirX = -1;
         dirY = skew;
       }
@@ -2776,14 +3002,14 @@ export class GameRenderer {
       dirX /= norm;
       dirY /= norm;
 
-      const length = half * (0.8 + 0.9 * hash01(cs + 3.3));
+      const length = crawlSpan * (0.8 + 0.9 * hash01(cs + 3.3));
       const grow = clamp((t - (0.1 + 0.3 * hash01(cs + 4.4))) / 0.26, 0, 1);
       if (grow <= 0) continue;
       // К концу захвата часть жил гаснет совсем — картинка успокаивается,
       // а не обрывается на полной яркости.
       if (t > 0.66 && hash01(cs + 13.1) > 0.25 + (1 - t) * 2) continue;
       const steps = 10;
-      const jitter = half * 0.21;
+      const jitter = crawlSpan * 0.24;
       pctx.beginPath();
       pctx.moveTo(startX, startY);
       let headX = startX;
@@ -2812,12 +3038,11 @@ export class GameRenderer {
       pctx.lineWidth = Math.max(0.7, cellPx * 0.0095);
       pctx.strokeStyle = `rgba(253, 255, 255, ${(0.7 + 0.3 * flicker) * hold * die})`;
       pctx.stroke();
-      pctx.lineJoin = 'miter';
 
       // Ветвь — короткий отросток в сторону: без ветвей разряд «нарисованный».
       if (hash01(cs + 9.7) > 0.4 && grow > 0.45) {
         const angle = Math.atan2(dirY, dirX) + (hash01(cs + 6.1) - 0.5) * 1.9;
-        const arm = half * 0.3 * (0.5 + hash01(cs + 11.1));
+        const arm = crawlSpan * 0.3 * (0.5 + hash01(cs + 11.1));
         pctx.beginPath();
         pctx.moveTo(headX, headY);
         pctx.lineTo(headX + Math.cos(angle) * arm, headY + Math.sin(angle) * arm);
@@ -2827,18 +3052,18 @@ export class GameRenderer {
       }
 
       // Голова разряда: яркая точка, из которой ток «растёт».
-      const head = Math.max(0.8, cellPx * 0.015);
+      const tip = Math.max(0.8, cellPx * 0.015);
       pctx.fillStyle = `rgba(255, 255, 255, ${0.55 * hold * flicker})`;
-      pctx.fillRect(headX - head / 2, headY - head / 2, head, head);
+      pctx.fillRect(headX - tip / 2, headY - tip / 2, tip, tip);
     }
 
-    // 4. Прилёт снаружи: жилы тянутся к предмету и входят в грань. Голова жилы
-    //    бежит внутрь, хвост тает — это и есть «втягивание» тока в объект.
+    // 4. Прилёт снаружи: жилы тянутся к предмету и входят в его ребро. Голова
+    //    жилы бежит внутрь, хвост тает — это и есть «втягивание» тока.
     const strands = 11;
     for (let s = 0; s < strands; s += 1) {
       const ss = seed + 11.7 + s * 3.91;
       const angle = hash01(ss) * TAU;
-      const edge = half / Math.max(Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle)), 0.0001);
+      const edge = rectEdge(angle);
       const far = Math.max(edge * 1.3, reach * (0.45 + 0.45 * hash01(ss + 2.3)));
       const p = smooth((t - (0.06 + 0.2 * hash01(ss + 3.3))) / 0.36);
       if (p <= 0 || p >= 1) continue;
@@ -2870,7 +3095,7 @@ export class GameRenderer {
       pctx.strokeStyle = `rgba(248, 253, 255, ${0.85 * lift})`;
       pctx.stroke();
       pctx.lineCap = 'butt';
-      // Искра на голове жилы — она и въезжает в грань.
+      // Искра на голове жилы — она и въезжает в ребро.
       const spark = Math.max(0.9, cellPx * 0.017);
       pctx.fillStyle = `rgba(255, 255, 255, ${0.85 * lift})`;
       pctx.fillRect(headX - spark / 2, headY - spark / 2, spark, spark);
@@ -2895,12 +3120,12 @@ export class GameRenderer {
     {
       const fs = seed + 77.7;
       const angle = -Math.PI / 2 + (hash01(fs) - 0.5) * 0.9;
-      const edge = half / Math.max(Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle)), 0.0001);
+      const edge = rectEdge(angle);
       const contactX = Math.cos(angle) * edge;
       const contactY = Math.sin(angle) * edge;
       const p = smooth(t / 0.17);
       if (p > 0 && p < 1) {
-        const far = reach * 0.95;
+        const far = Math.max(reach * 0.95, edge * 1.4);
         const headDist = far + (edge * 0.98 - far) * p;
         const tailLen = far * 0.45 * (1 - 0.4 * p);
         const lift = Math.sin(Math.PI * 0.5 * Math.min(1, p * 1.2));
@@ -2939,17 +3164,18 @@ export class GameRenderer {
     }
 
     // 5. Ток по рёбрам: не ровный пунктир, а рваные куски в случайных местах,
-    //    которые каждый кадр разряда прыгают. Так грань «под током», а не
-    //    выделена рамочкой. Плюс слабый ровный контур, чтобы силуэт не терялся.
-    const q = half + pad;
+    //    которые каждый кадр разряда прыгают. Так ребро «под током», а не
+    //    выделено рамочкой. Плюс слабый ровный контур, чтобы силуэт не терялся.
     const chroma = Math.max(0.8, cellPx * 0.014);
     const fragments: Array<{ x1: number; y1: number; x2: number; y2: number; a: number }> = [];
     for (let g = 0; g < 16; g += 1) {
       const gs = seed + 21.3 + g * 1.77 + crackle * 2.91;
       const side = Math.floor(hash01(gs) * 4) % 4;
-      const a0 = (hash01(gs + 1.1) * 2 - 1) * q;
-      const len = (0.1 + 0.5 * hash01(gs + 2.2)) * q * (hash01(gs + 3.3) > 0.5 ? 1 : -1);
-      const a1 = clamp(a0 + len, -q, q);
+      const horizontal = side === 0 || side === 1;
+      const span = horizontal ? hw : hh;
+      const a0 = (hash01(gs + 1.1) * 2 - 1) * span;
+      const len = (0.1 + 0.5 * hash01(gs + 2.2)) * span * (hash01(gs + 3.3) > 0.5 ? 1 : -1);
+      const a1 = clamp(a0 + len, -span, span);
       const wobble = (hash01(gs + 4.4) - 0.5) * Math.max(0.6, cellPx * 0.022);
       let x1: number;
       let y1: number;
@@ -2957,23 +3183,23 @@ export class GameRenderer {
       let y2: number;
       if (side === 0) {
         x1 = a0;
-        y1 = -q;
+        y1 = -hh;
         x2 = a1;
-        y2 = -q + wobble;
+        y2 = -hh + wobble;
       } else if (side === 1) {
         x1 = a0;
-        y1 = q;
+        y1 = hh;
         x2 = a1;
-        y2 = q + wobble;
+        y2 = hh + wobble;
       } else if (side === 2) {
-        x1 = -q;
+        x1 = -hw;
         y1 = a0;
-        x2 = -q + wobble;
+        x2 = -hw + wobble;
         y2 = a1;
       } else {
-        x1 = q;
+        x1 = hw;
         y1 = a0;
-        x2 = q + wobble;
+        x2 = hw + wobble;
         y2 = a1;
       }
       fragments.push({ x1, y1, x2, y2, a: 0.3 + 0.7 * hash01(gs + 5.5) });
@@ -2981,7 +3207,7 @@ export class GameRenderer {
     // Ровный контур: держит силуэт предмета между вспышками фрагментов.
     pctx.lineWidth = Math.max(0.8, cellPx * 0.014);
     pctx.strokeStyle = `rgba(236, 246, 255, ${0.16 * hold})`;
-    pctx.strokeRect(-q, -q, q * 2, q * 2);
+    pctx.strokeRect(-hw, -hh, hw * 2, hh * 2);
 
     // Фрагменты рисуются пачками: два «жарких» набора вместо 16 отдельных
     // обводок — так слой стоит 8 вызовов, а не 64.
@@ -3024,7 +3250,7 @@ export class GameRenderer {
     // 6. Защёлкивание: углы вспыхивают короткими уголками — момент, когда
     //    контроль взят. Это единственный «щелчок» в эффекте.
     if (lock > 0.01) {
-      const arm = half * (0.24 + 0.55 * lock);
+      const arm = Math.min(hw, hh) * (0.4 + 0.9 * lock);
       pctx.lineWidth = Math.max(1, cellPx * 0.022);
       pctx.strokeStyle = `rgba(255, 255, 255, ${0.7 * lock})`;
       const corners: Array<[number, number, number, number]> = [
@@ -3034,8 +3260,8 @@ export class GameRenderer {
         [1, 1, -1, -1],
       ];
       for (const [cx, cy, dx, dy] of corners) {
-        const x = cx * (half + pad);
-        const y = cy * (half + pad);
+        const x = cx * (hw + pad);
+        const y = cy * (hh + pad);
         pctx.beginPath();
         pctx.moveTo(x + dx * arm, y);
         pctx.lineTo(x, y);
@@ -3045,18 +3271,20 @@ export class GameRenderer {
     }
 
     // 7. Пыль и стружка, которую ток втягивает в предмет: летит внутрь и
-    //    гаснет на грани. Без этого «прилёт» кажется наклейкой.
+    //    гаснет на грани. Без этого «прилёт» кажется наклейкой. Эллипс, чтобы
+    //    поток соответствовал форме предмета.
+    const dustRx = hw + cellPx * 0.55;
+    const dustRy = hh + cellPx * 0.55;
     for (let d = 0; d < 26; d += 1) {
       const ds = seed + d * 0.79;
       const angle = hash01(ds) * TAU;
-      const from = reach * (0.4 + 0.5 * hash01(ds + 1.3));
       const k = clamp((t - 0.12 * hash01(ds + 2.9)) / 0.5, 0, 1);
       if (k <= 0 || k >= 1) continue;
-      const dist = from * (1 - k);
+      const shrink = 1 - k;
       const twinkle = hash01(ds + crackle * 0.53);
       const size = Math.max(0.6, cellPx * 0.011 * (0.5 + twinkle));
-      const px = Math.cos(angle) * dist;
-      const py = Math.sin(angle) * dist;
+      const px = Math.cos(angle) * dustRx * shrink;
+      const py = Math.sin(angle) * dustRy * shrink;
       pctx.beginPath();
       pctx.moveTo(px + Math.cos(angle) * size * 4, py + Math.sin(angle) * size * 4);
       pctx.lineTo(px, py);
@@ -3070,10 +3298,10 @@ export class GameRenderer {
       const es = seed + e * 2.13;
       const k = clamp((t - 0.55) / 0.45, 0, 1);
       if (k <= 0) continue;
-      const x = (hash01(es + 1.7) * 2 - 1) * half * 0.9;
-      const y = -half - k * half * 1.1 * (0.4 + 0.8 * hash01(es + 2.1));
+      const x = (hash01(es + 1.7) * 2 - 1) * hw * 0.9;
+      const y = -hh - k * hh * 1.1 * (0.4 + 0.8 * hash01(es + 2.1));
       pctx.beginPath();
-      pctx.moveTo(x + (hash01(es + 3.3) - 0.5) * cellPx * 0.03, y + half * 0.1);
+      pctx.moveTo(x + (hash01(es + 3.3) - 0.5) * cellPx * 0.03, y + hh * 0.1);
       pctx.lineTo(x, y);
       pctx.strokeStyle = `rgba(240, 250, 255, ${0.32 * (1 - k)})`;
       pctx.lineWidth = Math.max(0.5, cellPx * 0.007);
