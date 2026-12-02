@@ -247,6 +247,8 @@ export class GameRenderer {
   private tvProgress = 0;
   /** Дрожь текста у злой морды. */
   private tvFury = 0;
+  /** 0…1: текст идёт волной и мелко трясётся — у морды maniac. */
+  private tvManiac = 0;
   private tvHover = false;
   private tvLookSentAt = 0;
   /** Сколько букв последнего сообщения уже «прозвучало» — для озвучки. */
@@ -990,6 +992,7 @@ export class GameRenderer {
       this.tvAwake += (0 - this.tvAwake) * (1 - Math.pow(0.0005, dt));
       this.tvMouthOpen = false;
       this.tvGlitch = clamp(1 - (now - this.tvEmotionAt) / GAME_TV_GLITCH_MS, 0, 1);
+      this.tvManiac += (0 - this.tvManiac) * (1 - Math.pow(0.002, dt));
       this.tvFury += (0 - this.tvFury) * (1 - Math.pow(0.002, dt));
       return;
     }
@@ -1027,6 +1030,10 @@ export class GameRenderer {
 
     const furyTarget = tv.emotion === 'angry' && this.tvAwake > 0.4 ? 1 : 0;
     this.tvFury += (furyTarget - this.tvFury) * (1 - Math.pow(0.002, dt));
+
+    // У maniac текст не просто висит: он идёт мелкой волной и подрагивает.
+    const maniacTarget = tv.emotion === 'maniac' && this.tvAwake > 0.4 ? 1 : 0;
+    this.tvManiac += (maniacTarget - this.tvManiac) * (1 - Math.pow(0.002, dt));
 
     // Озвучка: каждая новая буква — писк голоса телевизора (слышат все зрители).
     if (message) {
@@ -1640,6 +1647,12 @@ export class GameRenderer {
     );
 
     const shake = clamp(this.tvFury, 0, 1);
+    // maniac: каждая буква плывёт по синусоиде и мелко дрожит — своя фаза у
+    // каждой, поэтому строка «дышит» волной, а не прыгает целиком.
+    const maniac = clamp(this.tvManiac, 0, 1);
+    const waveLength = Math.max(14, size * 1.9);
+    const waveAmp = size * 0.26 * maniac;
+    const jitterAmp = size * 0.07 * maniac;
 
     lines.forEach((line, index) => {
       const offsetX = shake * Math.sin(nowMs / 37 + index * 1.7) * 2.1;
@@ -1652,10 +1665,21 @@ export class GameRenderer {
         // По букве, как в надписи о смерти: разрядка и мягкое свечение дают
         // ту же гладкость контура.
         for (const char of segment.text) {
+          // Волна бежит вдоль строки слева направо и во времени.
+          const phase = (x - blockEdge) / waveLength - nowMs / 260 + index * 0.9;
+          const waveY = maniac > 0.01 ? Math.sin(phase) * waveAmp : 0;
+          const waveX = maniac > 0.01 ? Math.cos(phase * 0.7) * waveAmp * 0.25 : 0;
+          const jitterX = maniac > 0.01 ? Math.sin(nowMs / 33 + x * 0.11 + index) * jitterAmp : 0;
+          const jitterY = maniac > 0.01 ? Math.cos(nowMs / 27 + x * 0.09) * jitterAmp : 0;
           ctx.fillStyle = segment.color;
-          ctx.shadowColor = shake > 0.05 ? 'rgba(255, 70, 74, 0.55)' : this.withAlpha(segment.color, 0.5);
+          ctx.shadowColor =
+            shake > 0.05
+              ? 'rgba(255, 70, 74, 0.55)'
+              : maniac > 0.05
+                ? 'rgba(214, 232, 255, 0.6)'
+                : this.withAlpha(segment.color, 0.5);
           ctx.shadowBlur = size * (shake > 0.05 ? 0.7 : 0.45);
-          ctx.fillText(char, x, y);
+          ctx.fillText(char, x + waveX + jitterX, y + waveY + jitterY);
           x += ctx.measureText(char).width + tracking;
         }
       }

@@ -208,6 +208,9 @@ export const GamePage: React.FC = () => {
   inputModeRef.current = inputMode;
   const tvControlledRef = useRef(false);
   tvControlledRef.current = tvControlled;
+  // Колбэк эмоции в ref: эффект с клавиатурой вешается один раз на isDm.
+  const sendTvEmoteRef = useRef(sendTvEmote);
+  sendTvEmoteRef.current = sendTvEmote;
 
   const closeInput = useCallback(() => {
     setInputMode('off');
@@ -468,15 +471,37 @@ export const GamePage: React.FC = () => {
       KeyS: 's',
       KeyA: 'w',
     };
+    // Мастер меняет морду телевизора цифрами 1…7 — в том же порядке, что и
+    // квадраты в панели. По `code`, а не по `key`: на русской раскладке цифры
+    // те же, а Shift+1 дал бы «D».
+    const emotionByKey: Record<string, GameTvEmotion | undefined> = {};
+    GAME_TV_EMOTIONS.forEach((emotion, index) => {
+      emotionByKey[`Digit${index + 1}`] = emotion;
+      emotionByKey[`Numpad${index + 1}`] = emotion;
+    });
+
     const onKeyDown = (event: KeyboardEvent) => {
       // В строке ввода свои правила: Enter отправляет, Esc закрывает чат,
-      // стрелки двигают каретку, а не кубик.
+      // стрелки двигают каретку, а не кубик. Пока чат открыт, никаких горячих
+      // клавиш — иначе «1» в тексте меняла бы морду телевизора.
       if (inputModeRef.current !== 'off') {
         if (event.key === 'Escape') {
           event.preventDefault();
           closeInput();
         }
         return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
+        return;
+      }
+      if (isDm && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        const emotion = emotionByKey[event.code];
+        if (emotion && tvControlledRef.current) {
+          event.preventDefault();
+          sendTvEmoteRef.current(emotion);
+          return;
+        }
       }
 
       if (event.key === 'Escape') {
@@ -627,14 +652,14 @@ export const GamePage: React.FC = () => {
           }`}
         >
           <div className="flex items-center gap-1.5 border border-white/15 bg-black/70 p-1.5 backdrop-blur-sm">
-            {GAME_TV_EMOTIONS.map((emotion) => {
+            {GAME_TV_EMOTIONS.map((emotion, index) => {
               const active = (tv?.emotion ?? 'natural') === emotion;
               return (
                 <button
                   key={emotion}
                   type="button"
                   onClick={() => sendTvEmote(emotion)}
-                  title={EMOTION_LABEL[emotion]}
+                  title={`${EMOTION_LABEL[emotion]} · ${index + 1}`}
                   aria-label={EMOTION_LABEL[emotion]}
                   aria-pressed={active}
                   className={`flex h-11 w-11 items-center justify-center border transition-all duration-200 ${
@@ -647,6 +672,8 @@ export const GamePage: React.FC = () => {
                 </button>
               );
             })}
+
+            <span className="ml-1.5 mr-1 text-[9px] uppercase tracking-[0.2em] text-white/25">1–7</span>
 
             <span className="mx-1 h-7 w-px bg-white/15" />
 
