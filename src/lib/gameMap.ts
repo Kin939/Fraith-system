@@ -251,10 +251,94 @@ export function cellCenter(cell: GameCell): { x: number; y: number } {
   return { x: cell.x + 0.5, y: cell.y + 0.5 };
 }
 
+/**
+ * Телевизор — первое существо под контролем мастера. Висит на стене второй
+ * комнаты: прямоугольник в пустоте над её верхней гранью, шириной почти в две
+ * клетки. Мировые координаты, а не клетки: он не занимает пол и никого не
+ * блокирует.
+ */
+export const GAME_TV_RECT = { x: 8.2, y: -1.06, w: 1.78, h: 0.94 };
+/** Центр корпуса — вокруг него смотрят глаза и считается взгляд курсора. */
+export const GAME_TV_CENTER = {
+  x: GAME_TV_RECT.x + GAME_TV_RECT.w / 2,
+  y: GAME_TV_RECT.y + GAME_TV_RECT.h / 2,
+};
+/** Сколько длится пробуждение и засыпание (мс). */
+export const GAME_TV_WAKE_MS = 900;
+export const GAME_TV_SLEEP_MS = 700;
+/** Сообщение телевизора: 5 секунд, плюс 0.5 секунды за каждый символ после 15-го. */
+export const GAME_TV_TEXT_BASE_MS = 5_000;
+export const GAME_TV_TEXT_PER_CHAR_MS = 500;
+export const GAME_TV_TEXT_FREE_CHARS = 15;
+/** Скорость печати по букве в сообщении телевизора (мс на символ). */
+export const GAME_TV_TYPE_MS = 34;
+/** Максимум символов в сообщении телевизора — защита от простыней. */
+export const GAME_TV_TEXT_MAX_CHARS = 280;
+/** Сообщение игрока над головой живёт ровно 3 секунды, каким бы ни было. */
+export const GAME_CHAT_MS = 3_000;
+/** Пауза между сообщениями одного игрока. */
+export const GAME_CHAT_COOLDOWN_MS = 700;
+/** Радиус зрения игрока в клетках. */
+export const GAME_VISION_RADIUS = 6;
+
+/** Сколько живёт сообщение телевизора указанной длины. */
+export function tvTextLifetime(chars: number): number {
+  const extra = Math.max(0, chars - GAME_TV_TEXT_FREE_CHARS);
+  return GAME_TV_TEXT_BASE_MS + extra * GAME_TV_TEXT_PER_CHAR_MS;
+}
+
+/**
+ * Видит ли игрок телевизор: только из второй комнаты. Это единственное
+ * исключение из тумана войны — экран висит на стене этой комнаты, и снаружи
+ * (даже через коридор) его не видно.
+ */
+export function canSeeTvFrom(cell: GameCell): boolean {
+  return isRoomBCell(cell.x, cell.y);
+}
+
+/**
+ * Поле зрения игрока: клетки, которые видно с его клетки, в пределах радиуса.
+ * Считается обходом по проходимым клеткам, поэтому толстые стены (и пустота за
+ * ними) зрение не пропускают — единственный проход между комнатами, коридор,
+ * видно как есть.
+ */
+export function visionFrom(cell: GameCell, radius = GAME_VISION_RADIUS): Set<string> {
+  const seen = new Set<string>();
+  if (!isWalkable(cell.x, cell.y)) {
+    seen.add(gameCellKey(cell.x, cell.y));
+    return seen;
+  }
+
+  let frontier: GameCell[] = [cell];
+  seen.add(gameCellKey(cell.x, cell.y));
+
+  for (let step = 0; step < radius; step += 1) {
+    const next: GameCell[] = [];
+    for (const current of frontier) {
+      for (const dir of GAME_DIRS) {
+        const x = current.x + dir.dx;
+        const y = current.y + dir.dy;
+        const key = gameCellKey(x, y);
+        if (seen.has(key) || !isWalkable(x, y)) continue;
+        // Плоскость барьера — толстая стена: взгляд её не проходит ни в одну
+        // сторону. Иначе из коридора просвечивала бы вторая комната.
+        if (Math.min(x, current.x) < GAME_BARRIER_X && Math.max(x, current.x) > GAME_BARRIER_X) continue;
+        seen.add(key);
+        next.push({ x, y });
+      }
+    }
+    if (next.length === 0) break;
+    frontier = next;
+  }
+
+  return seen;
+}
+
 /** Границы карты в мировых координатах (для камеры мастера). */
 export const GAME_WORLD = {
   minX: GAME_ROOM_A_X,
-  minY: 0,
+  // Сверху есть полоса пустоты: там висит телевизор, и мастер должен до него дотянуться.
+  minY: -1.4,
   maxX: GAME_ROOM_B_X + GAME_ROOM_SIZE,
   maxY: GAME_ROOM_SIZE,
 };

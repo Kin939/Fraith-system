@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GameDir, GamePlayerId } from '../lib/gameMap';
 import type {
+  GameChatEntry,
   GameDenyReason,
   GamePlayerState,
   GameServerMessage,
   GameShatterPayload,
+  GameTextRun,
+  GameTvEmotion,
+  GameTvState,
 } from '../lib/gameProtocol';
 
 export type GameSocketStatus = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed';
@@ -12,6 +16,23 @@ export type GameSocketStatus = 'idle' | 'connecting' | 'open' | 'reconnecting' |
 interface ShatterEvent {
   id: number;
   payload: GameShatterPayload;
+}
+
+export interface ChatEvent {
+  id: number;
+  entry: GameChatEntry;
+}
+
+export interface TvLookEvent {
+  id: number;
+  look: { x: number; y: number };
+}
+
+export interface TvVoiceEvent {
+  id: number;
+  emotion: GameTvEmotion;
+  chars: number;
+  startedAt: number;
 }
 
 interface DeniedEvent {
@@ -38,6 +59,10 @@ export function useGameSocket(enabled: boolean) {
   const [clockOffset, setClockOffset] = useState(0);
   const [shatter, setShatter] = useState<ShatterEvent | null>(null);
   const [denied, setDenied] = useState<DeniedEvent | null>(null);
+  const [tv, setTv] = useState<GameTvState | null>(null);
+  const [tvLook, setTvLook] = useState<TvLookEvent | null>(null);
+  const [chat, setChat] = useState<ChatEvent | null>(null);
+  const [tvVoice, setTvVoice] = useState<TvVoiceEvent | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -66,6 +91,46 @@ export function useGameSocket(enabled: boolean) {
         case 'players':
           setPlayers(parsed.payload.players);
           applyServerTime(parsed.payload.now);
+          // `tv === null` — игрок не в комнате телевизора: ни экрана, ни текста.
+          setTv(parsed.payload.tv ?? null);
+          break;
+        case 'tv-say': {
+          // Новое сообщение сразу перебивает предыдущее — и на экране, и в чате.
+          const payload = parsed.payload;
+          const message = {
+            id: payload.id,
+            runs: payload.runs,
+            chars: payload.chars,
+            startedAt: payload.startedAt,
+            expiresAt: payload.expiresAt,
+            emotion: payload.emotion,
+          };
+          setTv((prev) => ({
+            phase: payload.phase,
+            phaseAt: payload.phaseAt,
+            emotion: payload.emotion,
+            look: prev?.look ?? { x: 0, y: 0 },
+            message,
+            transitionMs: prev?.transitionMs ?? 0,
+          }));
+          break;
+        }
+        case 'tv-look':
+          eventIdRef.current += 1;
+          setTvLook({ id: eventIdRef.current, look: parsed.payload });
+          break;
+        case 'say':
+          eventIdRef.current += 1;
+          setChat({ id: eventIdRef.current, entry: parsed.payload });
+          break;
+        case 'tv-voice':
+          eventIdRef.current += 1;
+          setTvVoice({
+            id: eventIdRef.current,
+            emotion: parsed.payload.emotion,
+            chars: parsed.payload.chars,
+            startedAt: parsed.payload.startedAt,
+          });
           break;
         case 'clock':
           applyServerTime(parsed.payload.now);
@@ -202,5 +267,60 @@ export function useGameSocket(enabled: boolean) {
     socket.send(JSON.stringify({ type: 'dm-move', payload: { playerId, dir } }));
   }, []);
 
-  return { status, players, clockOffset, shatter, denied, sendMove, sendDmMove };
+  const sendTvClaim = useCallback(() => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'tv-claim' }));
+  }, []);
+
+  const sendTvRelease = useCallback(() => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'tv-release' }));
+  }, []);
+
+  const sendTvEmote = useCallback((emotion: GameTvEmotion) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'tv-emote', payload: { emotion } }));
+  }, []);
+
+  const sendTvSay = useCallback((runs: GameTextRun[]) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'tv-say', payload: { runs } }));
+  }, []);
+
+  const sendTvLook = useCallback((x: number, y: number) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'tv-look', payload: { x, y } }));
+  }, []);
+
+  /** Реплика игрока над кубиком: без покраски, только текст. */
+  const sendSay = useCallback((text: string) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'say', payload: { text } }));
+  }, []);
+
+  return {
+    status,
+    players,
+    clockOffset,
+    shatter,
+    denied,
+    tv,
+    tvLook,
+    chat,
+    tvVoice,
+    sendMove,
+    sendDmMove,
+    sendTvClaim,
+    sendTvRelease,
+    sendTvEmote,
+    sendTvSay,
+    sendTvLook,
+    sendSay,
+  };
 }

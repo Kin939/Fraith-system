@@ -14,6 +14,9 @@
  * а если зеркало не ответило — с собственного origin.
  */
 
+/** Голос телевизора берётся не из файла, а синтезируется (см. `playTvBeep`). */
+export type GameTvVoice = 'neutral' | 'sad' | 'happy' | 'angry';
+
 const REPO = 'Kin939/Fraith-system';
 
 /** Фон намеренно тихий: он подложка, а не музыка. */
@@ -21,6 +24,20 @@ const MUSIC_VOLUME = 0.16;
 const MOVE_VOLUME = 0.45;
 const WALL_VOLUME = 0.7;
 /** Плавный вход фона, чтобы не щёлкнуло на старте. */
+/**
+ * Голос телевизора — «temmie»-писк из Undertale: короткий, чуть гнусавый блип на
+ * каждую букву. Файла с этим звуком в проекте нет и быть не может (чужой
+ * ассет), поэтому он синтезируется Web Audio: узкополосный квадрат с быстрой
+ * атакой. У злой эмоции тембр другой — низкий, с субоктавой и «песком», звучит
+ * грубее и тревожнее.
+ */
+const TV_VOICE_BASE: Record<GameTvVoice, number> = {
+  neutral: 720,
+  happy: 940,
+  sad: 430,
+  angry: 150,
+};
+const TV_VOICE_VOLUME = 0.075;
 const FADE_IN_MS = 1200;
 const FADE_OUT_MS = 400;
 const FADE_STEP_MS = 60;
@@ -88,6 +105,8 @@ export function isSingleStep(
 }
 
 export class GameAudio {
+  private ctx: AudioContext | null = null;
+  private tvBus: GainNode | null = null;
   private ambient: Track | null = null;
   private move: Track[] = [];
   private wall: Track | null = null;
@@ -141,6 +160,82 @@ export class GameAudio {
   playWallDamage(): void {
     if (!this.wall) return;
     this.shot(this.wall);
+  }
+
+  /**
+   * Одна буква голоса телевизора. Зовётся на каждую напечатанную букву — у
+   * всех, кто видит экран: мастер и жители комнаты слышат его одновременно.
+   *
+   * `seed` (номер буквы) разводит писк по высоте, чтобы речь не была пилой из
+   * одного тона: у Temmie именно так — каждая буква чуть своя.
+   */
+  playTvBeep(emotion: GameTvVoice, seed: number): void {
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return;
+    const at = ctx.currentTime;
+    const base = TV_VOICE_BASE[emotion] ?? TV_VOICE_BASE.neutral;
+    // Лёгкая «расстроенность» по номеру буквы: 0.9…1.1 от базы.
+    const jitter = 0.9 + 0.2 * (Math.abs(Math.sin(seed * 12.9898 + 78.233)) % 1);
+    const peak = TV_VOICE_VOLUME * (emotion === 'angry' ? 1.25 : 1);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(peak, at + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + (emotion === 'angry' ? 0.1 : 0.07));
+    gain.connect(this.tvBus ?? ctx.destination);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = emotion === 'angry' ? 1.1 : 2.4;
+    filter.frequency.value = base * jitter * (emotion === 'angry' ? 2.4 : 1.15);
+    filter.connect(gain);
+
+    const oscillator = ctx.createOscillator();
+    oscillator.type = emotion === 'angry' ? 'sawtooth' : 'square';
+    oscillator.frequency.setValueAtTime(base * jitter, at);
+    // Злому голосу — падающая высота: так он звучит грубее.
+    if (emotion === 'angry') oscillator.frequency.exponentialRampToValueAtTime(base * jitter * 0.65, at + 0.1);
+    oscillator.connect(filter);
+    oscillator.start(at);
+    oscillator.stop(at + 0.13);
+
+    // Субоктава и «песок» — только для злого тембра.
+    if (emotion === 'angry') {
+      const sub = ctx.createOscillator();
+      const subGain = ctx.createGain();
+      sub.type = 'square';
+      sub.frequency.setValueAtTime(base * jitter * 0.5, at);
+      subGain.gain.setValueAtTime(peak * 0.55, at);
+      subGain.gain.exponentialRampToValueAtTime(0.0001, at + 0.11);
+      sub.connect(subGain);
+      subGain.connect(this.tvBus ?? ctx.destination);
+      sub.start(at);
+      sub.stop(at + 0.12);
+    }
+  }
+
+  /** Ленивый AudioContext: браузер разрешает его только после жеста входа. */
+  private ensureAudioContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') void this.ctx.resume();
+      return this.ctx;
+    }
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return null;
+    try {
+      const ctx = new Ctor();
+      const bus = ctx.createGain();
+      bus.gain.value = 1;
+      bus.connect(ctx.destination);
+      this.tvBus = bus;
+      this.ctx = ctx;
+      return ctx;
+    } catch {
+      return null;
+    }
   }
 
   // ------------------------------------------------------------------ internals
@@ -204,6 +299,18 @@ export class GameAudio {
   fadeOutAndStop(): void {
     this.wantAmbient = false;
     this.unbindUnlock();
+    // Синтез живёт в своём контексте — закрываем его вместе с комнатой.
+    const voiceCtx = this.ctx;
+    this.ctx = null;
+    this.tvBus = null;
+    if (voiceCtx) {
+      window.setTimeout(() => {
+        void voiceCtx.close().catch(() => {
+          /* контекст мог уже закрыться */
+        });
+      }, FADE_OUT_MS + 80);
+    }
+
     const ambient = this.ambient;
     if (!ambient) return;
     this.clearFade();

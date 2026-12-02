@@ -1,10 +1,16 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   GAME_BARRIER_X,
+  GAME_CHAT_COOLDOWN_MS,
+  GAME_CHAT_MS,
   GAME_DEFAULT_COLORS,
   GAME_GATE_CELL,
   GAME_PLAYER_IDS,
   GAME_STEP_COOLDOWN_MS,
+  GAME_TV_SLEEP_MS,
+  GAME_TV_TEXT_MAX_CHARS,
+  GAME_TV_WAKE_MS,
+  canSeeTvFrom,
   crushedByGate,
   evaluateStep,
   isGateOpen,
@@ -12,14 +18,21 @@ import {
   moveReadyAt,
   sameCell,
   spawnCellFor,
+  tvTextLifetime,
   type GameCell,
   type GameDir,
   type GamePlayerId,
 } from '../src/lib/gameMap';
 import type {
+  GameChatEntry,
   GameDenyReason,
   GamePlayerState,
   GameServerMessage,
+  GameTextRun,
+  GameTvEmotion,
+  GameTvMessage,
+  GameTvPhase,
+  GameTvState,
 } from '../src/lib/gameProtocol';
 
 /**
@@ -59,10 +72,38 @@ interface StoredPlayer {
   lastMoveAt: number;
 }
 
+interface StoredTv {
+  phase: GameTvPhase;
+  /** Когда фаза началась (серверное время). */
+  phaseAt: number;
+  emotion: GameTvEmotion;
+  lookX: number;
+  lookY: number;
+  /** Последнее сообщение; просроченное отбрасывается при чтении. */
+  message: GameTvMessage | null;
+}
+
 interface StoredGame {
   version: 1;
   players: Record<string, StoredPlayer>;
+  tv?: StoredTv;
 }
+
+/** Свежий телевизор: выключен, белый шум, глаза смотрят в центр экрана. */
+const TV_DEFAULT: StoredTv = {
+  phase: 'off',
+  phaseAt: 0,
+  emotion: 'neutral',
+  lookX: 0,
+  lookY: 0,
+  message: null,
+};
+
+const TV_EMOTIONS: GameTvEmotion[] = ['neutral', 'sad', 'happy', 'angry'];
+/** Палитра, которой мастер красит выделенные куски текста. */
+const TV_TEXT_COLORS = ['#f4f8ff', '#ff5d5d', '#ffc857', '#7cf0a8', '#6cc8ff', '#c9a6ff'];
+const TV_MAX_RUNS = 48;
+const CHAT_MAX_CHARS = 140;
 
 const STORAGE_KEY = 'game-state';
 
@@ -81,6 +122,9 @@ function safeSend(ws: WebSocket, message: GameServerMessage): void {
 
 export class GameRoom extends DurableObject<GameRoomEnv> {
   private players: Record<string, StoredPlayer> = {};
+  private tv: StoredTv = { ...TV_DEFAULT };
+  private chatSeq = 0;
+  private chatAt = new Map<GamePlayerId, number>();
   private loaded = false;
   private loading: Promise<void> | null = null;
 
@@ -105,6 +149,13 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       this.players = stored.players;
     } else {
       this.players = {};
+      dirty = true;
+    }
+
+    if (stored?.tv) {
+      this.tv = { ...TV_DEFAULT, ...stored.tv };
+    } else {
+      this.tv = { ...TV_DEFAULT };
       dirty = true;
     }
 
@@ -138,6 +189,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     await this.ctx.storage.put<StoredGame>(STORAGE_KEY, {
       version: 1,
       players: this.players,
+      tv: this.tv,
     });
   }
 
@@ -209,6 +261,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         players: this.snapshotFor(attachment),
         now,
         cooldownMs: GAME_STEP_COOLDOWN_MS,
+        tv: this.tvVisibleFor(attachment) ? this.tvState(now) : null,
       },
     });
     this.broadcastPlayers();
@@ -225,12 +278,19 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const attachment = ws.deserializeAttachment() as GameAttachment | null;
     if (!attachment) return;
 
-    let parsed: { type?: string; payload?: { dir?: string; playerId?: number; visible?: boolean } } = {};
+    type IncomingPayload = {
+      dir?: string;
+      playerId?: number;
+      visible?: boolean;
+      emotion?: string;
+      runs?: Array<{ text?: unknown; color?: unknown }>;
+      text?: string;
+      x?: number;
+      y?: number;
+    };
+    let parsed: { type?: string; payload?: IncomingPayload } = {};
     try {
-      parsed = JSON.parse(message) as {
-        type?: string;
-        payload?: { dir?: string; playerId?: number; visible?: boolean };
-      };
+      parsed = JSON.parse(message) as { type?: string; payload?: IncomingPayload };
     } catch {
       return;
     }
@@ -248,6 +308,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
           players: this.snapshotFor(attachment),
           now,
           cooldownMs: GAME_STEP_COOLDOWN_MS,
+          tv: this.tvVisibleFor(attachment) ? this.tvState(now) : null,
         },
       });
       return;
@@ -272,6 +333,228 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       await this.handleDmMove(ws, attachment, parsed.payload?.playerId, parsed.payload?.dir);
       return;
     }
+
+    if (parsed.type === 'tv-claim') {
+      await this.handleTvClaim(ws, attachment);
+      return;
+    }
+
+    if (parsed.type === 'tv-release') {
+      await this.handleTvRelease(ws, attachment);
+      return;
+    }
+
+    if (parsed.type === 'tv-emote') {
+      await this.handleTvEmote(ws, attachment, parsed.payload?.emotion);
+      return;
+    }
+
+    if (parsed.type === 'tv-say') {
+      await this.handleTvSay(ws, attachment, parsed.payload?.runs);
+      return;
+    }
+
+    if (parsed.type === 'tv-look') {
+      this.handleTvLook(ws, attachment, parsed.payload?.x, parsed.payload?.y);
+      return;
+    }
+
+    if (parsed.type === 'say') {
+      await this.handleSay(ws, attachment, parsed.payload?.text);
+      return;
+    }
+  }
+
+  // --------------------------------------------------------------- телевизор
+
+  /** Телевизор под контролем: директор взял его сам или он уже просыпается. */
+  private tvControlled(now: number): boolean {
+    const phase = this.tvState(now).phase;
+    return phase === 'on' || phase === 'waking';
+  }
+
+  private async handleTvClaim(ws: WebSocket, attachment: GameAttachment): Promise<void> {
+    if (attachment.role !== 'dm') {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    const now = Date.now();
+    if (this.tvState(now).phase === 'on') return;
+
+    this.tv.phase = 'waking';
+    this.tv.phaseAt = now;
+    this.tv.message = null;
+    await this.persist();
+    this.broadcastPlayers();
+  }
+
+  private async handleTvRelease(ws: WebSocket, attachment: GameAttachment): Promise<void> {
+    if (attachment.role !== 'dm') {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    const now = Date.now();
+    this.tv.phase = 'sleeping';
+    this.tv.phaseAt = now;
+    this.tv.message = null;
+    this.tv.lookX = 0;
+    this.tv.lookY = 0;
+    await this.persist();
+    this.broadcastPlayers();
+  }
+
+  private async handleTvEmote(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    rawEmotion: string | undefined
+  ): Promise<void> {
+    const emotion = TV_EMOTIONS.find((value) => value === rawEmotion);
+    if (attachment.role !== 'dm' || !emotion) {
+      this.deny(ws, attachment.role === 'dm' ? 'bad-message' : 'spectator');
+      return;
+    }
+    if (this.tv.emotion === emotion) return;
+
+    this.tv.emotion = emotion;
+    await this.persist();
+    // Эмоцию видно на морде — сообщение перекрашивает и нижнюю панель мастера.
+    this.broadcastPlayers();
+  }
+
+  private async handleTvSay(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    rawRuns: Array<{ text?: unknown; color?: unknown }> | undefined
+  ): Promise<void> {
+    if (attachment.role !== 'dm') {
+      this.deny(ws, 'spectator');
+      return;
+    }
+
+    const now = Date.now();
+    if (!this.tvControlled(now)) {
+      this.deny(ws, 'spectator');
+      return;
+    }
+
+    const runs = this.normalizeRuns(rawRuns);
+    const chars = runs.reduce((sum, run) => sum + run.text.length, 0);
+
+    this.tv.message =
+      chars === 0
+        ? null
+        : {
+            id: (this.tv.message?.id ?? 0) + 1,
+            runs,
+            chars,
+            startedAt: now,
+            expiresAt: now + tvTextLifetime(chars),
+            emotion: this.tv.emotion,
+          };
+    await this.persist();
+
+    const state = this.tvState(now);
+    if (this.tv.message) {
+      this.broadcastToTvViewers({
+        type: 'tv-say',
+        payload: { ...this.tv.message, phase: state.phase, phaseAt: state.phaseAt, emotion: state.emotion },
+      });
+      // Кто телевизор не видит — всё равно слышит его голос через стены.
+      const voice = {
+        type: 'tv-voice' as const,
+        payload: { emotion: state.emotion, chars, startedAt: now },
+      };
+      for (const socket of this.ctx.getWebSockets()) {
+        const att = socket.deserializeAttachment() as GameAttachment | null;
+        if (this.tvVisibleFor(att)) continue;
+        safeSend(socket, voice);
+      }
+    }
+    // Панель мастера и жители комнаты видят ещё и фазу (сообщение могло её разбудить).
+    this.broadcastPlayers();
+  }
+
+  /** Взгляд идёт отдельным лёгким сообщением: без снапшота и без записи в storage. */
+  private handleTvLook(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    rawX: number | undefined,
+    rawY: number | undefined
+  ): void {
+    if (attachment.role !== 'dm') return;
+    const pick = (value: number | undefined): number =>
+      typeof value === 'number' && Number.isFinite(value) ? Math.max(-1, Math.min(1, value)) : 0;
+
+    const x = pick(rawX);
+    const y = pick(rawY);
+    // Дёргать сокетами на каждый пиксель незачем: шлём только заметные сдвиги.
+    if (Math.abs(x - this.tv.lookX) < 0.02 && Math.abs(y - this.tv.lookY) < 0.02) return;
+
+    this.tv.lookX = x;
+    this.tv.lookY = y;
+    this.broadcastToTvViewers({ type: 'tv-look', payload: { x, y } });
+  }
+
+  /** Чистим куски текста: только строки, только палитра, только по лимиту. */
+  private normalizeRuns(raw: Array<{ text?: unknown; color?: unknown }> | undefined): GameTextRun[] {
+    if (!Array.isArray(raw)) return [];
+    const runs: GameTextRun[] = [];
+    let total = 0;
+
+    for (const item of raw.slice(0, TV_MAX_RUNS)) {
+      if (typeof item?.text !== 'string') continue;
+      const text = item.text.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, GAME_TV_TEXT_MAX_CHARS - total);
+      if (!text) continue;
+      const color =
+        typeof item.color === 'string' && TV_TEXT_COLORS.includes(item.color.toLowerCase())
+          ? item.color.toLowerCase()
+          : TV_TEXT_COLORS[0];
+      runs.push({ text, color });
+      total += text.length;
+      if (total >= GAME_TV_TEXT_MAX_CHARS) break;
+    }
+
+    return runs;
+  }
+
+  // -------------------------------------------------------------------- чат
+
+  /** Игрок говорит: текст висит над его кубиком три секунды. */
+  private async handleSay(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    rawText: string | undefined
+  ): Promise<void> {
+    const playerId = attachment.playerId;
+    if (!playerId) {
+      this.deny(ws, 'spectator');
+      return;
+    }
+
+    const text = typeof rawText === 'string' ? rawText.replace(/\s+/g, ' ').trim().slice(0, CHAT_MAX_CHARS) : '';
+    if (!text) return;
+
+    const now = Date.now();
+    const last = this.chatAt.get(playerId) ?? 0;
+    if (now - last < GAME_CHAT_COOLDOWN_MS) return;
+    this.chatAt.set(playerId, now);
+
+    const me = this.players[playerId];
+    this.chatSeq += 1;
+    const entry: GameChatEntry = {
+      id: this.chatSeq,
+      playerId,
+      color: me.color,
+      runs: [{ text, color: me.color }],
+      chars: text.length,
+      cell: { x: me.x, y: me.y },
+      startedAt: now,
+      expiresAt: now + GAME_CHAT_MS,
+    };
+
+    for (const socket of this.ctx.getWebSockets()) {
+      safeSend(socket, { type: 'say', payload: entry });
+    }
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
@@ -289,6 +572,37 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   }
 
   // ------------------------------------------------------------------ helpers
+
+  /**
+   * Виден ли телевизор этому соединению: мастеру — всегда, игроку — только из
+   * второй комнаты. Вне комнаты не уходит ни экран, ни эмоции, ни текст.
+   */
+  private tvVisibleFor(attachment: GameAttachment | null): boolean {
+    if (!attachment) return false;
+    if (attachment.role === 'dm') return true;
+    if (!attachment.playerId) return false;
+    const me = this.players[attachment.playerId];
+    return canSeeTvFrom({ x: me.x, y: me.y });
+  }
+
+  /** Телевизор глазами клиента: переходные фазы доезжают по времени. */
+  private tvState(now: number): GameTvState {
+    let phase = this.tv.phase;
+    if (phase === 'waking' && now - this.tv.phaseAt >= GAME_TV_WAKE_MS) phase = 'on';
+    if (phase === 'sleeping' && now - this.tv.phaseAt >= GAME_TV_SLEEP_MS) phase = 'off';
+
+    const message =
+      this.tv.message && this.tv.message.expiresAt > now ? this.tv.message : null;
+
+    return {
+      phase,
+      phaseAt: this.tv.phaseAt,
+      emotion: this.tv.emotion,
+      look: { x: this.tv.lookX, y: this.tv.lookY },
+      message,
+      transitionMs: phase === 'waking' ? GAME_TV_WAKE_MS : phase === 'sleeping' ? GAME_TV_SLEEP_MS : 0,
+    };
+  }
 
   private snapshotFor(attachment: GameAttachment | null): GamePlayerState[] {
     const { online, present } = this.presence();
@@ -334,8 +648,17 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
           players: this.snapshotFor(att),
           now,
           cooldownMs: GAME_STEP_COOLDOWN_MS,
+          tv: this.tvVisibleFor(att) ? this.tvState(now) : null,
         },
       });
+    }
+  }
+
+  /** Рассылка только тем, кто видит телевизор (мастер + жители второй комнаты). */
+  private broadcastToTvViewers(message: GameServerMessage): void {
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as GameAttachment | null;
+      if (this.tvVisibleFor(att)) safeSend(ws, message);
     }
   }
 
