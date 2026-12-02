@@ -161,7 +161,7 @@ const settled = (promise, ms = 60) =>
 
 {
   const { lazyPage, state } = loadModules({ base: G, bases: [G, ORIGIN] });
-  const Page = lazyPage(() => Promise.reject(chunkError()));
+  const Page = lazyPage(() => Promise.reject(chunkError()), 'CharacterPage');
   const result = await settled(Page.__factory());
   check('чанк не приехал — перезагрузка', state.reloads === 1);
   check('Suspense держится, ошибка не мигает', result === 'pending', result);
@@ -169,9 +169,25 @@ const settled = (promise, ms = 60) =>
 
 {
   const { lazyPage, state } = loadModules({ base: G, bases: [G, ORIGIN], reloadsUsed: 2 });
-  const Page = lazyPage(() => Promise.reject(chunkError()));
+  const Page = lazyPage(() => Promise.reject(chunkError()), 'CharacterPage');
   check('попытки кончились — ошибка уходит в границу', (await settled(Page.__factory())) === 'rejected');
   check('лишней перезагрузки нет', state.reloads === 0);
+}
+
+{
+  // Vite иногда отдаёт вместо модуля `undefined`: раньше это вылезало игроку
+  // как «Cannot read properties of undefined (reading 'CharacterPage')».
+  const { lazyPage, recovery, state } = loadModules({ base: G, bases: [G, ORIGIN] });
+  const Page = lazyPage(() => Promise.resolve(undefined), 'CharacterPage');
+  const result = await settled(Page.__factory());
+  check('пустой модуль — тоже перезагрузка', state.reloads === 1 && result === 'pending');
+  check('ошибка помечена как «раздел не загрузился»', new recovery.SectionLoadError('X').name === 'SectionLoadError');
+}
+
+{
+  const { lazyPage, state } = loadModules({ base: G, bases: [G, ORIGIN] });
+  const Page = lazyPage(() => Promise.resolve({ Other: () => null }), 'CharacterPage');
+  check('чужой экспорт тоже лечится перезагрузкой', (await settled(Page.__factory())) === 'pending' && state.reloads === 1);
 }
 
 {
@@ -183,7 +199,7 @@ const settled = (promise, ms = 60) =>
 {
   const { lazyPage, state } = loadModules();
   const Component = () => null;
-  const loaded = await lazyPage(() => Promise.resolve({ default: Component })).__factory();
+  const loaded = await lazyPage(() => Promise.resolve({ CharacterPage: Component }), 'CharacterPage').__factory();
   check('успешная загрузка отдаёт компонент', loaded.default === Component && state.reloads === 0);
 }
 

@@ -23,6 +23,9 @@ function fraithCdnBootstrapPlugin(): Plugin {
   let entryJs = '';
   let entryCss = '';
   const commitShort = resolveGitShortSha();
+  // Время сборки кладём прямо в HTML: по нему клиент понимает, что на origin
+  // уже лежит другая сборка, и предлагает обновиться (см. UpdatePrompt).
+  const builtAt = new Date().toISOString();
 
   return {
     name: 'fraith-cdn-bootstrap',
@@ -207,7 +210,13 @@ function fraithCdnBootstrapPlugin(): Plugin {
 })();
 </script>`;
 
-        return cleaned.replace('</body>', `${bootstrapScript}\n  </body>`);
+        const buildMeta =
+          `<meta name="fraith-build" content="${commitShort}|${builtAt}" />`;
+        const withMeta = cleaned.match(/<head[^>]*>/i)
+          ? cleaned.replace(/<head[^>]*>/i, (tag) => `${tag}\n    ${buildMeta}`)
+          : cleaned.replace(/<html[^>]*>/i, (tag) => `${tag}\n  <head>${buildMeta}</head>`);
+
+        return withMeta.replace('</body>', `${bootstrapScript}\n  </body>`);
       },
     },
     writeBundle(options) {
@@ -219,7 +228,7 @@ function fraithCdnBootstrapPlugin(): Plugin {
             commit: commitShort,
             js: entryJs,
             css: entryCss,
-            builtAt: new Date().toISOString(),
+            builtAt,
           },
           null,
           2
