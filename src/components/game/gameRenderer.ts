@@ -230,9 +230,14 @@ export class GameRenderer {
   /** Последний ход мастера по каждому кубу — защита от спама кликом. */
   private dmStepAt = new Map<GameCubeId, number>();
   /** Электричество вселения: вспышки вокруг кубика, в который вошёл мастер. */
-  private possessions: Array<{ x: number; y: number; color: string; startedAt: number; seed: number }> = [];
+  private possessions: Array<{ x: number; y: number; color: string; sizeScale: number; startedAt: number; seed: number }> = [];
   /** Полотно разряда: маленький квадрат под эффект, собирается аддитивно. */
   private possessionCanvas: HTMLCanvasElement | null = null;
+  /**
+   * Когда кубик мастера должен «проснуться» после захвата. Ток входит в
+   * тёмный предмет, и только потом он загорается — в этом и весь кадр.
+   */
+  private cubeWakeAt = 0;
   /** Кубик, в который вселился мастер: камера едет за ним. */
   private possessedKey: string | null = null;
   /** Открыт ли барьер (по плитам) и насколько он уже проявился: 1 — закрыт. */
@@ -385,12 +390,12 @@ export class GameRenderer {
         continue;
       }
 
-      // Вселение мастера: кубик загорается, и вокруг него бьёт электричество.
+      // Вселение мастера: ток втягивается в кубик. Отпускание контроля — без
+      // эффекта: кубик просто гаснет обратно в «спящий», лишней вспышки нет.
       if (player.dmCube && player.controlled === true && !existing.controlled) {
         this.spawnPossession(existing.x, existing.y, player.color);
-      }
-      if (player.dmCube && player.controlled !== true && existing.controlled) {
-        this.spawnPossession(existing.x, existing.y, player.color);
+        // Кубик остаётся тёмным, пока в него не войдёт ток.
+        this.cubeWakeAt = performance.now() + 120;
       }
 
       existing.color = player.color;
@@ -430,7 +435,7 @@ export class GameRenderer {
     this.tv = state;
     // Мастер вселился в телевизор — та же электрическая вспышка, что и у кубика.
     if (state && previous !== 'waking' && state.phase === 'waking') {
-      this.spawnPossession(GAME_TV_CENTER.x, GAME_TV_CENTER.y, '#cfd9e8');
+      this.spawnPossession(GAME_TV_CENTER.x, GAME_TV_CENTER.y, '#cfd9e8', 2);
     }
   }
 
@@ -2492,7 +2497,14 @@ export class GameRenderer {
 
       // `dim`: 0 — хозяин в комнате, 1 — ушёл. Гасим и тело, и свечение, и блик:
       // цвет остаётся узнаваемым, но куб явно «спит».
-      const dim = clamp(view.dim, 0, 1);
+      // Захват: предмет wake'ается не мгновенно — сначала в него входит ток.
+      const wake =
+        view.dmCube && view.controlled ? clamp((nowMs - this.cubeWakeAt) / 190, 0, 1) : 1;
+      const dim = clamp(
+        view.dmCube && view.controlled ? Math.max(view.dim, DM_CUBE_DIM * (1 - wake)) : view.dim,
+        0,
+        1
+      );
       // Кубик мастера вне контроля гасим мягче: он должен читаться как бледно-
       // оранжевый даже «спящим», а не как серый камень.
       const color = this.mix(view.color, '#08090d', dim * (view.dmCube ? 0.5 : 0.82));
@@ -2558,26 +2570,28 @@ export class GameRenderer {
   // ------------------------------------------------------------- вселение
 
   /**
-   * Вспышка вселения: вокруг кубика бьёт электричество — та же школа, что у
-   * барьера, только вместо полосы на весь экран маленькая сфера под кубик.
+   * Захват объекта мастером. Это не «взрыв электричества», а кинематографичный
+   * прилёт тока: жилы снаружи втягиваются в объект, разряды ползут по его грани
+   * и в конце защёлкиваются контуром.
    *
-   * Слои те же, что у стекла: объёмное свечение, мембрана, хроматическая
-   * аберрация, каустика, шум, дрожащее ядро, бегущие разряды, искры и
-   * ударные волны. Собирается всё на отдельном полотне размером в пару клеток:
-   * так свечение накладывается аддитивно, а «блум» получается тремя
-   * масштабами одной картинки — без полноэкранного размытия.
+   * Круглых волн и симметричных колец здесь нет намеренно: кубик квадратный, и
+   * вся сцена привязана к его граням. Собирается всё на отдельном маленьком
+   * полотне аддитивно, поэтому свет складывается без полноэкранного размытия.
+   *
+   * `sizeScale` — во сколько раз сцена больше кубика (у телевизора экран шире).
    */
-  spawnPossession(x: number, y: number, color: string): void {
+  spawnPossession(x: number, y: number, color: string, sizeScale = 1): void {
     this.possessions.push({
       x,
       y,
       color,
+      sizeScale,
       startedAt: performance.now(),
       seed: Math.random() * 100,
     });
     if (this.possessions.length > 6) this.possessions.shift();
-    // Короткая вспышка на всём поле — как удар стекла, только мягче.
-    this.flash = Math.max(this.flash, 0.22);
+    // Кадр не вспыхивает на весь экран: берут под контроль маленький предмет.
+    this.flash = Math.max(this.flash, 0.08);
   }
 
   private drawPossessions(now: number): void {
@@ -2592,7 +2606,8 @@ export class GameRenderer {
 
       const sx = this.screenX(burst.x);
       const sy = this.screenY(burst.y);
-      const reach = cellPx * 1.2;
+      // Полотно заметно больше кубика: жилы приходят снаружи.
+      const reach = cellPx * 1.15 * burst.sizeScale;
       const px = Math.max(48, Math.ceil(reach * 2 * this.dpr));
 
       if (!this.possessionCanvas) this.possessionCanvas = document.createElement('canvas');
@@ -2608,24 +2623,26 @@ export class GameRenderer {
       pctx.clearRect(0, 0, px, px);
       pctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       pctx.translate(reach, reach);
-      // Всё, что светится, складывается: так разряды не «съедают» друг друга
-      // и в центре появляется честное пересвечивание.
+      // Всё светящееся складывается: разряды не «съедают» друг друга.
       pctx.globalCompositeOperation = 'lighter';
       this.paintPossession(pctx, burst, t, elapsed, cellPx, reach);
 
-      // Компоновка: три масштаба одной картинки вместо размытия. Мягкий ореол
-      // стоит один drawImage, а не полноэкранный фильтр.
+      // Компоновка: два масштаба одной картинки вместо размытия. Ореол стоит
+      // один drawImage, а не полноэкранный фильтр.
+      // Дрожь: картинка дёргается на доли пикселя — разряд «живой».
+      const shiver = Math.floor(elapsed / 40);
+      const jx = (hash01(burst.seed + shiver * 1.7) - 0.5) * cellPx * 0.018;
+      const jy = (hash01(burst.seed + shiver * 2.3 + 5.1) - 0.5) * cellPx * 0.018;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      ctx.translate(sx, sy);
+      ctx.translate(sx + jx, sy + jy);
       const blit = (scale: number, alpha: number) => {
         ctx.globalAlpha = clamp(alpha, 0, 1);
         const side = reach * 2 * scale;
         ctx.drawImage(this.possessionCanvas as HTMLCanvasElement, -side / 2, -side / 2, side, side);
       };
       blit(1, 1);
-      blit(1.16, 0.34);
-      blit(1.55, 0.17);
+      blit(1.24, 0.26);
       ctx.restore();
     }
 
@@ -2633,12 +2650,12 @@ export class GameRenderer {
   }
 
   /**
-   * Сама сцена разряда. `t` — прогресс 0…1, `elapsed` — миллисекунды: по нему
-   * дёргаются молнии (пересобираются каждые 45 мс, как настоящий разряд).
+   * Сама сцена захвата. `t` — прогресс 0…1, `elapsed` — миллисекунды: по нему
+   * разряды пересобираются каждые 40 мс, поэтому картинка «трещит».
    */
   private paintPossession(
     pctx: CanvasRenderingContext2D,
-    burst: { color: string; seed: number },
+    burst: { color: string; seed: number; sizeScale: number },
     t: number,
     elapsed: number,
     cellPx: number,
@@ -2647,249 +2664,419 @@ export class GameRenderer {
     const TAU = Math.PI * 2;
     const seed = burst.seed;
     const color = burst.color;
-    const white = '#f4f9ff';
-    const crackle = Math.floor(elapsed / 45);
+    const crackle = Math.floor(elapsed / 40);
+    // Полусторона кубика (`size = cell * 0.666`) и отступ контура наружу.
+    const half = cellPx * 0.333 * burst.sizeScale;
+    const pad = Math.max(1.2, cellPx * 0.022);
+    const smooth = (x: number) => {
+      const k = clamp(x, 0, 1);
+      return k * k * (3 - 2 * k);
+    };
 
-    // Огибающие: короткий поджиг, плотное тело, длинный хвост.
-    const ignite = clamp(t / 0.07, 0, 1);
-    const body = t < 0.6 ? 1 : clamp(1 - (t - 0.6) / 0.4, 0, 1);
-    const coreFade = clamp(1 - t / 0.55, 0, 1);
-    const tail = clamp(1 - t, 0, 1) ** 2;
+    // Огибающие: прилёт, удержание, затухание. «Защёлка» — короткий момент,
+    // когда контроль уже взят, но ток ещё не погас.
+    const arrive = smooth(t / 0.28);
+    const hold = t < 0.55 ? 1 : clamp(1 - (t - 0.55) / 0.4, 0, 1);
+    const lock = clamp((t - 0.3) / 0.12, 0, 1) * clamp(1 - (t - 0.6) / 0.24, 0, 1);
 
-    // 1. Объёмное свечение: тёплое пятно цвета кубика, растёт и остывает.
-    const haloR = reach * (0.62 + 0.3 * Math.min(1, t * 2.2));
-    const halo = pctx.createRadialGradient(0, 0, 0, 0, 0, haloR);
-    // Кубик должен читаться сквозь вспышку: центр не выжигаем в белый.
-    halo.addColorStop(0, this.withAlpha('#ffffff', 0.3 * ignite * (0.5 + 0.5 * coreFade)));
-    halo.addColorStop(0.22, this.withAlpha(color, 0.34 * body));
-    halo.addColorStop(0.55, this.withAlpha(color, 0.13 * body));
-    halo.addColorStop(1, this.withAlpha(color, 0));
-    pctx.fillStyle = halo;
+    // 1. Свет самого объекта: три расширяющихся квадрата, а не круглый ореол.
+    //    Свечение повторяет форму предмета и не выглядит «фонарём».
+    const halo: Array<[number, number]> = [
+      [0.5, 0.032],
+      [0.26, 0.043],
+      [0.1, 0.05],
+    ];
+    for (const [expand, alpha] of halo) {
+      const side = (half + pad) * (1 + expand) * 2;
+      pctx.fillStyle = this.withAlpha(color, alpha * arrive * hold);
+      pctx.fillRect(-side / 2, -side / 2, side, side);
+    }
+
+    // 1.5. Отблеск на полу: три полосы под предметом гаснут книзу. Без них свет
+    //      висит в воздухе и читается как наклейка поверх картинки.
+    const spill: Array<[number, number, number]> = [
+      [0.1, 1.4, 0.05],
+      [0.3, 1.2, 0.028],
+      [0.6, 0.9, 0.014],
+    ];
+    for (const [from, scale, alpha] of spill) {
+      pctx.fillStyle = this.withAlpha(color, alpha * arrive * hold);
+      const w = (half + pad) * 2 * scale;
+      pctx.fillRect(-w / 2, half + pad + (from - 0.1) * half, w, half * 0.5 * (1 - from));
+    }
+
+    // Мягкая сердцевина: короткая вспышка внутри предмета, сразу остывает,
+    // кубик виден сквозь неё.
+    const coreR = half * 1.55;
+    const core = pctx.createRadialGradient(0, 0, 0, 0, 0, coreR);
+    core.addColorStop(0, `rgba(255, 255, 255, ${0.07 * arrive * (0.5 + 0.5 * lock)})`);
+    core.addColorStop(0.55, this.withAlpha(color, 0.05 * arrive * hold));
+    core.addColorStop(1, this.withAlpha(color, 0));
+    pctx.fillStyle = core;
     pctx.beginPath();
-    pctx.arc(0, 0, haloR, 0, TAU);
+    pctx.arc(0, 0, coreR, 0, TAU);
     pctx.fill();
 
-    // 2. Мембрана: у сферы появляется край — она читается как объём, а не как
-    //    пятно света. Край светится сильнее снизу-справа: свет приходит извне.
-    const rimR = reach * (0.44 + 0.4 * t);
-    const rim = pctx.createRadialGradient(0, 0, rimR * 0.72, 0, 0, rimR);
-    rim.addColorStop(0, this.withAlpha(color, 0));
-    rim.addColorStop(0.78, this.withAlpha('#cfe4ff', 0.1 * body));
-    rim.addColorStop(0.93, this.withAlpha(white, 0.34 * body * (0.6 + 0.4 * Math.sin(elapsed * 0.006))));
-    rim.addColorStop(1, this.withAlpha(color, 0));
-    pctx.fillStyle = rim;
-    pctx.beginPath();
-    pctx.arc(0, 0, rimR, 0, TAU);
-    pctx.fill();
+    // 2. Сканирующая полоса проходит по грани сверху вниз — приём из барьера:
+    //    предмет как будто «считывают» перед захватом.
+    const bandK = clamp((t - 0.1) / 0.36, 0, 1);
+    if (bandK > 0 && bandK < 1) {
+      const by = -half + 2 * half * bandK;
+      const bandH = half * 0.75;
+      const band = pctx.createLinearGradient(0, by - bandH / 2, 0, by + bandH / 2);
+      band.addColorStop(0, this.withAlpha(color, 0));
+      band.addColorStop(0.5, `rgba(238, 248, 255, ${0.11 * hold})`);
+      band.addColorStop(1, this.withAlpha(color, 0));
+      pctx.fillStyle = band;
+      pctx.fillRect(-half, by - bandH / 2, half * 2, bandH);
+      // Кромка полосы с аберрацией: красная строка выше, голубая ниже.
+      const line = Math.max(0.6, cellPx * 0.011);
+      pctx.fillStyle = `rgba(255, 96, 112, ${0.22 * hold})`;
+      pctx.fillRect(-half, by - line * 1.8, half * 2, line);
+      pctx.fillStyle = `rgba(250, 252, 255, ${0.34 * hold})`;
+      pctx.fillRect(-half, by - line * 0.5, half * 2, line * 0.85);
+      pctx.fillStyle = `rgba(104, 214, 255, ${0.22 * hold})`;
+      pctx.fillRect(-half, by + line * 0.9, half * 2, line);
+    }
 
-    // 3. Хроматическая аберрация на краю: стекло, а не линия.
-    pctx.lineWidth = Math.max(0.7, cellPx * 0.01);
-    pctx.strokeStyle = `rgba(255, 76, 96, ${0.3 * body})`;
-    pctx.beginPath();
-    pctx.arc(-1.4, 0, rimR * 0.97, 0, TAU);
-    pctx.stroke();
-    pctx.strokeStyle = `rgba(86, 206, 255, ${0.3 * body})`;
-    pctx.beginPath();
-    pctx.arc(1.4, 0, rimR * 0.97, 0, TAU);
-    pctx.stroke();
+    // 3. Ток ползёт по самой грани: ломаные идут от края внутрь, с ветвями.
+    //    Именно этот слой читается как «электричество внутри предмета».
+    const crawlers = 7;
+    for (let c = 0; c < crawlers; c += 1) {
+      const cs = seed + c * 5.37;
+      const side = Math.floor(hash01(cs) * 4) % 4;
+      const along = (hash01(cs + 1.1) * 2 - 1) * half * 0.86;
+      let startX = 0;
+      let startY = 0;
+      let dirX = 0;
+      let dirY = 0;
+      const skew = (hash01(cs + 2.2) - 0.5) * 0.9;
+      if (side === 0) {
+        startX = along;
+        startY = -half + pad;
+        dirX = skew;
+        dirY = 1;
+      } else if (side === 1) {
+        startX = along;
+        startY = half - pad;
+        dirX = skew;
+        dirY = -1;
+      } else if (side === 2) {
+        startX = -half + pad;
+        startY = along;
+        dirX = 1;
+        dirY = skew;
+      } else {
+        startX = half - pad;
+        startY = along;
+        dirX = -1;
+        dirY = skew;
+      }
+      const norm = Math.hypot(dirX, dirY) || 1;
+      dirX /= norm;
+      dirY /= norm;
 
-    // 3.5. Бегущий блик по мембране: узкая дуга, которая обходит сферу, —
-    //      тот же приём, что сканирующая линия у стекла. Она и «оживляет»
-    //      кадр между ударными волнами.
-    if (body > 0.02) {
-      const sweep = elapsed * 0.0045 + seed;
-      const arcSpan = 0.85;
+      const length = half * (0.8 + 0.9 * hash01(cs + 3.3));
+      const grow = clamp((t - (0.1 + 0.3 * hash01(cs + 4.4))) / 0.26, 0, 1);
+      if (grow <= 0) continue;
+      // К концу захвата часть жил гаснет совсем — картинка успокаивается,
+      // а не обрывается на полной яркости.
+      if (t > 0.66 && hash01(cs + 13.1) > 0.25 + (1 - t) * 2) continue;
       const steps = 10;
-      for (let i = 0; i < steps; i += 1) {
-        const from = sweep - arcSpan * ((i + 1) / steps);
-        const to = sweep - arcSpan * (i / steps);
-        pctx.beginPath();
-        pctx.arc(0, 0, rimR * 0.99, from, to);
-        pctx.strokeStyle = `rgba(238, 249, 255, ${(0.3 * body * (1 - i / steps)) / steps})`;
-        pctx.lineWidth = Math.max(1, cellPx * 0.02);
-        pctx.stroke();
+      const jitter = half * 0.21;
+      pctx.beginPath();
+      pctx.moveTo(startX, startY);
+      let headX = startX;
+      let headY = startY;
+      const curl = (hash01(cs + 12.7) - 0.5) * 0.5;
+      for (let step = 1; step <= steps; step += 1) {
+        const k = (step / steps) * grow;
+        const wobble = (hash01(cs + step * 2.71 + crackle * 0.43) - 0.5) * jitter;
+        // Немного закрутки: жила уходит в сторону, а не идёт по линейке.
+        const bend = curl * k * k;
+        const bx = dirX * Math.cos(bend) - dirY * Math.sin(bend);
+        const by = dirX * Math.sin(bend) + dirY * Math.cos(bend);
+        headX = startX + bx * length * k - by * wobble;
+        headY = startY + by * length * k + bx * wobble;
+        pctx.lineTo(headX, headY);
       }
-    }
-
-    // 4. Ударные волны: две, вторая отстаёт. Каждая волна тройная — красная,
-    //    белая, голубая: та же аберрация, что у разряда по стеклу.
-    for (let wave = 0; wave < 2; wave += 1) {
-      const local = (t - wave * 0.11) / 0.72;
-      if (local <= 0 || local >= 1) continue;
-      const rr = reach * (0.2 + 0.92 * local);
-      const fade = (1 - local) ** 2;
-      const width = Math.max(0.7, cellPx * 0.024 * (1 - local) + 0.5);
-      pctx.lineWidth = width;
-      pctx.strokeStyle = `rgba(255, 92, 110, ${0.34 * fade})`;
-      pctx.beginPath();
-      pctx.arc(-1.6, 0.4, rr, 0, TAU);
-      pctx.stroke();
-      pctx.strokeStyle = `rgba(250, 252, 255, ${0.72 * fade})`;
-      pctx.beginPath();
-      pctx.arc(0, 0, rr, 0, TAU);
-      pctx.stroke();
-      pctx.strokeStyle = `rgba(92, 204, 255, ${0.34 * fade})`;
-      pctx.beginPath();
-      pctx.arc(1.6, -0.4, rr, 0, TAU);
-      pctx.stroke();
-    }
-
-    // 5. Каустика: тонкие волнистые жилки, ползущие по сфере.
-    for (let filament = 0; filament < 5; filament += 1) {
-      const base = seed + filament * 1.93;
-      const rr = reach * (0.28 + 0.3 * hash01(base));
-      const span = 1.4 + 0.9 * hash01(base + 4.2);
-      pctx.beginPath();
-      for (let i = 0; i <= 20; i += 1) {
-        const k = i / 20;
-        const angle = base + t * 1.1 + k * span;
-        const radius = rr + Math.sin(k * 7 + elapsed * 0.005 + base) * reach * 0.07;
-        const px = Math.cos(angle) * radius;
-        const py = Math.sin(angle) * radius * 0.92;
-        if (i === 0) pctx.moveTo(px, py);
-        else pctx.lineTo(px, py);
-      }
-      pctx.strokeStyle = `rgba(216, 238, 255, ${0.1 * body})`;
-      pctx.lineWidth = Math.max(0.6, cellPx * 0.008);
-      pctx.stroke();
-    }
-
-    // 6. Молнии: из центра наружу, с изломами и ветвями. Каждая — двумя
-    //    проходами: широкий полупрозрачный (свечение) и тонкий яркий (жила).
-    const bolts = 9;
-    for (let bolt = 0; bolt < bolts; bolt += 1) {
-      const boltSeed = seed + bolt * 7.13;
-      const angle = (bolt / bolts) * TAU + seed * 0.4 + t * 0.5;
-      const flicker = 0.55 + 0.45 * Math.sin(elapsed * 0.05 + boltSeed);
-      const length = reach * (0.6 + 0.45 * hash01(boltSeed));
-      const segments = 7;
-      const jitter = reach * (0.16 + 0.1 * hash01(boltSeed + 2.7));
-
-      const tracePath = (fromAngle: number, fromDistance: number, len: number, steps: number, jit: number, salt: number) => {
-        pctx.beginPath();
-        for (let step = 0; step <= steps; step += 1) {
-          const k = step / steps;
-          // Изломы сильнее к середине: у центра и у кончика разряд ровный.
-          const spread = jit * (1 - Math.abs(k - 0.5) * 1.4);
-          const wobble =
-            (hash01(salt + step * 3.71 + crackle * 0.83) - 0.5) * spread +
-            Math.sin(k * 9 + elapsed * 0.012 + salt) * jit * 0.22;
-          const distance = fromDistance + len * k;
-          const px = Math.cos(fromAngle) * distance - Math.sin(fromAngle) * wobble;
-          const py = Math.sin(fromAngle) * distance + Math.cos(fromAngle) * wobble;
-          if (step === 0) pctx.moveTo(px, py);
-          else pctx.lineTo(px, py);
-        }
-      };
-
-      tracePath(angle, reach * 0.06, length, segments, jitter, boltSeed);
-      pctx.lineWidth = Math.max(1.2, cellPx * 0.045);
-      pctx.strokeStyle = this.withAlpha(color, 0.16 * body * flicker * ignite);
-      pctx.stroke();
-      pctx.lineWidth = Math.max(0.7, cellPx * 0.013);
-      pctx.strokeStyle = `rgba(240, 249, 255, ${(0.25 + 0.6 * flicker) * body})`;
-      pctx.stroke();
-
-      // Ветви: короткие отростки на 45–70% длины — без них разряд выглядит
-      // нарисованным, а не электрическим.
-      if (hash01(boltSeed + 9.1) > 0.35) {
-        const branchAt = 0.45 + 0.25 * hash01(boltSeed + 1.3);
-        const branchAngle = angle + (hash01(boltSeed + 5.5) - 0.5) * 1.1;
-        tracePath(branchAngle, length * branchAt, length * 0.3, 4, jitter * 0.7, boltSeed + 17);
-        pctx.lineWidth = Math.max(0.6, cellPx * 0.009);
-        pctx.strokeStyle = `rgba(226, 243, 255, ${0.45 * body * flicker})`;
-        pctx.stroke();
-      }
-    }
-
-    // 7. Радиальные лучи: короткие световые спицы вокруг ядра.
-    for (let beam = 0; beam < 12; beam += 1) {
-      const beamSeed = seed + beam * 2.31;
-      const angle = (beam / 12) * TAU + seed;
-      const inner = reach * 0.14;
-      const outer = reach * (0.3 + 0.22 * hash01(beamSeed) + 0.12 * Math.sin(elapsed * 0.008 + beam));
-      const alpha = 0.1 * body * (0.4 + 0.6 * hash01(beamSeed + crackle * 0.11));
-      pctx.beginPath();
-      pctx.moveTo(Math.cos(angle) * inner, Math.sin(angle) * inner);
-      pctx.lineTo(Math.cos(angle) * outer, Math.sin(angle) * outer);
-      pctx.strokeStyle = `rgba(236, 248, 255, ${alpha})`;
-      pctx.lineWidth = Math.max(0.6, cellPx * 0.007);
-      pctx.stroke();
-    }
-
-    // 8. Шум мембраны: мелкое зерно внутри сферы — «электрическая пыль».
-    for (let speck = 0; speck < 48; speck += 1) {
-      const speckSeed = seed + speck * 0.77;
-      const angle = hash01(speckSeed) * TAU;
-      const radius = reach * 0.85 * Math.sqrt(hash01(speckSeed + 1.7));
-      const flick = hash01(speckSeed + crackle * 0.37);
-      if (flick < 0.55) continue;
-      const size = Math.max(0.7, cellPx * 0.012 * (0.5 + flick));
-      pctx.fillStyle = `rgba(240, 250, 255, ${0.16 * body * flick})`;
-      pctx.fillRect(Math.cos(angle) * radius, Math.sin(angle) * radius, size, size);
-    }
-
-    // 9. Ядро: дрожащая замкнутая жила, гаснет первой. Три прохода — объём,
-    //    тело и белая жила: так центр читается горячим даже на светлом кубе.
-    if (coreFade > 0.01) {
-      const coreR = reach * (0.1 + 0.05 * (1 - coreFade));
-      const corePath = () => {
-        pctx.beginPath();
-        for (let i = 0; i <= 26; i += 1) {
-          const angle = (i / 26) * TAU;
-          const wobble =
-            Math.sin(angle * 3 + elapsed * 0.02) * 0.16 +
-            Math.sin(angle * 5 - elapsed * 0.013) * 0.09 +
-            Math.sin(angle * 2 + seed) * 0.06;
-          const radius = coreR * (1 + wobble);
-          const px = Math.cos(angle) * radius;
-          const py = Math.sin(angle) * radius;
-          if (i === 0) pctx.moveTo(px, py);
-          else pctx.lineTo(px, py);
-        }
-        pctx.closePath();
-      };
-
-      const coreGlow = pctx.createRadialGradient(0, 0, 0, 0, 0, reach * 0.3);
-      coreGlow.addColorStop(0, `rgba(255, 255, 255, ${0.26 * coreFade})`);
-      coreGlow.addColorStop(0.42, this.withAlpha(color, 0.22 * coreFade));
-      coreGlow.addColorStop(1, this.withAlpha(color, 0));
-      pctx.fillStyle = coreGlow;
-      pctx.beginPath();
-      pctx.arc(0, 0, reach * 0.3, 0, TAU);
-      pctx.fill();
-
-      corePath();
+      const flicker = 0.45 + 0.55 * Math.sin(elapsed * 0.05 + cs);
       pctx.lineJoin = 'round';
-      pctx.lineWidth = Math.max(2, cellPx * 0.05);
-      pctx.strokeStyle = this.withAlpha(color, 0.3 * coreFade);
+      const die = t < 0.6 ? 1 : clamp(1 - (t - 0.6) / 0.32, 0, 1);
+      pctx.lineWidth = Math.max(1.8, cellPx * 0.05);
+      pctx.strokeStyle = this.withAlpha(color, 0.24 * hold * die * flicker);
       pctx.stroke();
-      pctx.lineWidth = Math.max(1, cellPx * 0.018);
-      pctx.strokeStyle = `rgba(232, 246, 255, ${0.7 * coreFade})`;
+      pctx.lineWidth = Math.max(0.8, cellPx * 0.018);
+      pctx.strokeStyle = `rgba(214, 238, 255, ${(0.34 + 0.36 * flicker) * hold * die})`;
       pctx.stroke();
-      pctx.lineWidth = Math.max(0.7, cellPx * 0.008);
-      pctx.strokeStyle = `rgba(255, 255, 255, ${0.85 * coreFade})`;
+      pctx.lineWidth = Math.max(0.7, cellPx * 0.0095);
+      pctx.strokeStyle = `rgba(253, 255, 255, ${(0.7 + 0.3 * flicker) * hold * die})`;
       pctx.stroke();
       pctx.lineJoin = 'miter';
+
+      // Ветвь — короткий отросток в сторону: без ветвей разряд «нарисованный».
+      if (hash01(cs + 9.7) > 0.4 && grow > 0.45) {
+        const angle = Math.atan2(dirY, dirX) + (hash01(cs + 6.1) - 0.5) * 1.9;
+        const arm = half * 0.3 * (0.5 + hash01(cs + 11.1));
+        pctx.beginPath();
+        pctx.moveTo(headX, headY);
+        pctx.lineTo(headX + Math.cos(angle) * arm, headY + Math.sin(angle) * arm);
+        pctx.lineWidth = Math.max(0.5, cellPx * 0.009);
+        pctx.strokeStyle = `rgba(230, 245, 255, ${0.3 * hold * flicker})`;
+        pctx.stroke();
+      }
+
+      // Голова разряда: яркая точка, из которой ток «растёт».
+      const head = Math.max(0.8, cellPx * 0.015);
+      pctx.fillStyle = `rgba(255, 255, 255, ${0.55 * hold * flicker})`;
+      pctx.fillRect(headX - head / 2, headY - head / 2, head, head);
     }
 
-    // 10. Искры: разлетаются наружу и вниз, гаснут по пути.
-    for (let spark = 0; spark < 14; spark += 1) {
-      const sparkSeed = seed + spark * 3.17;
-      const angle = hash01(sparkSeed) * TAU;
-      const speed = 0.55 + 0.8 * hash01(sparkSeed + 1.1);
-      const distance = reach * (0.1 + speed * t) * (0.7 + 0.4 * hash01(sparkSeed + 2.3));
-      if (distance > reach * 0.95) continue;
-      const drift = -reach * 0.08 * t * t;
-      const px = Math.cos(angle) * distance;
-      const py = Math.sin(angle) * distance * 0.9 + drift;
-      const tailX = px - Math.cos(angle) * reach * 0.08 * (1 - t);
-      const tailY = py - Math.sin(angle) * reach * 0.08 * (1 - t);
+    // 4. Прилёт снаружи: жилы тянутся к предмету и входят в грань. Голова жилы
+    //    бежит внутрь, хвост тает — это и есть «втягивание» тока в объект.
+    const strands = 11;
+    for (let s = 0; s < strands; s += 1) {
+      const ss = seed + 11.7 + s * 3.91;
+      const angle = hash01(ss) * TAU;
+      const edge = half / Math.max(Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle)), 0.0001);
+      const far = Math.max(edge * 1.3, reach * (0.45 + 0.45 * hash01(ss + 2.3)));
+      const p = smooth((t - (0.06 + 0.2 * hash01(ss + 3.3))) / 0.36);
+      if (p <= 0 || p >= 1) continue;
+      const headDist = far + (edge * 0.98 - far) * p;
+      const tailLen = far * 0.34 * (1 - 0.45 * p);
+      const lift = Math.sin(Math.PI * Math.min(1, p * 1.05));
+      const segs = 8;
       pctx.beginPath();
-      pctx.moveTo(tailX, tailY);
+      let headX = 0;
+      let headY = 0;
+      for (let k = 0; k <= segs; k += 1) {
+        const dist = headDist + (tailLen * k) / segs;
+        const wobble = (hash01(ss + k * 4.13 + crackle * 0.57) - 0.5) * cellPx * 0.07;
+        const x = Math.cos(angle) * dist - Math.sin(angle) * wobble;
+        const y = Math.sin(angle) * dist + Math.cos(angle) * wobble;
+        if (k === 0) {
+          headX = x;
+          headY = y;
+          pctx.moveTo(x, y);
+        } else {
+          pctx.lineTo(x, y);
+        }
+      }
+      pctx.lineCap = 'round';
+      pctx.lineWidth = Math.max(1.2, cellPx * 0.032);
+      pctx.strokeStyle = this.withAlpha(color, 0.18 * lift);
+      pctx.stroke();
+      pctx.lineWidth = Math.max(0.6, cellPx * 0.011);
+      pctx.strokeStyle = `rgba(248, 253, 255, ${0.85 * lift})`;
+      pctx.stroke();
+      pctx.lineCap = 'butt';
+      // Искра на голове жилы — она и въезжает в грань.
+      const spark = Math.max(0.9, cellPx * 0.017);
+      pctx.fillStyle = `rgba(255, 255, 255, ${0.85 * lift})`;
+      pctx.fillRect(headX - spark / 2, headY - spark / 2, spark, spark);
+      // В момент входа — короткий крест: контакт с поверхностью предмета.
+      if (p > 0.72) {
+        const flare = (p - 0.72) / 0.28;
+        const arm2 = cellPx * 0.05 * flare;
+        pctx.beginPath();
+        pctx.moveTo(headX - arm2, headY);
+        pctx.lineTo(headX + arm2, headY);
+        pctx.moveTo(headX, headY - arm2);
+        pctx.lineTo(headX, headY + arm2);
+        pctx.strokeStyle = `rgba(226, 244, 255, ${0.5 * (1 - flare) + 0.2})`;
+        pctx.lineWidth = Math.max(0.5, cellPx * 0.008);
+        pctx.stroke();
+      }
+    }
+
+    // 4.5. Первый удар: одна яркая жила входит в предмет раньше остальных и
+    //      оставляет тлеющую точку контакта. Без него захват начинается
+    //      «из тумана» — непонятно, с чего всё пошло.
+    {
+      const fs = seed + 77.7;
+      const angle = -Math.PI / 2 + (hash01(fs) - 0.5) * 0.9;
+      const edge = half / Math.max(Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle)), 0.0001);
+      const contactX = Math.cos(angle) * edge;
+      const contactY = Math.sin(angle) * edge;
+      const p = smooth(t / 0.17);
+      if (p > 0 && p < 1) {
+        const far = reach * 0.95;
+        const headDist = far + (edge * 0.98 - far) * p;
+        const tailLen = far * 0.45 * (1 - 0.4 * p);
+        const lift = Math.sin(Math.PI * 0.5 * Math.min(1, p * 1.2));
+        pctx.beginPath();
+        for (let k = 0; k <= 6; k += 1) {
+          const dist = headDist + (tailLen * k) / 6;
+          const wobble = (hash01(fs + k * 3.3 + crackle * 0.77) - 0.5) * cellPx * 0.05 * (0.4 + k / 6);
+          const x = Math.cos(angle) * dist - Math.sin(angle) * wobble;
+          const y = Math.sin(angle) * dist + Math.cos(angle) * wobble;
+          if (k === 0) pctx.moveTo(x, y);
+          else pctx.lineTo(x, y);
+        }
+        pctx.lineCap = 'round';
+        pctx.lineWidth = Math.max(2, cellPx * 0.055);
+        pctx.strokeStyle = this.withAlpha(color, 0.34 * lift);
+        pctx.stroke();
+        pctx.lineWidth = Math.max(0.8, cellPx * 0.017);
+        pctx.strokeStyle = `rgba(255, 255, 255, ${0.95 * lift})`;
+        pctx.stroke();
+        pctx.lineCap = 'butt';
+      }
+      // Тлеющая точка контакта: три квадрата, гаснут к середине эффекта.
+      const ember = clamp(1 - (t - 0.12) / 0.45, 0, 1);
+      if (ember > 0.01) {
+        const sizes: Array<[number, number]> = [
+          [0.05, 0.34],
+          [0.1, 0.14],
+          [0.18, 0.05],
+        ];
+        for (const [ratio, alpha] of sizes) {
+          const side = cellPx * ratio;
+          pctx.fillStyle = `rgba(255, 246, 230, ${alpha * ember})`;
+          pctx.fillRect(contactX - side / 2, contactY - side / 2, side, side);
+        }
+      }
+    }
+
+    // 5. Ток по рёбрам: не ровный пунктир, а рваные куски в случайных местах,
+    //    которые каждый кадр разряда прыгают. Так грань «под током», а не
+    //    выделена рамочкой. Плюс слабый ровный контур, чтобы силуэт не терялся.
+    const q = half + pad;
+    const chroma = Math.max(0.8, cellPx * 0.014);
+    const fragments: Array<{ x1: number; y1: number; x2: number; y2: number; a: number }> = [];
+    for (let g = 0; g < 16; g += 1) {
+      const gs = seed + 21.3 + g * 1.77 + crackle * 2.91;
+      const side = Math.floor(hash01(gs) * 4) % 4;
+      const a0 = (hash01(gs + 1.1) * 2 - 1) * q;
+      const len = (0.1 + 0.5 * hash01(gs + 2.2)) * q * (hash01(gs + 3.3) > 0.5 ? 1 : -1);
+      const a1 = clamp(a0 + len, -q, q);
+      const wobble = (hash01(gs + 4.4) - 0.5) * Math.max(0.6, cellPx * 0.022);
+      let x1: number;
+      let y1: number;
+      let x2: number;
+      let y2: number;
+      if (side === 0) {
+        x1 = a0;
+        y1 = -q;
+        x2 = a1;
+        y2 = -q + wobble;
+      } else if (side === 1) {
+        x1 = a0;
+        y1 = q;
+        x2 = a1;
+        y2 = q + wobble;
+      } else if (side === 2) {
+        x1 = -q;
+        y1 = a0;
+        x2 = -q + wobble;
+        y2 = a1;
+      } else {
+        x1 = q;
+        y1 = a0;
+        x2 = q + wobble;
+        y2 = a1;
+      }
+      fragments.push({ x1, y1, x2, y2, a: 0.3 + 0.7 * hash01(gs + 5.5) });
+    }
+    // Ровный контур: держит силуэт предмета между вспышками фрагментов.
+    pctx.lineWidth = Math.max(0.8, cellPx * 0.014);
+    pctx.strokeStyle = `rgba(236, 246, 255, ${0.16 * hold})`;
+    pctx.strokeRect(-q, -q, q * 2, q * 2);
+
+    // Фрагменты рисуются пачками: два «жарких» набора вместо 16 отдельных
+    // обводок — так слой стоит 8 вызовов, а не 64.
+    for (const hot of [true, false]) {
+      const list = fragments.filter((f) => (hot ? f.a >= 0.6 : f.a < 0.6));
+      if (list.length === 0) continue;
+      const scale = hot ? 1 : 0.45;
+      const trace = () => {
+        pctx.beginPath();
+        for (const f of list) {
+          pctx.moveTo(f.x1, f.y1);
+          pctx.lineTo(f.x2, f.y2);
+        }
+      };
+      // Красный и голубой сдвиги — аберрация, как у стекла барьера.
+      pctx.lineWidth = Math.max(0.8, cellPx * 0.014);
+      pctx.strokeStyle = `rgba(255, 92, 108, ${0.26 * hold * scale})`;
+      pctx.save();
+      pctx.translate(-chroma, chroma * 0.4);
+      trace();
+      pctx.stroke();
+      pctx.restore();
+      pctx.strokeStyle = `rgba(96, 210, 255, ${0.26 * hold * scale})`;
+      pctx.save();
+      pctx.translate(chroma, -chroma * 0.4);
+      trace();
+      pctx.stroke();
+      pctx.restore();
+      // Свечение и белая жила.
+      pctx.lineWidth = Math.max(1.6, cellPx * 0.045);
+      pctx.strokeStyle = this.withAlpha(color, 0.2 * hold * scale);
+      trace();
+      pctx.stroke();
+      pctx.lineWidth = Math.max(0.7, cellPx * 0.012);
+      pctx.strokeStyle = `rgba(246, 252, 255, ${0.6 * hold * scale})`;
+      trace();
+      pctx.stroke();
+    }
+
+    // 6. Защёлкивание: углы вспыхивают короткими уголками — момент, когда
+    //    контроль взят. Это единственный «щелчок» в эффекте.
+    if (lock > 0.01) {
+      const arm = half * (0.24 + 0.55 * lock);
+      pctx.lineWidth = Math.max(1, cellPx * 0.022);
+      pctx.strokeStyle = `rgba(255, 255, 255, ${0.7 * lock})`;
+      const corners: Array<[number, number, number, number]> = [
+        [-1, -1, 1, 1],
+        [1, -1, -1, 1],
+        [-1, 1, 1, -1],
+        [1, 1, -1, -1],
+      ];
+      for (const [cx, cy, dx, dy] of corners) {
+        const x = cx * (half + pad);
+        const y = cy * (half + pad);
+        pctx.beginPath();
+        pctx.moveTo(x + dx * arm, y);
+        pctx.lineTo(x, y);
+        pctx.lineTo(x, y + dy * arm);
+        pctx.stroke();
+      }
+    }
+
+    // 7. Пыль и стружка, которую ток втягивает в предмет: летит внутрь и
+    //    гаснет на грани. Без этого «прилёт» кажется наклейкой.
+    for (let d = 0; d < 26; d += 1) {
+      const ds = seed + d * 0.79;
+      const angle = hash01(ds) * TAU;
+      const from = reach * (0.4 + 0.5 * hash01(ds + 1.3));
+      const k = clamp((t - 0.12 * hash01(ds + 2.9)) / 0.5, 0, 1);
+      if (k <= 0 || k >= 1) continue;
+      const dist = from * (1 - k);
+      const twinkle = hash01(ds + crackle * 0.53);
+      const size = Math.max(0.6, cellPx * 0.011 * (0.5 + twinkle));
+      const px = Math.cos(angle) * dist;
+      const py = Math.sin(angle) * dist;
+      pctx.beginPath();
+      pctx.moveTo(px + Math.cos(angle) * size * 4, py + Math.sin(angle) * size * 4);
       pctx.lineTo(px, py);
-      pctx.strokeStyle = `rgba(226, 242, 255, ${0.3 * tail * (0.4 + 0.6 * hash01(sparkSeed + 4.4))})`;
-      pctx.lineWidth = Math.max(0.6, cellPx * 0.008);
+      pctx.strokeStyle = `rgba(228, 244, 255, ${0.34 * (1 - k) * (0.35 + 0.65 * twinkle)})`;
+      pctx.lineWidth = Math.max(0.5, cellPx * 0.008);
+      pctx.stroke();
+    }
+
+    // 8. Остаток: редкие искры уходят вверх и гаснут уже после захвата.
+    for (let e = 0; e < 6; e += 1) {
+      const es = seed + e * 2.13;
+      const k = clamp((t - 0.55) / 0.45, 0, 1);
+      if (k <= 0) continue;
+      const x = (hash01(es + 1.7) * 2 - 1) * half * 0.9;
+      const y = -half - k * half * 1.1 * (0.4 + 0.8 * hash01(es + 2.1));
+      pctx.beginPath();
+      pctx.moveTo(x + (hash01(es + 3.3) - 0.5) * cellPx * 0.03, y + half * 0.1);
+      pctx.lineTo(x, y);
+      pctx.strokeStyle = `rgba(240, 250, 255, ${0.32 * (1 - k)})`;
+      pctx.lineWidth = Math.max(0.5, cellPx * 0.007);
       pctx.stroke();
     }
   }
