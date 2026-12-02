@@ -1,12 +1,13 @@
 import type { GameTvEmotion, GameTvPhase } from '../../lib/gameProtocol';
+import { TV_FACE_GEOMETRY, type TvFacePart } from './tvFaceArt';
 
 /**
  * Отрисовка телевизора — первого существа под контролем мастера.
  *
- * Морды сделаны по паку спрайтов: овальные глаза без зрачков, простые рты,
- * семь настроений и «говорящий» вариант рта у каждого. Пиксельную основу
- * спрайтов перевели в гладкие пути — те же пропорции, но без ступенек:
- * чёрный корпус, белая гамма, ничего лишнего.
+ * Морды — сами присланные спрайты: глаза и рот вырезаны из картинок один к
+ * одному (public/tv/*.png, белое на прозрачном) и собраны обратно по геометрии
+ * из `tvFaceArt.ts`. Глаза и рот — отдельные слои, поэтому глаза едут за
+ * курсором мастера и моргают, а рот переключается на «говорящий» кадр.
  *
  * Модуль не знает ни про карту, ни про камеру: ему отдают готовую экранную
  * рамку, фазу и «степень пробуждения».
@@ -52,255 +53,97 @@ function smoothstep(edge0: number, edge1: number, value: number): number {
   return t * t * (3 - 2 * t);
 }
 
-// ------------------------------------------------------------------ пути формы
-
-function pathRoundRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  radius: number
-): void {
-  const r = Math.max(0, Math.min(radius, w / 2, h / 2));
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-/** Радость: круглый верх, почти плоский низ — «купол». */
-function pathArch(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number): void {
-  const rx = w / 2;
-  const ry = h / 2;
-  ctx.beginPath();
-  ctx.moveTo(cx - rx, cy + ry * 0.82);
-  ctx.lineTo(cx - rx, cy - ry * 0.06);
-  ctx.bezierCurveTo(cx - rx, cy - ry * 1.08, cx + rx, cy - ry * 1.08, cx + rx, cy - ry * 0.06);
-  ctx.lineTo(cx + rx, cy + ry * 0.82);
-  ctx.quadraticCurveTo(cx, cy + ry * 1.04, cx - rx, cy + ry * 0.82);
-  ctx.closePath();
-}
-
-/** Скепсис: плоский верх, круглый низ — прикрытое веко. */
-function pathLid(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number): void {
-  const rx = w / 2;
-  const ry = h / 2;
-  ctx.beginPath();
-  ctx.moveTo(cx - rx, cy - ry * 0.5);
-  ctx.lineTo(cx + rx, cy - ry * 0.5);
-  ctx.quadraticCurveTo(cx + rx * 0.92, cy + ry, cx, cy + ry);
-  ctx.quadraticCurveTo(cx - rx * 0.92, cy + ry, cx - rx, cy - ry * 0.5);
-  ctx.closePath();
-}
-
-/** Грусть и злость: капля, вытянутая вверх, с наклоном. */
-function pathTeardrop(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  w: number,
-  h: number,
-  tilt: number
-): void {
-  const rx = w / 2;
-  const ry = h / 2;
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(tilt);
-  ctx.beginPath();
-  ctx.moveTo(0, -ry);
-  ctx.bezierCurveTo(rx * 1.02, -ry * 0.42, rx * 0.98, ry * 0.58, 0, ry);
-  ctx.bezierCurveTo(-rx * 0.98, ry * 0.58, -rx * 1.02, -ry * 0.42, 0, -ry);
-  ctx.closePath();
-  ctx.restore();
-}
-
-/**
- * Дуга-полумесяц между двумя квадратичными кривыми: улыбка (dir = 1) или
- * грусть (dir = −1). Толщина максимальна в середине и сходит на нет к концам.
- */
-function pathArcBand(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  w: number,
-  sag: number,
-  thickness: number,
-  dir: 1 | -1
-): void {
-  const half = w / 2;
-  ctx.beginPath();
-  ctx.moveTo(cx - half, cy);
-  ctx.quadraticCurveTo(cx, cy + sag * dir, cx + half, cy);
-  ctx.quadraticCurveTo(cx, cy + (sag - thickness) * dir, cx - half, cy);
-  ctx.closePath();
-}
-
 // ------------------------------------------------------------------ морда
 
-function drawEyes(frame: TvFrame, screen: Screen, alpha: number): void {
-  const { ctx, emotion, blink, look } = frame;
-  const eyeY = screen.y + screen.h * 0.4;
-  const gap = screen.w * 0.175;
-  // Никаких зрачков: смотрит сам глаз, и совсем немного — иначе взгляд дёргается.
-  const dx = look.x * screen.w * 0.022;
-  const dy = look.y * screen.h * 0.024;
-  const cx = screen.x + screen.w / 2 + dx;
-  const cy = eyeY + dy;
+/**
+ * Готовые картинки морды. По умолчанию — обычный `Image`, который браузер
+ * подтягивает из `public/tv`; тесты и офскрин-рендеры могут подменить фабрику
+ * своей (см. `setTvImageFactory`), чтобы картинки были уже декодированы.
+ */
+type TvImage = CanvasImageSource & { width: number; height?: number };
 
-  const w = screen.w * 0.22;
-  const h = screen.h * 0.46;
-  const rx = w / 2;
-  const ry = h / 2;
+let createImage: ((src: string) => TvImage) | null = null;
+const imageCache = new Map<string, TvImage>();
 
-  ctx.save();
-  ctx.globalAlpha *= alpha;
-  ctx.fillStyle = `rgba(${WHITE}, 0.97)`;
-  // Свечение минимальное: спрайты — это белые формы на чёрном, а не туман.
-  ctx.shadowColor = `rgba(226, 240, 255, 0.3)`;
-  ctx.shadowBlur = Math.max(2, screen.h * 0.05);
+/** Префикс путей к спрайтам морды: `tv/natural-eyes.png` и т.д. */
+let artBase = 'tv/';
 
-  const draw = (side: -1 | 1) => {
-    ctx.save();
-    ctx.translate(cx + side * gap, cy);
-    // Моргание: глаз сплющивается в линию, а не исчезает.
-    ctx.scale(1, 1 - clamp01(blink) * 0.92);
-
-    switch (emotion) {
-      case 'happy':
-        pathArch(ctx, 0, 0, w, h);
-        ctx.fill();
-        break;
-      case 'sad':
-        pathTeardrop(ctx, 0, 0, w, h * 0.94, side * 0.1);
-        ctx.fill();
-        break;
-      case 'angry':
-        // Злые глаза скошены внутрь и вниз — так читается прищур.
-        pathTeardrop(ctx, 0, 0, w * 0.84, h * 0.88, side * -0.7);
-        ctx.fill();
-        break;
-      case 'sceptic':
-        pathLid(ctx, 0, 0, w, h * 0.78);
-        ctx.fill();
-        break;
-      case 'sus':
-        // Подозрение смотрит одним глазом: второй прикрыт веком.
-        if (side === 1) {
-          pathLid(ctx, 0, 0, w, h * 0.74);
-        } else {
-          ctx.beginPath();
-          ctx.ellipse(0, 0, rx * 0.9, ry * 0.92, 0, 0, Math.PI * 2);
-        }
-        ctx.fill();
-        break;
-      case 'maniac': {
-        // Безумие: овал в кольце — двойной контур, как в спрайте.
-        ctx.beginPath();
-        ctx.ellipse(0, 0, rx * 0.58, ry * 0.72, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, rx * 0.95, ry * 0.98, 0, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(${WHITE}, 0.94)`;
-        ctx.lineWidth = Math.max(1, screen.h * 0.022);
-        ctx.stroke();
-        break;
-      }
-      default:
-        ctx.beginPath();
-        ctx.ellipse(0, 0, rx * 0.9, ry, 0, 0, Math.PI * 2);
-        ctx.fill();
-    }
-
-    ctx.restore();
-  };
-
-  draw(-1);
-  draw(1);
-  ctx.restore();
+/** Подмена фабрики картинок (null — вернуть браузерную). */
+export function setTvImageFactory(
+  factory: ((src: string) => TvImage) | null,
+  base = 'tv/'
+): void {
+  createImage = factory;
+  artBase = base;
+  imageCache.clear();
 }
 
-function drawMouth(frame: TvFrame, screen: Screen, alpha: number): void {
-  const { ctx, emotion, mouthOpen } = frame;
-  const cx = screen.x + screen.w / 2;
-  const cy = screen.y + screen.h * 0.76;
-  const w = screen.w * 0.44;
+function facePart(name: string): TvImage | null {
+  const src = `${artBase}${name}.png`;
+  const cached = imageCache.get(src);
+  if (cached) return cached.width > 0 ? cached : null;
+  if (!createImage && typeof Image === 'undefined') return null;
+  let img: TvImage;
+  if (createImage) {
+    img = createImage(src);
+  } else {
+    const browserImage = new Image();
+    browserImage.src = src;
+    img = browserImage as unknown as TvImage;
+  }
+  imageCache.set(src, img);
+  return img.width > 0 ? img : null;
+}
+
+/** Насколько сильно глаза тянутся за курсором: чуть-чуть, но заметно. */
+const LOOK_X = 0.05;
+const LOOK_Y = 0.045;
+
+function drawFace(frame: TvFrame, screen: Screen, alpha: number): void {
+  const { ctx, emotion, blink, look, mouthOpen } = frame;
+  const geo = TV_FACE_GEOMETRY[emotion] ?? TV_FACE_GEOMETRY.natural;
+  const eyes = facePart(`${emotion}-eyes`);
+  if (!eyes) return;
+  const mouth = facePart(`${emotion}-${mouthOpen ? 'mouth-open' : 'mouth'}`);
+
+  const eyesW = eyes.width;
+  const eyesH = eyes.height ?? eyesW;
+  const part: TvFacePart = mouthOpen ? geo.open : geo.mouth;
+  // Высота всей морды в «ростах» рамки глаз — по ней подбираем масштаб, чтобы
+  // рот не уезжал за экран ни у одной эмоции.
+  const totalUnits = Math.max(geo.mouth.y + geo.mouth.h, geo.open.y + geo.open.h);
+
+  const eyeH = Math.min((screen.w * 0.72 * eyesH) / eyesW, (screen.h * 0.84) / totalUnits);
+  const eyeW = (eyeH * eyesW) / eyesH;
+  const faceH = totalUnits * eyeH;
+
+  // Глаза едут за курсором целиком, без зрачков: сдвиг — малая доля экрана.
+  const dx = look.x * screen.w * LOOK_X;
+  const dy = look.y * screen.h * LOOK_Y;
+  const left = screen.x + screen.w / 2 - eyeW / 2 + dx;
+  const top = screen.y + (screen.h - faceH) / 2 + dy;
 
   ctx.save();
+  ctx.beginPath();
+  ctx.rect(screen.x, screen.y, screen.w, screen.h);
+  ctx.clip();
   ctx.globalAlpha *= alpha;
-  ctx.fillStyle = `rgba(${WHITE}, 0.95)`;
-  ctx.strokeStyle = `rgba(${WHITE}, 0.95)`;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.shadowColor = `rgba(226, 240, 255, 0.28)`;
-  ctx.shadowBlur = Math.max(2, screen.h * 0.045);
+  ctx.shadowColor = 'rgba(214, 232, 255, 0.28)';
+  ctx.shadowBlur = Math.max(2, screen.h * 0.04);
 
-  /**
-   * Дуга-полумесяц: закрытый рот — залитая, открытый — её же контур (так
-   * «говорящие» спрайты отличаются от обычных).
-   */
-  const band = (width: number, sag: number, thickness: number, dir: 1 | -1) => {
-    pathArcBand(ctx, cx, cy, width, sag, thickness, dir);
-    if (mouthOpen) {
-      ctx.lineWidth = Math.max(1.2, thickness * 0.34);
-      ctx.stroke();
-    } else {
-      ctx.fill();
-    }
-  };
+  // Моргание: глаза сплющиваются к своей середине, как кадр спрайта.
+  ctx.save();
+  ctx.translate(left + eyeW / 2, top + eyeH / 2);
+  ctx.scale(1, 1 - clamp01(blink) * 0.86);
+  ctx.drawImage(eyes, -eyeW / 2, -eyeH / 2, eyeW, eyeH);
+  ctx.restore();
 
-  const line = (width: number) => {
-    if (mouthOpen) {
-      ctx.lineWidth = Math.max(1, screen.h * 0.028);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, width / 2, screen.h * 0.05, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      return;
-    }
-    ctx.lineWidth = Math.max(1.5, screen.h * 0.036);
-    ctx.beginPath();
-    ctx.moveTo(cx - width / 2, cy);
-    ctx.lineTo(cx + width / 2, cy);
-    ctx.stroke();
-  };
-
-  switch (emotion) {
-    case 'happy':
-      band(w * 0.9, screen.h * 0.28, screen.h * 0.3, 1);
-      break;
-    case 'sad':
-      band(w * 0.66, screen.h * 0.24, screen.h * 0.26, -1);
-      break;
-    case 'angry':
-      band(w * 0.8, screen.h * 0.18, screen.h * 0.22, -1);
-      break;
-    case 'sceptic':
-      line(w * 0.62);
-      break;
-    case 'sus':
-      line(w * 0.5);
-      break;
-    case 'maniac':
-      band(w * 1.5, screen.h * 0.3, screen.h * 0.26, 1);
-      break;
-    default: {
-      // Спокойный: ровная плашка, когда молчит, и кольцо, когда говорит.
-      if (mouthOpen) {
-        ctx.lineWidth = Math.max(1.5, screen.h * 0.06);
-        ctx.beginPath();
-        ctx.ellipse(cx, cy, w * 0.24, screen.h * 0.1, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      } else {
-        const barH = screen.h * 0.075;
-        pathRoundRect(ctx, cx - w * 0.42, cy - barH / 2, w * 0.84, barH, barH / 2);
-        ctx.fill();
-      }
-    }
+  if (mouth) {
+    const mouthW = part.w * eyeW;
+    const mouthH = part.h * eyeH;
+    const mouthX = left + part.x * eyeW;
+    const mouthY = top + part.y * eyeH;
+    ctx.drawImage(mouth, mouthX, mouthY, mouthW, mouthH);
   }
 
   ctx.restore();
@@ -461,8 +304,7 @@ export function drawTelevision(frame: TvFrame): void {
     ctx.beginPath();
     ctx.rect(screen.x, screen.y, screen.w, screen.h);
     ctx.clip();
-    drawEyes(frame, screen, faceAlpha);
-    drawMouth(frame, screen, faceAlpha);
+    drawFace(frame, screen, faceAlpha);
     ctx.restore();
   }
 

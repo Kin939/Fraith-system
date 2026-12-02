@@ -283,8 +283,10 @@ export const GAME_TV_TEXT_MAX_CHARS = 280;
 export const GAME_CHAT_MS = 3_000;
 /** Пауза между сообщениями одного игрока. */
 export const GAME_CHAT_COOLDOWN_MS = 700;
-/** Радиус зрения игрока в клетках. */
-export const GAME_VISION_RADIUS = 6;
+/** Сколько символов влезает в реплику игрока — коротко, как возглас. */
+export const GAME_CHAT_MAX_CHARS = 100;
+/** Радиус зрения игрока в клетках: круг света вокруг кубика. */
+export const GAME_VISION_RADIUS = 10;
 
 /** Сколько живёт сообщение телевизора указанной длины. */
 export function tvTextLifetime(chars: number): number {
@@ -301,11 +303,85 @@ export function canSeeTvFrom(cell: GameCell): boolean {
   return isRoomBCell(cell.x, cell.y);
 }
 
+/** Насколько мелко шагает луч света: четверть клетки. */
+const VISION_STEP = 0.25;
+
 /**
- * Поле зрения игрока: клетки, которые видно с его клетки, в пределах радиуса.
- * Считается обходом по проходимым клеткам, поэтому толстые стены (и пустота за
- * ними) зрение не пропускают — единственный проход между комнатами, коридор,
- * видно как есть.
+ * Докуда добирается луч света из `from` в направлении `angle`. Свет идёт по
+ * прямой и гаснет на первой непроходимой клетке (стена, пустота за краем
+ * комнаты) и на плоскости барьера, пока ворота закрыты.
+ */
+function castRay(
+  from: { x: number; y: number },
+  angle: number,
+  radius: number,
+  gateOpen: boolean
+): { x: number; y: number } {
+  const dx = Math.cos(angle);
+  const dy = Math.sin(angle);
+  let last = { x: from.x, y: from.y };
+  const steps = Math.ceil(radius / VISION_STEP);
+  for (let i = 1; i <= steps; i += 1) {
+    const distance = (i * radius) / steps;
+    const x = from.x + dx * distance;
+    const y = from.y + dy * distance;
+    if (distance > radius) break;
+    if (!isWalkable(Math.floor(x), Math.floor(y))) break;
+    // Плоскость барьера: свет её не проходит, пока ворота закрыты.
+    if (!gateOpen && (last.x < GAME_BARRIER_X) !== (x < GAME_BARRIER_X)) break;
+    last = { x, y };
+  }
+  return last;
+}
+
+/**
+ * Круг света игрока: многоугольник видимости в мировых координатах — то, что
+ * действительно освещено. Стены и закрытый барьер обрезают его как тени, а
+ * дальше радиуса свет просто гаснет.
+ */
+export function visionPolygonFrom(
+  cell: GameCell,
+  radius = GAME_VISION_RADIUS,
+  gateOpen = false
+): Array<{ x: number; y: number }> {
+  const origin = cellCenter(cell);
+  if (!isWalkable(cell.x, cell.y)) return [origin];
+  const points: Array<{ x: number; y: number }> = [];
+  const rays = 240;
+  for (let i = 0; i < rays; i += 1) {
+    points.push(castRay(origin, (i / rays) * Math.PI * 2, radius, gateOpen));
+  }
+  return points;
+}
+
+/**
+ * Есть ли прямая видимость от клетки до клетки: свет не упирается в стены и в
+ * закрытый барьер по дороге.
+ */
+function hasLineOfSight(
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  gateOpen: boolean
+): boolean {
+  const distance = Math.hypot(to.x - from.x, to.y - from.y);
+  if (distance < 1e-6) return true;
+  const steps = Math.max(2, Math.ceil(distance / (VISION_STEP * 0.5)));
+  let prevX = from.x;
+  for (let i = 1; i <= steps; i += 1) {
+    const t = i / steps;
+    const x = from.x + (to.x - from.x) * t;
+    const y = from.y + (to.y - from.y) * t;
+    if (!isWalkable(Math.floor(x), Math.floor(y))) return false;
+    if (!gateOpen && (prevX < GAME_BARRIER_X) !== (x < GAME_BARRIER_X)) return false;
+    prevX = x;
+  }
+  return true;
+}
+
+/**
+ * Поле зрения игрока: клетки внутри круга радиуса, до которых свет доходит по
+ * прямой. Стены (и пустота за ними) дают тень, закрытый барьер — тоже;
+ * единственный проход между комнатами, коридор, видно как есть.
  */
 export function visionFrom(
   cell: GameCell,
@@ -318,28 +394,16 @@ export function visionFrom(
     return seen;
   }
 
-  let frontier: GameCell[] = [cell];
-  seen.add(gameCellKey(cell.x, cell.y));
-
-  for (let step = 0; step < radius; step += 1) {
-    const next: GameCell[] = [];
-    for (const current of frontier) {
-      for (const dir of GAME_DIRS) {
-        const x = current.x + dir.dx;
-        const y = current.y + dir.dy;
-        const key = gameCellKey(x, y);
-        if (seen.has(key) || !isWalkable(x, y)) continue;
-        // Плоскость барьера — толстая стена: взгляд её не проходит ни в одну
-        // сторону, пока ворота закрыты. Открыли проход — видно и коридор.
-        const crossesBarrier =
-          Math.min(x, current.x) < GAME_BARRIER_X && Math.max(x, current.x) > GAME_BARRIER_X;
-        if (crossesBarrier && !gateOpen) continue;
-        seen.add(key);
-        next.push({ x, y });
-      }
+  const origin = cellCenter(cell);
+  const reach = Math.ceil(radius);
+  for (let y = cell.y - reach; y <= cell.y + reach; y += 1) {
+    for (let x = cell.x - reach; x <= cell.x + reach; x += 1) {
+      if (!isWalkable(x, y)) continue;
+      const target = cellCenter({ x, y });
+      if (Math.hypot(target.x - origin.x, target.y - origin.y) > radius) continue;
+      if (!hasLineOfSight(origin, target, gateOpen)) continue;
+      seen.add(gameCellKey(x, y));
     }
-    if (next.length === 0) break;
-    frontier = next;
   }
 
   return seen;

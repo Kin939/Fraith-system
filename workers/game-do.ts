@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   GAME_BARRIER_X,
   GAME_CHAT_COOLDOWN_MS,
+  GAME_CHAT_MAX_CHARS,
   GAME_CHAT_MS,
   GAME_DEFAULT_COLORS,
   GAME_GATE_CELL,
@@ -104,7 +105,7 @@ const TV_EMOTIONS: GameTvEmotion[] = GAME_TV_EMOTIONS;
 /** Палитра, которой мастер красит выделенные куски текста. */
 const TV_TEXT_COLORS = ['#f4f8ff', '#ff5d5d', '#ffc857', '#7cf0a8', '#6cc8ff', '#c9a6ff'];
 const TV_MAX_RUNS = 48;
-const CHAT_MAX_CHARS = 140;
+const CHAT_MAX_CHARS = GAME_CHAT_MAX_CHARS;
 
 const STORAGE_KEY = 'game-state';
 
