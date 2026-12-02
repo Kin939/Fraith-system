@@ -32,7 +32,9 @@ jobs:
       - name: Frame budget of the game canvas
         # Бюджет кадра: полноэкранное размытие, тени и градиенты на клетку.
         # Падает, если в кадре снова появилось то, что роняет FPS на телефонах.
-        run: node scripts/perf-render.mjs
+        run: |
+          node scripts/perf-render.mjs
+          node scripts/perf-render.mjs --effect
 
       - name: Verify Wrangler bundle & build
         run: npx wrangler deploy --dry-run

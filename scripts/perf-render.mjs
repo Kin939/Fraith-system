@@ -16,12 +16,19 @@ import { pathToFileURL } from 'node:url';
 
 const args = process.argv.slice(2);
 const asJson = args.includes('--json');
+/**
+ * `--effect` меряет кадр в момент вспышки вселения: там больше всего света —
+ * молнии, ударные волны, каустика. Это транзиентное состояние (1.1 с), поэтому
+ * у него свой бюджет: дороже спокойного кадра, но всё равно без размытий.
+ */
+const effectMode = args.includes('--effect');
 const framesArg = args.indexOf('--frames');
 const FRAMES = framesArg >= 0 ? Number(args[framesArg + 1]) || 60 : 60;
 
 /** Потолки на кадр. Ниже — лучше; выше — регрессия, которую видно на телефоне. */
 const BUDGET = {
-  // Полноэкранных размытий в кадре быть не должно вовсе: маска кэшируется.
+  // Полноэкранных размытий в кадре быть не должно вовсе: маска кэшируется,
+  // а «блум» вспышки собирается масштабированием, а не фильтром.
   filter: 0,
   // Обводок: сетка собирается в корзины, а не в 80 отдельных линий.
   stroke: 40,
@@ -30,6 +37,15 @@ const BUDGET = {
   // Градиенты создаются, но не по одному на клетку.
   gradients: 30,
   drawImage: 12,
+};
+
+/** Бюджет кадра во время вспышки вселения: света много, но он в маленьком квадрате. */
+const EFFECT_BUDGET = {
+  filter: 0,
+  stroke: 150,
+  shadowBlur: 20,
+  gradients: 24,
+  drawImage: 8,
 };
 
 const counters = new Map();
@@ -158,6 +174,15 @@ try {
   counters.clear();
   const started = process.hrtime.bigint();
   for (let i = 0; i < FRAMES; i += 1) {
+    if (effectMode) {
+
+      // Середина вспышки: волны уже разошлись, молнии бьют.
+      // Часы здесь синтетические (`nowMs = 1000 + i * 16`), поэтому момент
+      // старта задаётся на той же шкале, а не по `performance.now()`.
+      renderer.possessions = [];
+      renderer.spawnPossession(12.5, 0.45, '#f3c08a');
+      renderer.possessions[0].startedAt = 1000 + i * 16 - 320;
+    }
     renderer.update?.(1 / 60, 1000 + i * 16);
     renderer.render(1000 + i * 0.016, 1000 + i * 16);
   }
@@ -166,12 +191,13 @@ try {
   const perFrame = {};
   for (const [key, value] of counters) perFrame[key] = value / FRAMES;
 
+  const limits = effectMode ? EFFECT_BUDGET : BUDGET;
   const checks = [
-    ['filter', perFrame.filter ?? 0, BUDGET.filter],
-    ['stroke', perFrame.stroke ?? 0, BUDGET.stroke],
-    ['shadowBlur', perFrame['set:shadowBlur'] ?? 0, BUDGET.shadowBlur],
-    ['gradients', perFrame.gradients ?? 0, BUDGET.gradients],
-    ['drawImage', perFrame.drawImage ?? 0, BUDGET.drawImage],
+    ['filter', perFrame.filter ?? 0, limits.filter],
+    ['stroke', perFrame.stroke ?? 0, limits.stroke],
+    ['shadowBlur', perFrame['set:shadowBlur'] ?? 0, limits.shadowBlur],
+    ['gradients', perFrame.gradients ?? 0, limits.gradients],
+    ['drawImage', perFrame.drawImage ?? 0, limits.drawImage],
   ];
   const failures = checks.filter(([, value, limit]) => value > limit);
 
@@ -182,7 +208,8 @@ try {
           frames: FRAMES,
           jsMsPerFrame: Number(jsMs.toFixed(3)),
           counters: Object.fromEntries(Object.entries(perFrame).map(([k, v]) => [k, Number(v.toFixed(2))])),
-          budget: BUDGET,
+          mode: effectMode ? 'effect' : 'idle',
+          budget: limits,
           failures: failures.map(([name, value, limit]) => ({ name, value, limit })),
         },
         null,
@@ -190,7 +217,9 @@ try {
       )
     );
   } else {
-    console.log(`\nКадров: ${FRAMES}, JS без растеризации: ${jsMs.toFixed(2)} мс/кадр\n`);
+    console.log(
+      `\nРежим: ${effectMode ? 'вспышка вселения' : 'спокойный кадр'}, кадров: ${FRAMES}, JS без растеризации: ${jsMs.toFixed(2)} мс/кадр\n`
+    );
     console.log('  вызовов на кадр                          значение   бюджет');
     for (const [name, value, limit] of checks) {
       const mark = value > limit ? 'FAIL' : 'ok  ';
