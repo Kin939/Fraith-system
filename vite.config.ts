@@ -212,9 +212,16 @@ function fraithCdnBootstrapPlugin(): Plugin {
 
         const buildMeta =
           `<meta name="fraith-build" content="${commitShort}|${builtAt}" />`;
+        // Рукопожатие с зеркалами — это два лишних круга до первого байта
+        // скрипта. Заранее открытые соединения снимают их с критического пути.
+        const preconnect =
+          '<link rel="preconnect" href="https://gcore.jsdelivr.net" crossorigin>' +
+          '<link rel="preconnect" href="https://fastly.jsdelivr.net" crossorigin>' +
+          '<link rel="dns-prefetch" href="https://raw.githubusercontent.com">';
+        const headInjection = `${buildMeta}\n    ${preconnect}`;
         const withMeta = cleaned.match(/<head[^>]*>/i)
-          ? cleaned.replace(/<head[^>]*>/i, (tag) => `${tag}\n    ${buildMeta}`)
-          : cleaned.replace(/<html[^>]*>/i, (tag) => `${tag}\n  <head>${buildMeta}</head>`);
+          ? cleaned.replace(/<head[^>]*>/i, (tag) => `${tag}\n    ${headInjection}`)
+          : cleaned.replace(/<html[^>]*>/i, (tag) => `${tag}\n  <head>${headInjection}</head>`);
 
         return withMeta.replace('</body>', `${bootstrapScript}\n  </body>`);
       },
@@ -262,5 +269,28 @@ export default defineConfig({
     sourcemap: false,
     cssCodeSplit: false,
     modulePreload: false,
+    rollupOptions: {
+      output: {
+        // tldraw — почти полмегабайта сжатого кода. Отдельным чанком он
+        // кэшируется навсегда: правки доски больше не инвалидируют движок.
+        manualChunks(id: string) {
+          if (id.includes('node_modules/tldraw') || id.includes('node_modules/@tldraw')) {
+            return 'tldraw';
+          }
+          if (id.includes('node_modules/mammoth')) return 'mammoth';
+          // React выносим отдельно и обязательно: иначе сборщик кладёт его в
+          // чанк tldraw, и тогда движок доски грузится на каждом экране, хотя
+          // нужен только на вкладке «Доска».
+          if (
+            id.includes('node_modules/react/') ||
+            id.includes('node_modules/react-dom/') ||
+            id.includes('node_modules/scheduler/')
+          ) {
+            return 'react';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

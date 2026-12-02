@@ -24,7 +24,8 @@ export const SessionTimer: React.FC<SessionTimerProps> = ({ timer, canControl, o
 
   useEffect(() => {
     if (!open) return;
-    const tick = setInterval(() => setNow(Date.now()), 500);
+    // Отсчёт идёт в секундах: чаще раза в секунду перерисовывать нечего.
+    const tick = setInterval(() => setNow(Date.now()), 1000);
     const closeOnOutside = (event: PointerEvent) => {
       if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
     };

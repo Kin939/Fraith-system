@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GameCubeId, GameDir } from '../lib/gameMap';
+import { reportPerf } from '../lib/perf';
 import type {
   GameChatEntry,
   GameDenyReason,
@@ -68,6 +69,10 @@ export function useGameSocket(enabled: boolean) {
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const attemptsRef = useRef(0);
+  /** Когда ушёл `ping` — чтобы посчитать RTT по `pong`. */
+  const pingSentAtRef = useRef(0);
+  /** Когда ушла команда шага — чтобы посчитать «шаг → снапшот». */
+  const moveSentAtRef = useRef(0);
   const closedByUsRef = useRef(false);
   const eventIdRef = useRef(0);
 
@@ -89,6 +94,12 @@ export function useGameSocket(enabled: boolean) {
       switch (parsed.type) {
         case 'sync':
         case 'players':
+          if (moveSentAtRef.current > 0) {
+            // Столько прошло от нажатия до кадра с новой клеткой: это то, что
+            // игрок ощущает как отзывчивость куба.
+            reportPerf('step-ms', performance.now() - moveSentAtRef.current);
+            moveSentAtRef.current = 0;
+          }
           setPlayers(parsed.payload.players);
           applyServerTime(parsed.payload.now);
           // `tv === null` — игрок не в комнате телевизора: ни экрана, ни текста.
@@ -136,6 +147,10 @@ export function useGameSocket(enabled: boolean) {
           applyServerTime(parsed.payload.now);
           break;
         case 'pong':
+          if (pingSentAtRef.current > 0) {
+            reportPerf('ws-rtt', performance.now() - pingSentAtRef.current);
+            pingSentAtRef.current = 0;
+          }
           applyServerTime(parsed.payload.now);
           break;
         case 'shatter':
@@ -185,7 +200,10 @@ export function useGameSocket(enabled: boolean) {
       );
       if (pingTimerRef.current) clearInterval(pingTimerRef.current);
       pingTimerRef.current = setInterval(() => {
-        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ping' }));
+        if (socket.readyState === WebSocket.OPEN) {
+          pingSentAtRef.current = performance.now();
+          socket.send(JSON.stringify({ type: 'ping' }));
+        }
       }, PING_INTERVAL_MS);
     };
 
@@ -257,6 +275,7 @@ export function useGameSocket(enabled: boolean) {
   const sendMove = useCallback((dir: GameDir) => {
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    moveSentAtRef.current = performance.now();
     socket.send(JSON.stringify({ type: 'move', payload: { dir } }));
   }, []);
 
@@ -264,6 +283,7 @@ export function useGameSocket(enabled: boolean) {
   const sendDmMove = useCallback((playerId: GameCubeId, dir: GameDir) => {
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    moveSentAtRef.current = performance.now();
     socket.send(JSON.stringify({ type: 'dm-move', payload: { playerId, dir } }));
   }, []);
 
@@ -285,6 +305,7 @@ export function useGameSocket(enabled: boolean) {
   const sendDmCubeMove = useCallback((dir: GameDir) => {
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    moveSentAtRef.current = performance.now();
     socket.send(JSON.stringify({ type: 'dm-cube-move', payload: { dir } }));
   }, []);
 

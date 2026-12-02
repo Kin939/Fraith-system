@@ -100,7 +100,10 @@ function sourcesFor(file: string): string[] {
 function createTrack(file: string, volume: number, loop: boolean): Track {
   const urls = sourcesFor(file);
   const el = new Audio();
-  el.preload = 'auto';
+  // Фон весит почти три мегабайта, а звуки шага и смерти — ещё полмегабайта.
+  // Качать всё это сразу, вместе с первым кадром игры, незачем: браузер
+  // подтянет файл в момент воспроизведения, а `metadata` даёт длительность.
+  el.preload = 'metadata';
   el.loop = loop;
   el.volume = loop ? 0 : volume; // фон поднимем фейдом
   el.setAttribute('aria-hidden', 'true');

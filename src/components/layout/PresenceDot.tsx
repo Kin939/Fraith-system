@@ -64,29 +64,28 @@ const NoiseCircle: React.FC<{ size: number }> = ({ size }) => {
     const px = Math.max(8, Math.round(size * dpr));
     canvas.width = px;
     canvas.height = px;
-    let image = ctx.createImageData(px, px);
-    let raf = 0;
-    let last = 0;
-
-    const draw = (time: number) => {
-      if (time - last >= 55) {
-        last = time;
-        image = ctx.createImageData(px, px);
-        const data = image.data;
-        for (let i = 0; i < data.length; i += 4) {
-          const value = 30 + Math.floor(Math.random() * 225);
-          data[i] = value;
-          data[i + 1] = value;
-          data[i + 2] = value;
-          data[i + 3] = 255;
-        }
-        ctx.putImageData(image, 0, 0);
+    // Шум всё равно обновляется ~18 раз в секунду, поэтому кадровый цикл здесь
+    // не нужен: таймер дешевле и не мешает браузеру отдыхать, когда вкладка
+    // скрыта. На скрытой вкладке шум и не видно — значит, не считаем его вовсе.
+    const paint = () => {
+      const image = ctx.createImageData(px, px);
+      const data = image.data;
+      for (let i = 0; i < data.length; i += 4) {
+        const value = 30 + Math.floor(Math.random() * 225);
+        data[i] = value;
+        data[i + 1] = value;
+        data[i + 2] = value;
+        data[i + 3] = 255;
       }
-      raf = requestAnimationFrame(draw);
+      ctx.putImageData(image, 0, 0);
     };
 
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    paint();
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      paint();
+    }, 55);
+    return () => clearInterval(timer);
   }, [size]);
 
   return (
@@ -114,10 +113,20 @@ export const PresenceDot: React.FC<PresenceDotProps> = ({ showLabel = false, siz
 
   const [noisy, setNoisy] = useState<boolean>(() => isSecretWindow());
 
-  // Окно наступает в случайный момент, поэтому проверяем его несколько раз в секунду.
+  // Окно наступает в случайный момент, поэтому проверяем его несколько раз в
+  // секунду: окно живёт 5 секунд, 250 мс — заведомо незаметная задержка.
+  // Скрытая вкладка ничего не проверяет: React всё равно не перерисует шапку.
   useEffect(() => {
-    const timer = setInterval(() => setNoisy(isSecretWindow()), 120);
-    return () => clearInterval(timer);
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      setNoisy(isSecretWindow());
+    };
+    const timer = setInterval(tick, 250);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, []);
 
   const isDm = user?.role === 'dm';

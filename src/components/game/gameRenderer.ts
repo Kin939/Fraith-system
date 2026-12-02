@@ -289,6 +289,13 @@ export class GameRenderer {
   private resizeObserver: ResizeObserver | null = null;
   /** Маска тумана в низком разрешении: растягивается — значит, края мягкие. */
   private fogCanvas: HTMLCanvasElement | null = null;
+  /** Готовый размытый слой тумана: пересобирается только при смене кадра. */
+  private fogLayerCanvas: HTMLCanvasElement | null = null;
+  /** Подпись кадра тумана (камера, зрение, размер): пока та же — не считаем. */
+  private fogSignature = '';
+  /** Плитка пола: один градиент на размер клетки вместо градиента на клетку. */
+  private floorTileCanvas: HTMLCanvasElement | null = null;
+  private floorTilePx = 0;
   /** Память о пройденном: мягкие пятна уже увиденных клеток, в клетках мира. */
   private memoryCanvas: HTMLCanvasElement | null = null;
   private memoryKey = '';
@@ -582,6 +589,31 @@ export class GameRenderer {
     const scale = 0.25;
     const fw = Math.max(8, Math.round(this.width * scale));
     const fh = Math.max(8, Math.round(this.height * scale));
+    const size = this.cell * this.zoom;
+
+    // Маска зависит только от камеры, поля зрения и размера экрана. В комнате
+    // это меняется на шаге, то есть редко: пока подпись та же, готовый слой
+    // просто подставляется — без полигона, градиента и размытия в кадре.
+    // Камеру округляем до четверти пикселя: мягкую маску такой сдвиг не видно,
+    // зато «доезд» камеры перестаёт пересобирать слой на каждом кадре.
+    const px = (this.cell * this.zoom) / 4;
+    const camX = Math.round(this.camera.x * px * 4) / 4;
+    const camY = Math.round(this.camera.y * px * 4) / 4;
+    const signature = `${fw}x${fh}|${camX}|${camY}|${this.zoom.toFixed(3)}|${this.fogKey}|${this.exploredCells.size}|${this.gateOpen ? 1 : 0}|${this.dpr}`;
+    if (!this.fogLayerCanvas) this.fogLayerCanvas = document.createElement('canvas');
+    const layer = this.fogLayerCanvas;
+    const compose = signature !== this.fogSignature || layer.width === 0;
+    if (!compose) {
+      const ctxIdle = this.ctx;
+      ctxIdle.save();
+      ctxIdle.imageSmoothingEnabled = true;
+      ctxIdle.imageSmoothingQuality = 'medium';
+      ctxIdle.drawImage(layer, 0, 0, this.width, this.height);
+      ctxIdle.restore();
+      return;
+    }
+    this.fogSignature = signature;
+
     if (!this.fogCanvas) this.fogCanvas = document.createElement('canvas');
     if (this.fogCanvas.width !== fw || this.fogCanvas.height !== fh) {
       this.fogCanvas.width = fw;
@@ -589,8 +621,6 @@ export class GameRenderer {
     }
     const fctx = this.fogCanvas.getContext('2d');
     if (!fctx) return;
-
-    const size = this.cell * this.zoom;
 
     fctx.setTransform(1, 0, 0, 1, 0, 0);
     fctx.globalCompositeOperation = 'source-over';
@@ -627,14 +657,32 @@ export class GameRenderer {
       fctx.restore();
     }
 
+    // Размытие доводит маску до «сферы»: углов клеток не видно вовсе. Считаем
+    // его на половинном слое (вчетверо меньше пикселей), а не на полном кадре:
+    // радиус тоже вдвое меньше, поэтому мягкость та же.
+    const lw = Math.max(8, Math.round(this.width * 0.5));
+    const lh = Math.max(8, Math.round(this.height * 0.5));
+    if (layer.width !== lw || layer.height !== lh) {
+      layer.width = lw;
+      layer.height = lh;
+    }
+    const lctx = layer.getContext('2d');
+    if (lctx) {
+      lctx.setTransform(1, 0, 0, 1, 0, 0);
+      lctx.globalCompositeOperation = 'source-over';
+      lctx.clearRect(0, 0, lw, lh);
+      lctx.imageSmoothingEnabled = true;
+      lctx.imageSmoothingQuality = 'high';
+      lctx.filter = `blur(${Math.max(2, size * 0.13 * 0.5)}px)`;
+      lctx.drawImage(this.fogCanvas, 0, 0, lw, lh);
+      lctx.filter = 'none';
+    }
+
     const ctx = this.ctx;
     ctx.save();
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    // Размытие доводит маску до «сферы»: углов клеток не видно вовсе.
-    ctx.filter = `blur(${Math.max(3, size * 0.13)}px)`;
-    ctx.drawImage(this.fogCanvas, 0, 0, this.width, this.height);
-    ctx.filter = 'none';
+    ctx.imageSmoothingQuality = 'medium';
+    ctx.drawImage(layer, 0, 0, this.width, this.height);
     ctx.restore();
   }
 
@@ -1231,23 +1279,37 @@ export class GameRenderer {
           continue;
         }
 
-        // Едва заметная «глубина» пола: центр чуть светлее краёв.
-        const grad = ctx.createRadialGradient(
-          sx + cell / 2,
-          sy + cell / 2,
-          cell * 0.1,
-          sx + cell / 2,
-          sy + cell / 2,
-          cell * 0.95
-        );
-        grad.addColorStop(0, 'rgba(20, 21, 26, 0.55)');
-        grad.addColorStop(1, 'rgba(6, 6, 8, 0.9)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(sx, sy, cell + 0.5, cell + 0.5);
+        // Едва заметная «глубина» пола: центр чуть светлее краёв. Плитка
+        // рисуется один раз на размер клетки, иначе на кадр приходилось бы по
+        // объекту градиента на каждую видимую клетку.
+        ctx.drawImage(this.floorTile(cell), sx, sy, cell + 0.5, cell + 0.5);
       }
     }
     ctx.globalAlpha = 1;
     ctx.restore();
+  }
+
+  /** Плитка пола: тот же градиент, что раньше считался на каждую клетку. */
+  private floorTile(cellPx: number): HTMLCanvasElement {
+    const px = Math.max(2, Math.round((cellPx + 0.5) * this.dpr));
+    if (this.floorTileCanvas && this.floorTilePx === px) return this.floorTileCanvas;
+    const canvas = this.floorTileCanvas ?? document.createElement('canvas');
+    canvas.width = px;
+    canvas.height = px;
+    const tctx = canvas.getContext('2d');
+    if (tctx) {
+      tctx.setTransform(1, 0, 0, 1, 0, 0);
+      tctx.clearRect(0, 0, px, px);
+      const half = px / 2;
+      const grad = tctx.createRadialGradient(half, half, px * 0.1, half, half, px * 0.95);
+      grad.addColorStop(0, 'rgba(20, 21, 26, 0.55)');
+      grad.addColorStop(1, 'rgba(6, 6, 8, 0.9)');
+      tctx.fillStyle = grad;
+      tctx.fillRect(0, 0, px, px);
+    }
+    this.floorTileCanvas = canvas;
+    this.floorTilePx = px;
+    return canvas;
   }
 
   private drawGrid(): void {
@@ -1256,25 +1318,28 @@ export class GameRenderer {
     ctx.save();
     ctx.lineCap = 'butt';
 
+    // Рёбра собираем в корзины по прозрачности: раньше каждая линия была
+    // отдельной обводкой, а «жирные» ещё и с тенью — до восьмидесяти дорогих
+    // вызовов на кадр. Теперь это несколько путей и одна псевдотень-обводка.
+    const thinBuckets = new Map<number, number[]>();
+    const thickBuckets = new Map<number, number[]>();
+    const bucket = (
+      into: Map<number, number[]>,
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      alpha: number
+    ) => {
+      if (alpha <= 0) return;
+      const key = Math.round(clamp(alpha, 0, 1) * 25) / 25;
+      const list = into.get(key);
+      if (list) list.push(x1, y1, x2, y2);
+      else into.set(key, [x1, y1, x2, y2]);
+    };
     const drawEdge = (x1: number, y1: number, x2: number, y2: number, thick: boolean, alpha = 1) => {
       if (alpha <= 0) return;
-      ctx.globalAlpha = alpha;
-      const ax = this.crisp(this.screenX(x1));
-      const ay = this.crisp(this.screenY(y1));
-      const bx = this.crisp(this.screenX(x2));
-      const by = this.crisp(this.screenY(y2));
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(bx, by);
-      ctx.strokeStyle = thick ? 'rgba(245, 248, 255, 0.62)' : 'rgba(235, 242, 255, 0.16)';
-      ctx.lineWidth = thick ? 2.4 : 1;
-      if (thick) {
-        ctx.shadowColor = 'rgba(190, 215, 255, 0.35)';
-        ctx.shadowBlur = 9;
-      } else {
-        ctx.shadowBlur = 0;
-      }
-      ctx.stroke();
+      bucket(thick ? thickBuckets : thinBuckets, x1, y1, x2, y2, alpha);
     };
 
     // Ребро между двумя клетками видно так же хорошо, как лучшая из них:
@@ -1300,6 +1365,39 @@ export class GameRenderer {
         if (!isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, true, own);
       }
     }
+
+    const strokeBuckets = (
+      book: Map<number, number[]>,
+      style: string,
+      width: number,
+      glow: boolean
+    ) => {
+      for (const [alpha, list] of book) {
+        const path = () => {
+          ctx.beginPath();
+          for (let i = 0; i < list.length; i += 4) {
+            ctx.moveTo(this.crisp(this.screenX(list[i])), this.crisp(this.screenY(list[i + 1])));
+            ctx.lineTo(this.crisp(this.screenX(list[i + 2])), this.crisp(this.screenY(list[i + 3])));
+          }
+        };
+        // Псевдосвечение вместо shadowBlur: широкая полупрозрачная обводка того
+        // же пути. Читается так же, а тень (дорогая в Canvas2D) не считается.
+        if (glow) {
+          path();
+          ctx.globalAlpha = alpha * 0.2;
+          ctx.strokeStyle = 'rgba(190, 215, 255, 0.55)';
+          ctx.lineWidth = width * 3.6;
+          ctx.stroke();
+        }
+        path();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = style;
+        ctx.lineWidth = width;
+        ctx.stroke();
+      }
+    };
+    strokeBuckets(thinBuckets, 'rgba(235, 242, 255, 0.16)', 1, false);
+    strokeBuckets(thickBuckets, 'rgba(245, 248, 255, 0.62)', 2.4, true);
 
     ctx.shadowBlur = 0;
     ctx.globalAlpha = 1;
@@ -1820,8 +1918,12 @@ export class GameRenderer {
     const bandH = this.height;
 
     if (!this.barrierCanvas) this.barrierCanvas = document.createElement('canvas');
-    const scaledW = Math.max(1, Math.round(bandW * this.dpr));
-    const scaledH = Math.max(1, Math.round(bandH * this.dpr));
+    // Стекло — сплошное свечение и шум: на пониженном разрешении разницы не
+    // видно, а растеризуется оно втрое дешевле (тени и разряды — на всех
+    // пикселях полосы, каждый кадр).
+    const barrierScale = Math.min(this.dpr, 1.25);
+    const scaledW = Math.max(1, Math.round(bandW * barrierScale));
+    const scaledH = Math.max(1, Math.round(bandH * barrierScale));
     if (this.barrierCanvas.width !== scaledW || this.barrierCanvas.height !== scaledH) {
       this.barrierCanvas.width = scaledW;
       this.barrierCanvas.height = scaledH;
@@ -1829,7 +1931,7 @@ export class GameRenderer {
     const bctx = this.barrierCanvas.getContext('2d');
     if (!bctx) return;
 
-    bctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    bctx.setTransform(barrierScale, 0, 0, barrierScale, 0, 0);
     bctx.globalCompositeOperation = 'source-over';
     bctx.clearRect(0, 0, bandW, bandH);
     bctx.globalCompositeOperation = 'lighter';

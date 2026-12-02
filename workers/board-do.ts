@@ -72,12 +72,38 @@ type RecordsDiff = {
   removed?: Record<string, unknown>;
 };
 
-type JournalEntry = { seq: number; diff: RecordsDiff; userId: number };
+type JournalEntry = {
+  seq: number;
+  diff: RecordsDiff;
+  userId: number;
+  /** Приблизительный вес записи в байтах — по нему ограничивается журнал. */
+  approxBytes: number;
+};
 
+/** Документ доски и журнал правок живут в разных ключах хранилища DO. */
+interface StoredRecords {
+  records: Record<string, unknown>;
+  seq: number;
+}
+
+/** Старый расклад (документ и журнал одним значением) — только для чтения. */
 interface StoredDoc {
   records: Record<string, unknown>;
   seq: number;
-  journal: JournalEntry[];
+  journal: Array<Omit<JournalEntry, 'approxBytes'> & { approxBytes?: number }>;
+}
+
+/**
+ * Грубая оценка размера диффа. Точно считать не нужно: важно, чтобы журнал не
+ * разрастался до мегабайтов и не тормозил запись.
+ */
+function approxDiffBytes(diff: RecordsDiff): number {
+  let bytes = 0;
+  for (const part of [diff.added, diff.updated, diff.removed]) {
+    if (!part) continue;
+    for (const key of Object.keys(part)) bytes += key.length + 48;
+  }
+  return bytes;
 }
 
 export interface PeerState {
@@ -102,6 +128,12 @@ const DEFAULT_TIMER: BoardTimerState = {
 };
 
 const JOURNAL_LIMIT = 400;
+/**
+ * Журнал правок — это тоже данные, и 400 крупных диффов легко дают мегабайты.
+ * Ограничиваем не только числом записей, но и объёмом: переподключение всё
+ * равно перечитывает снапшот, а не «доигрывает» всю историю.
+ */
+const JOURNAL_BYTES_LIMIT = 192 * 1024;
 /** Дебаунс записи документа в SQLite-хранилище DO. */
 const PERSIST_DEBOUNCE_MS = 350;
 /** Страховочный durable-аларм: пишем документ не позже этого срока после правки. */
@@ -143,28 +175,69 @@ export class BoardRoom extends DurableObject<BoardRoomEnv> {
   }
 
   private async load(): Promise<void> {
-    const doc = await this.ctx.storage.get<StoredDoc>('doc');
-    if (doc) {
-      this.records = doc.records ?? {};
-      this.seq = doc.seq ?? 0;
-      this.journal = Array.isArray(doc.journal) ? doc.journal.slice(-JOURNAL_LIMIT) : [];
+    // Документ и журнал лежат раздельно: записи переписываются на каждую
+    // правку, журнал — отдельно, и его размер ограничен байтами, а не штуками.
+    const [records, journal, legacy] = await Promise.all([
+      this.ctx.storage.get<StoredRecords>('doc:records'),
+      this.ctx.storage.get<JournalEntry[]>('doc:journal'),
+      this.ctx.storage.get<StoredDoc>('doc'),
+    ]);
+    if (records) {
+      this.records = records.records ?? {};
+      this.seq = records.seq ?? 0;
+      this.journal = Array.isArray(journal) ? journal.slice(-JOURNAL_LIMIT) : [];
+    } else if (legacy) {
+      this.records = legacy.records ?? {};
+      this.seq = legacy.seq ?? 0;
+      this.journal = Array.isArray(legacy.journal)
+        ? legacy.journal.slice(-JOURNAL_LIMIT).map((entry) => ({
+            seq: entry.seq,
+            diff: entry.diff,
+            userId: entry.userId,
+            approxBytes: entry.approxBytes ?? approxDiffBytes(entry.diff),
+          }))
+        : [];
     }
     this.comments = (await this.ctx.storage.get<BoardComment[]>('comments')) ?? [];
     this.votes = (await this.ctx.storage.get<BoardVotes>('votes')) ?? {};
     this.timer = (await this.ctx.storage.get<BoardTimerState>('timer')) ?? { ...DEFAULT_TIMER };
   }
 
-  private schedulePersist(): void {
+  /**
+   * Отложенная запись. Никогда не ждём её в обработчике сообщения: пока идёт
+   * `storage.put`, Durable Object не обрабатывает следующие кадры, и у всех
+   * участников доски «залипает» ввод. Удаления пишем быстрее (их потеря
+   * заметнее), но всё равно без блокировки сокета.
+   */
+  private schedulePersist(delay = PERSIST_DEBOUNCE_MS): void {
     this.dirty = true;
     // setTimeout живёт только в памяти инстанса: при выгрузке DO (hibernation)
     // таймер пропадает вместе с несохранёнными правками. Поэтому дублируем
     // запись durable-алармом — он переживает выгрузку и обязательно сработает.
     void this.ctx.storage.setAlarm(Date.now() + PERSIST_ALARM_MS);
-    if (this.persistTimer) return;
+    if (this.persistTimer) {
+      if (delay >= PERSIST_DEBOUNCE_MS) return;
+      // Удаление требует более ранней записи, чем уже запланированная.
+      clearTimeout(this.persistTimer);
+    }
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       void this.persistDoc();
-    }, PERSIST_DEBOUNCE_MS);
+    }, delay);
+  }
+
+  /** Журнал короче лимита и по числу записей, и по объёму. */
+  private trimJournal(): void {
+    if (this.journal.length > JOURNAL_LIMIT) this.journal.splice(0, this.journal.length - JOURNAL_LIMIT);
+    if (this.journal.length === 0) return;
+    let bytes = 0;
+    let keepFrom = this.journal.length;
+    for (let i = this.journal.length - 1; i >= 0; i -= 1) {
+      bytes += this.journal[i].approxBytes;
+      if (bytes > JOURNAL_BYTES_LIMIT) break;
+      keepFrom = i;
+    }
+    if (keepFrom > 0) this.journal.splice(0, keepFrom);
   }
 
   /** Durable-страховка: аларм срабатывает даже если инстанс был выгружен. */
@@ -180,11 +253,12 @@ export class BoardRoom extends DurableObject<BoardRoomEnv> {
   private async persistDoc(): Promise<void> {
     if (!this.dirty) return;
     this.dirty = false;
-    await this.ctx.storage.put<StoredDoc>('doc', {
-      records: this.records,
-      seq: this.seq,
-      journal: this.journal.slice(-JOURNAL_LIMIT),
-    });
+    const records: StoredRecords = { records: this.records, seq: this.seq };
+    const journal = this.journal.slice(-JOURNAL_LIMIT);
+    await Promise.all([
+      this.ctx.storage.put<StoredRecords>('doc:records', records),
+      this.ctx.storage.put<JournalEntry[]>('doc:journal', journal),
+    ]);
   }
 
   // ------------------------------------------------------------------- fetch
@@ -212,7 +286,8 @@ export class BoardRoom extends DurableObject<BoardRoomEnv> {
         this.votes = {};
         this.timer = { ...DEFAULT_TIMER };
         await this.ctx.storage.put({
-          doc: { records: {}, seq: 0, journal: [] } as StoredDoc,
+          'doc:records': { records: {}, seq: 0 } as StoredRecords,
+          'doc:journal': [] as JournalEntry[],
           comments: [] as BoardComment[],
           votes: {} as BoardVotes,
           timer: this.timer,
@@ -244,23 +319,17 @@ export class BoardRoom extends DurableObject<BoardRoomEnv> {
           if (!diff || typeof diff !== 'object') continue;
           this.applyDiff(diff);
           this.seq += 1;
-          this.journal.push({ seq: this.seq, diff, userId });
-          if (this.journal.length > JOURNAL_LIMIT) this.journal.shift();
+          this.journal.push({ seq: this.seq, diff, userId, approxBytes: approxDiffBytes(diff) });
+          this.trimJournal();
           applied += 1;
           removals += diff.removed ? Object.keys(diff.removed).length : 0;
           this.broadcast({ type: 'diff', payload: { diff, seq: this.seq }, senderId: userId }, null);
         }
         if (applied > 0) {
-          this.schedulePersist();
+          // Без `await`: досылка патчей не должна ждать записи на диск.
+          this.schedulePersist(removals > 0 ? 120 : PERSIST_DEBOUNCE_MS);
           this.patchesSincePersist += applied;
-          if (removals > 0 || this.patchesSincePersist >= 25) {
-            this.patchesSincePersist = 0;
-            if (this.persistTimer) {
-              clearTimeout(this.persistTimer);
-              this.persistTimer = null;
-            }
-            await this.persistDoc();
-          }
+          if (this.patchesSincePersist >= 25) this.patchesSincePersist = 0;
         }
         return Response.json({ ok: true, applied, seq: this.seq });
       }
@@ -335,22 +404,16 @@ export class BoardRoom extends DurableObject<BoardRoomEnv> {
       if (!diff) return;
       this.applyDiff(diff);
       this.seq += 1;
-      const entry: JournalEntry = { seq: this.seq, diff, userId: sender.userId };
+      const entry: JournalEntry = { seq: this.seq, diff, userId: sender.userId, approxBytes: approxDiffBytes(diff) };
       this.journal.push(entry);
-      if (this.journal.length > JOURNAL_LIMIT) this.journal.shift();
-      this.schedulePersist();
-      this.patchesSincePersist += 1;
-      // Удаления фиксируем сразу: потерянный delete — самая заметная и самая
-      // обидная потеря (после F5 фигура возвращается). Их немного, запись дешёвая.
+      this.trimJournal();
+      // Удаления пишем раньше остальных правок (потерянный delete — самая
+      // заметная потеря), но всё равно отложенно: обработчик сообщения не ждёт
+      // диск, иначе у всех участников доски залипает ввод.
       const removedCount = diff.removed ? Object.keys(diff.removed).length : 0;
-      if (removedCount > 0 || this.patchesSincePersist >= 25) {
-        this.patchesSincePersist = 0;
-        if (this.persistTimer) {
-          clearTimeout(this.persistTimer);
-          this.persistTimer = null;
-        }
-        await this.persistDoc();
-      }
+      this.schedulePersist(removedCount > 0 ? 120 : PERSIST_DEBOUNCE_MS);
+      this.patchesSincePersist += 1;
+      if (this.patchesSincePersist >= 25) this.patchesSincePersist = 0;
       this.broadcast({ type: 'diff', payload: { diff, seq: this.seq }, senderId: sender.userId }, ws);
       return;
     }
@@ -366,7 +429,14 @@ export class BoardRoom extends DurableObject<BoardRoomEnv> {
       if (!incoming) return;
       this.records = { ...incoming };
       this.seq = 1;
-      this.journal = [{ seq: 1, diff: { added: incoming, updated: {}, removed: {} }, userId: sender.userId }];
+      this.journal = [
+        {
+          seq: 1,
+          diff: { added: incoming, updated: {}, removed: {} },
+          userId: sender.userId,
+          approxBytes: approxDiffBytes({ added: incoming, updated: {}, removed: {} }),
+        },
+      ];
       this.patchesSincePersist += 1;
       await this.persistDoc();
       // Остальные клиенты могли подключиться к пустой доске раньше — просим перечитать снапшот,

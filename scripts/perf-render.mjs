@@ -1,0 +1,210 @@
+/**
+ * Бюджет кадра игрового полотна.
+ *
+ * Запуск: node scripts/perf-render.mjs [--frames 60] [--json]
+ *
+ * Рендерер комнаты (`src/components/game/gameRenderer.ts`) собирается esbuild'ом
+ * и прогоняется на «считающем» 2D-контексте: растеризация не нужна — важны
+ * сами вызовы. Полноэкранное размытие, тени (`shadowBlur`) и градиенты на
+ * каждую клетку — это то, что съедает кадр на слабых устройствах, и именно они
+ * проверяются бюджетом. Скрипт падает (exit 1), если бюджет нарушен.
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const args = process.argv.slice(2);
+const asJson = args.includes('--json');
+const framesArg = args.indexOf('--frames');
+const FRAMES = framesArg >= 0 ? Number(args[framesArg + 1]) || 60 : 60;
+
+/** Потолки на кадр. Ниже — лучше; выше — регрессия, которую видно на телефоне. */
+const BUDGET = {
+  // Полноэкранных размытий в кадре быть не должно вовсе: маска кэшируется.
+  filter: 0,
+  // Обводок: сетка собирается в корзины, а не в 80 отдельных линий.
+  stroke: 40,
+  // Теней Canvas2D: остаются только там, где без них теряется смысл.
+  shadowBlur: 60,
+  // Градиенты создаются, но не по одному на клетку.
+  gradients: 30,
+  drawImage: 12,
+};
+
+const counters = new Map();
+const bump = (key, by = 1) => counters.set(key, (counters.get(key) ?? 0) + by);
+
+function makeCtx() {
+  return new Proxy(
+    {},
+    {
+      get(_target, key) {
+        if (key === 'canvas') return canvasObj;
+        if (key === 'measureText') return () => ({ width: 10 });
+        if (key === 'getImageData') return () => ({ data: new Uint8ClampedArray(4) });
+        if (typeof key === 'symbol') return undefined;
+        return (...callArgs) => {
+          const name = String(key);
+          bump(name);
+          if (name === 'roundRect') return undefined;
+          if (name === 'createRadialGradient' || name === 'createLinearGradient' || name === 'createConicGradient') {
+            bump('gradients');
+            return { addColorStop() {} };
+          }
+          if (name === 'createPattern') return {};
+          return undefined;
+        };
+      },
+      set(_target, key, value) {
+        const name = String(key);
+        bump(`set:${name}`);
+        if (name === 'filter' && value !== 'none') bump('filter');
+        return true;
+      },
+    }
+  );
+}
+
+const canvasObj = {
+  width: 1600,
+  height: 900,
+  style: {},
+  getContext: () => makeCtx(),
+  getBoundingClientRect: () => ({ width: 1600, height: 900, left: 0, top: 0 }),
+  addEventListener() {},
+  removeEventListener() {},
+};
+
+function makeCanvasStub() {
+  return { width: 1, height: 1, style: {}, getContext: () => makeCtx() };
+}
+
+globalThis.window = { devicePixelRatio: 2, addEventListener() {}, removeEventListener() {} };
+globalThis.document = { createElement: () => makeCanvasStub() };
+globalThis.performance = globalThis.performance ?? { now: () => 0 };
+globalThis.requestAnimationFrame = () => 0;
+globalThis.cancelAnimationFrame = () => {};
+globalThis.ResizeObserver = class {
+  observe() {}
+  disconnect() {}
+};
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+globalThis.Image = class {
+  set src(_value) {}
+  addEventListener() {}
+};
+
+const dir = mkdtempSync(path.join(tmpdir(), 'fraith-perf-'));
+const bundle = path.join(dir, 'renderer.mjs');
+try {
+  const esbuild = await import('esbuild');
+  await esbuild.build({
+    entryPoints: ['src/components/game/gameRenderer.ts'],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    outfile: bundle,
+    logLevel: 'error',
+  });
+
+  const { GameRenderer } = await import(pathToFileURL(bundle).href);
+
+  const renderer = new GameRenderer({
+    canvas: canvasObj,
+    isDm: false,
+    selfPlayerId: 1,
+    onMove() {},
+  });
+
+  // Четыре куба, реплика, разряды вселения и пробуждённый телевизор — то есть
+  // самый насыщенный кадр, а не пустая комната.
+  renderer.setPlayers([
+    { key: 'p1', playerId: 1, cell: { x: 2, y: 2 }, color: '#67e8f9', online: true, present: true, readyAt: 0 },
+    { key: 'p2', playerId: 2, cell: { x: 1, y: 2 }, color: '#fca5a5', online: true, present: true, readyAt: 0 },
+    { key: 'p3', playerId: 3, cell: { x: 3, y: 2 }, color: '#a7f3d0', online: true, present: true, readyAt: 0 },
+    {
+      key: 'dm',
+      playerId: 0,
+      cell: { x: 12, y: 0 },
+      color: '#f3c08a',
+      online: true,
+      present: true,
+      readyAt: 0,
+      dmCube: true,
+      controlled: true,
+    },
+  ]);
+  if (typeof renderer.setTv === 'function') {
+    renderer.setTv({
+      phase: 'on',
+      phaseAt: Date.now() - 5000,
+      emotion: 'angry',
+      look: { x: 0, y: 0 },
+      message: { id: 1, runs: [{ text: 'проверка', color: '#ffffff' }], chars: 9, startedAt: Date.now(), expiresAt: Date.now() + 9000, emotion: 'angry' },
+      transitionMs: 900,
+    });
+  }
+  if (typeof renderer.setPossessed === 'function') renderer.setPossessed('dm');
+  if (typeof renderer.spawnPossession === 'function') renderer.spawnPossession(12.5, 0.5, '#f3c08a');
+
+  // Прогрев: камера доезжает до куба, туман и плиты должны устояться.
+  // Иначе замер попадает на первые кадры, где всё ещё «догоняет».
+  for (let i = 0; i < 240; i += 1) {
+    renderer.update?.(1 / 60, i * 16);
+    renderer.render(i * 0.016, i * 16);
+  }
+
+  counters.clear();
+  const started = process.hrtime.bigint();
+  for (let i = 0; i < FRAMES; i += 1) {
+    renderer.update?.(1 / 60, 1000 + i * 16);
+    renderer.render(1000 + i * 0.016, 1000 + i * 16);
+  }
+  const jsMs = Number(process.hrtime.bigint() - started) / 1e6 / FRAMES;
+
+  const perFrame = {};
+  for (const [key, value] of counters) perFrame[key] = value / FRAMES;
+
+  const checks = [
+    ['filter', perFrame.filter ?? 0, BUDGET.filter],
+    ['stroke', perFrame.stroke ?? 0, BUDGET.stroke],
+    ['shadowBlur', perFrame['set:shadowBlur'] ?? 0, BUDGET.shadowBlur],
+    ['gradients', perFrame.gradients ?? 0, BUDGET.gradients],
+    ['drawImage', perFrame.drawImage ?? 0, BUDGET.drawImage],
+  ];
+  const failures = checks.filter(([, value, limit]) => value > limit);
+
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        {
+          frames: FRAMES,
+          jsMsPerFrame: Number(jsMs.toFixed(3)),
+          counters: Object.fromEntries(Object.entries(perFrame).map(([k, v]) => [k, Number(v.toFixed(2))])),
+          budget: BUDGET,
+          failures: failures.map(([name, value, limit]) => ({ name, value, limit })),
+        },
+        null,
+        2
+      )
+    );
+  } else {
+    console.log(`\nКадров: ${FRAMES}, JS без растеризации: ${jsMs.toFixed(2)} мс/кадр\n`);
+    console.log('  вызовов на кадр                          значение   бюджет');
+    for (const [name, value, limit] of checks) {
+      const mark = value > limit ? 'FAIL' : 'ok  ';
+      console.log(`  ${mark} ${name.padEnd(34)} ${String(Number(value.toFixed(1))).padStart(8)}   ${String(limit).padStart(6)}`);
+    }
+    console.log('');
+  }
+
+  if (failures.length > 0) {
+    console.error(`Бюджет кадра нарушен: ${failures.map(([name, value, limit]) => `${name} ${value.toFixed(1)} > ${limit}`).join(', ')}`);
+    process.exitCode = 1;
+  } else if (!asJson) {
+    console.log('Бюджет кадра соблюдён.\n');
+  }
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
