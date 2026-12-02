@@ -5,6 +5,9 @@ import {
   GAME_CHAT_MAX_CHARS,
   GAME_CHAT_MS,
   GAME_DEFAULT_COLORS,
+  GAME_DM_CUBE_COLOR,
+  GAME_DM_CUBE_ID,
+  GAME_DM_CUBE_SPAWN,
   GAME_GATE_CELL,
   GAME_PLAYER_IDS,
   GAME_STEP_COOLDOWN_MS,
@@ -13,14 +16,16 @@ import {
   GAME_TV_WAKE_MS,
   canSeeTvFrom,
   crushedByGate,
+  cubeKeyOf,
   evaluateStep,
   isGateOpen,
   makeOccupancyCheck,
   moveReadyAt,
+  respawnCellFor,
   sameCell,
-  spawnCellFor,
   tvTextLifetime,
   type GameCell,
+  type GameCubeId,
   type GameDir,
   type GamePlayerId,
 } from '../src/lib/gameMap';
@@ -85,11 +90,34 @@ interface StoredTv {
   message: GameTvMessage | null;
 }
 
+/**
+ * Кубик мастера: четвёртый куб комнаты. Живёт во второй комнате, у него свой
+ * спавн (он же точка возрождения) и свой кулдаун шага — обычный, но только
+ * пока в него вселились: свободно мастер двигает его без ожидания.
+ */
+interface StoredDmCube {
+  x: number;
+  y: number;
+  /** Серверное время последнего шага под контролем (мс); 0 — не ходил. */
+  lastMoveAt: number;
+  /** Вселился ли мастер: куб горит, камера мастера едет за ним. */
+  claimed: boolean;
+}
+
 interface StoredGame {
   version: 1;
   players: Record<string, StoredPlayer>;
+  dm?: StoredDmCube;
   tv?: StoredTv;
 }
+
+/** Свежий кубик мастера: стоит на спавне, тусклый, никого не ждёт. */
+const DM_CUBE_DEFAULT: StoredDmCube = {
+  x: GAME_DM_CUBE_SPAWN.x,
+  y: GAME_DM_CUBE_SPAWN.y,
+  lastMoveAt: 0,
+  claimed: false,
+};
 
 /** Свежий телевизор: выключен, белый шум, глаза смотрят в центр экрана. */
 const TV_DEFAULT: StoredTv = {
@@ -124,9 +152,10 @@ function safeSend(ws: WebSocket, message: GameServerMessage): void {
 
 export class GameRoom extends DurableObject<GameRoomEnv> {
   private players: Record<string, StoredPlayer> = {};
+  private dm: StoredDmCube = { ...DM_CUBE_DEFAULT };
   private tv: StoredTv = { ...TV_DEFAULT };
   private chatSeq = 0;
-  private chatAt = new Map<GamePlayerId, number>();
+  private chatAt = new Map<GameCubeId, number>();
   private loaded = false;
   private loading: Promise<void> | null = null;
 
@@ -161,6 +190,18 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       dirty = true;
     }
 
+    if (stored?.dm) {
+      this.dm = { ...DM_CUBE_DEFAULT, ...stored.dm };
+      // Кубик не бывает «вселён» после перезапуска: мастера рядом нет.
+      if (this.dm.claimed) {
+        this.dm.claimed = false;
+        dirty = true;
+      }
+    } else {
+      this.dm = { ...DM_CUBE_DEFAULT };
+      dirty = true;
+    }
+
     // Совместимость с прошлой версией снапшота: кулдаун был общим минутным
     // тиком (`lastMovePulse`) — просто даём такому кубику шаг сразу.
     for (const pid of GAME_PLAYER_IDS) {
@@ -171,7 +212,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     // Три игрока существуют всегда — даже если ещё ни разу не заходили в комнату.
     for (const pid of GAME_PLAYER_IDS) {
       if (!this.players[pid]) {
-        const spawn = spawnCellFor(pid);
+        const spawn = respawnCellFor(pid);
         this.players[pid] = {
           playerId: pid,
           userId: null,
@@ -191,6 +232,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     await this.ctx.storage.put<StoredGame>(STORAGE_KEY, {
       version: 1,
       players: this.players,
+      dm: this.dm,
       tv: this.tv,
     });
   }
@@ -322,8 +364,12 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       if (attachment.visible !== visible) {
         ws.serializeAttachment({ ...attachment, visible });
         this.broadcastPlayers();
-        // Мастер ушёл с вкладки — телевизор остаётся без хозяина и засыпает.
-        if (!visible && attachment.role === 'dm') await this.sleepTv();
+        // Мастер ушёл с вкладки — телевизор остаётся без хозяина и засыпает,
+        // кубик мастера тоже отпускается.
+        if (!visible && attachment.role === 'dm') {
+          await this.sleepTv();
+          await this.releaseDmCube();
+        }
       }
       return;
     }
@@ -363,6 +409,21 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       return;
     }
 
+    if (parsed.type === 'dm-cube-claim') {
+      await this.handleDmCubeClaim(ws, attachment);
+      return;
+    }
+
+    if (parsed.type === 'dm-cube-release') {
+      await this.handleDmCubeRelease(ws, attachment);
+      return;
+    }
+
+    if (parsed.type === 'dm-cube-move') {
+      await this.handleDmCubeMove(ws, attachment, parsed.payload?.dir);
+      return;
+    }
+
     if (parsed.type === 'say') {
       await this.handleSay(ws, attachment, parsed.payload?.text);
       return;
@@ -385,6 +446,11 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const now = Date.now();
     if (this.tvState(now).phase === 'on') return;
 
+    // Один хозяин: взяв телевизор, мастер выходит из кубика.
+    if (this.dm.claimed) {
+      this.dm.claimed = false;
+      this.dm.lastMoveAt = 0;
+    }
     this.tv.phase = 'waking';
     this.tv.phaseAt = now;
     this.tv.message = null;
@@ -538,8 +604,14 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     attachment: GameAttachment,
     rawText: string | undefined
   ): Promise<void> {
-    const playerId = attachment.playerId;
-    if (!playerId) {
+    // Мастер говорит от лица кубика — только пока в него вселился.
+    const playerId: GameCubeId | null =
+      attachment.role === 'dm'
+        ? this.dm.claimed
+          ? GAME_DM_CUBE_ID
+          : null
+        : attachment.playerId;
+    if (playerId === null) {
       this.deny(ws, 'spectator');
       return;
     }
@@ -552,13 +624,14 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     if (now - last < GAME_CHAT_COOLDOWN_MS) return;
     this.chatAt.set(playerId, now);
 
-    const me = this.players[playerId];
+    const me = this.mover(playerId);
+    const color = playerId === GAME_DM_CUBE_ID ? GAME_DM_CUBE_COLOR : this.players[playerId].color;
     this.chatSeq += 1;
     const entry: GameChatEntry = {
       id: this.chatSeq,
       playerId,
-      color: me.color,
-      runs: [{ text, color: me.color }],
+      color,
+      runs: [{ text, color }],
       chars: text.length,
       cell: { x: me.x, y: me.y },
       startedAt: now,
@@ -578,8 +651,12 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     } catch {
       /* уже закрыт */
     }
-    // Мастер закрыл вкладку — телевизор за ним не идёт, он остаётся один.
-    if (attachment?.role === 'dm') await this.sleepTv();
+    // Мастер закрыл вкладку — телевизор за ним не идёт, он остаётся один;
+    // кубик мастера тоже гаснет.
+    if (attachment?.role === 'dm') {
+      await this.sleepTv();
+      await this.releaseDmCube();
+    }
     this.broadcastPlayers();
   }
 
@@ -622,6 +699,27 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
   private snapshotFor(attachment: GameAttachment | null): GamePlayerState[] {
     const { online, present } = this.presence();
+    const dm: GamePlayerState = {
+      key: cubeKeyOf(GAME_DM_CUBE_ID),
+      playerId: GAME_DM_CUBE_ID,
+      color: GAME_DM_CUBE_COLOR,
+      cell: { x: this.dm.x, y: this.dm.y },
+      // Кулдаун кубика мастера видит только сам мастер.
+      readyAt: attachment?.role === 'dm' ? moveReadyAt(this.dm.lastMoveAt) : 0,
+      online: this.dm.claimed,
+      present: this.dm.claimed,
+      dmCube: true,
+      controlled: this.dm.claimed,
+    };
+
+    return [dm, ...this.snapshotPlayers(attachment, online, present)];
+  }
+
+  private snapshotPlayers(
+    attachment: GameAttachment | null,
+    online: Set<GamePlayerId>,
+    present: Set<GamePlayerId>
+  ): GamePlayerState[] {
     return GAME_PLAYER_IDS.map((pid) => {
       const p = this.players[pid];
       return {
@@ -720,30 +818,110 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       return;
     }
 
-    const playerId: GamePlayerId | null =
-      rawPlayerId === 1 || rawPlayerId === 2 || rawPlayerId === 3
-        ? (rawPlayerId as GamePlayerId)
-        : null;
+    const playerId: GameCubeId | null =
+      rawPlayerId === GAME_DM_CUBE_ID
+        ? GAME_DM_CUBE_ID
+        : rawPlayerId === 1 || rawPlayerId === 2 || rawPlayerId === 3
+          ? (rawPlayerId as GamePlayerId)
+          : null;
     const dir = this.parseDir(rawDir);
-    if (!playerId || !dir) {
+    if (playerId === null || !dir) {
       this.deny(ws, 'bad-message');
       return;
     }
 
-    await this.applyStep(ws, playerId, dir, { now: Date.now(), enforceCooldown: false });
+    // Кубик мастера под контролем живёт по общим правилам: шаг раз в полторы
+    // секунды, откуда бы ни пришла команда. Свободный кубик мастер двигает
+    // без ожидания, как и остальные кубы.
+    const enforceCooldown = playerId === GAME_DM_CUBE_ID && this.dm.claimed;
+    await this.applyStep(ws, playerId, dir, { now: Date.now(), enforceCooldown });
+  }
+
+  // ------------------------------------------------------- кубик мастера
+
+  /** Мастер вселился в свой кубик: тот загорается, телевизор засыпает. */
+  private async handleDmCubeClaim(ws: WebSocket, attachment: GameAttachment): Promise<void> {
+    if (attachment.role !== 'dm') {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    if (this.dm.claimed) return;
+
+    const now = Date.now();
+    // Один хозяин: вселение в кубик отпускает телевизор, и наоборот.
+    const tvWasOn = this.tv.phase !== 'off';
+    if (tvWasOn) {
+      this.tv.phase = 'sleeping';
+      this.tv.phaseAt = now;
+      this.tv.message = null;
+      this.tv.lookX = 0;
+      this.tv.lookY = 0;
+    }
+
+    this.dm.claimed = true;
+    this.dm.lastMoveAt = 0;
+    await this.persist();
+    this.broadcastPlayers();
+  }
+
+  private async handleDmCubeRelease(ws: WebSocket, attachment: GameAttachment): Promise<void> {
+    if (attachment.role !== 'dm') {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    await this.releaseDmCube();
+  }
+
+  /**
+   * Мастер вышел из кубика — кубик остаётся на карте, но гаснет и снова
+   * подчиняется только свободным ходам мастера.
+   */
+  private async releaseDmCube(): Promise<void> {
+    if (!this.dm.claimed) return;
+    this.dm.claimed = false;
+    this.dm.lastMoveAt = 0;
+    await this.persist();
+    this.broadcastPlayers();
+  }
+
+  /** Шаг кубика под контролем: обычный кулдаун, как у игрока. */
+  private async handleDmCubeMove(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    rawDir: string | undefined
+  ): Promise<void> {
+    if (attachment.role !== 'dm') {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    if (!this.dm.claimed) {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    const dir = this.parseDir(rawDir);
+    if (!dir) {
+      this.deny(ws, 'bad-message');
+      return;
+    }
+    await this.applyStep(ws, GAME_DM_CUBE_ID, dir, { now: Date.now(), enforceCooldown: true });
   }
 
   private parseDir(raw: string | undefined): GameDir | null {
     return raw === 'n' || raw === 'e' || raw === 's' || raw === 'w' ? raw : null;
   }
 
+  /** Кубик по его id: игроки — из `players`, `0` — кубик мастера. */
+  private mover(id: GameCubeId): { x: number; y: number; lastMoveAt: number } {
+    return id === GAME_DM_CUBE_ID ? this.dm : this.players[id];
+  }
+
   private async applyStep(
     ws: WebSocket,
-    playerId: GamePlayerId,
+    playerId: GameCubeId,
     dir: GameDir,
     options: { now: number; enforceCooldown: boolean }
   ): Promise<void> {
-    const me = this.players[playerId];
+    const me = this.mover(playerId);
     const now = options.now;
 
     if (options.enforceCooldown) {
@@ -754,13 +932,15 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       }
     }
 
-    const otherCells: Array<{ key: string; cell: GameCell }> = GAME_PLAYER_IDS.filter(
-      (pid) => pid !== playerId
-    ).map((pid) => ({
-      key: `p${pid}`,
-      cell: { x: this.players[pid].x, y: this.players[pid].y },
-    }));
-    const isOccupied = makeOccupancyCheck(otherCells, `p${playerId}`);
+    const otherCells: Array<{ key: string; cell: GameCell }> = [];
+    if (playerId !== GAME_DM_CUBE_ID) {
+      otherCells.push({ key: cubeKeyOf(GAME_DM_CUBE_ID), cell: { x: this.dm.x, y: this.dm.y } });
+    }
+    for (const pid of GAME_PLAYER_IDS) {
+      if (pid === playerId) continue;
+      otherCells.push({ key: `p${pid}`, cell: { x: this.players[pid].x, y: this.players[pid].y } });
+    }
+    const isOccupied = makeOccupancyCheck(otherCells, cubeKeyOf(playerId));
 
     const from: GameCell = { x: me.x, y: me.y };
     // Открыт ли барьер — решают плиты, а их состояние целиком выводится из клеток.
@@ -776,21 +956,11 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     if (options.enforceCooldown) me.lastMoveAt = now;
 
     if (outcome.kind === 'cross') {
-      const respawn = spawnCellFor(playerId);
+      const respawn = respawnCellFor(playerId);
       me.x = respawn.x;
       me.y = respawn.y;
       await this.persist();
-      const payload = {
-        playerId,
-        color: me.color,
-        at: outcome.at,
-        respawn,
-        serverNow: now,
-      };
-      for (const socket of this.ctx.getWebSockets()) {
-        safeSend(socket, { type: 'shatter', payload });
-      }
-      this.broadcastPlayers();
+      await this.explode(playerId, outcome.at, respawn, now);
       // Кубик ушёл с плиты — ворота могли закрыться.
       await this.settleGate();
       return;
@@ -806,15 +976,35 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     await this.settleGate();
   }
 
+  /** Кубик рассыпается о стекло и возвращается на свою точку возрождения. */
+  private async explode(
+    playerId: GameCubeId,
+    at: { x: number; y: number },
+    respawn: GameCell,
+    now: number
+  ): Promise<void> {
+    const color =
+      playerId === GAME_DM_CUBE_ID ? GAME_DM_CUBE_COLOR : this.players[playerId].color;
+    const payload = { playerId, color, at, respawn, serverNow: now };
+    for (const socket of this.ctx.getWebSockets()) {
+      safeSend(socket, { type: 'shatter', payload });
+    }
+    this.broadcastPlayers();
+  }
+
   /** Открыт ли барьер по текущим клеткам. */
   private gateOpened(): boolean {
     return isGateOpen(this.playerCells());
   }
 
   private playerCells(): Array<{ cell: GameCell }> {
-    return GAME_PLAYER_IDS.map((pid) => ({
-      cell: { x: this.players[pid].x, y: this.players[pid].y },
-    }));
+    return [
+      ...GAME_PLAYER_IDS.map((pid) => ({
+        cell: { x: this.players[pid].x, y: this.players[pid].y },
+      })),
+      // Кубик мастера — такой же кусок комнаты: он давит плиты и держит проход.
+      { cell: { x: this.dm.x, y: this.dm.y } },
+    ];
   }
 
   /**
@@ -822,30 +1012,21 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
    * стекло. Порог держит только один кубик, поэтому жертва всегда одна.
    */
   private async settleGate(): Promise<void> {
-    const victim = crushedByGate(
-      GAME_PLAYER_IDS.map((pid) => ({
-        playerId: pid,
+    const victim = crushedByGate([
+      ...GAME_PLAYER_IDS.map((pid) => ({
+        playerId: pid as GameCubeId,
         cell: { x: this.players[pid].x, y: this.players[pid].y },
-      }))
-    );
-    if (!victim) return;
+      })),
+      { playerId: GAME_DM_CUBE_ID as GameCubeId, cell: { x: this.dm.x, y: this.dm.y } },
+    ]);
+    if (victim === null) return;
 
-    const me = this.players[victim];
-    const respawn = spawnCellFor(victim);
+    const me = this.mover(victim);
+    const respawn = respawnCellFor(victim);
     const now = Date.now();
     me.x = respawn.x;
     me.y = respawn.y;
     await this.persist();
-    const payload = {
-      playerId: victim,
-      color: me.color,
-      at: { x: GAME_BARRIER_X, y: GAME_GATE_CELL.y + 0.5 },
-      respawn,
-      serverNow: now,
-    };
-    for (const socket of this.ctx.getWebSockets()) {
-      safeSend(socket, { type: 'shatter', payload });
-    }
-    this.broadcastPlayers();
+    await this.explode(victim, { x: GAME_BARRIER_X, y: GAME_GATE_CELL.y + 0.5 }, respawn, now);
   }
 }
