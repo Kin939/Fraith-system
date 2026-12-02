@@ -665,6 +665,13 @@ if (cDm) {
   );
   check('реплика привязана к клетке игрока', JSON.stringify(chat?.payload?.cell) === JSON.stringify(byId(lastSnapshot(dm), 1).cell));
 
+  // Реплика игрока режется на ста символах: сервер не даёт писать простыни.
+  await sleep(map.GAME_CHAT_COOLDOWN_MS + 120);
+  c1again.send({ type: 'say', payload: { text: 'я'.repeat(160) } });
+  const long = await c3.waitFor((m) => m.type === 'say' && (m.payload.runs ?? []).length > 0, 4000).catch(() => null);
+  const longText = (long?.payload?.runs ?? []).map((run) => run.text).join('');
+  check('длинная реплика обрезается до ста символов', longText.length === map.GAME_CHAT_MAX_CHARS && longText.length === 100, longText.length);
+
   c1again.send({ type: 'say', payload: { text: '   ' } });
   const empty = await c3
     .waitFor((m) => m.type === 'say' && (m.payload.runs ?? []).every((run) => run.text === ''), 1500)
@@ -765,7 +772,7 @@ check(
 
 const eyeRoomA = map.visionFrom({ x: 2, y: 2 });
 check('туман: игрок видит свою клетку', eyeRoomA.has('2:2'));
-check('туман: радиус шесть клеток', map.GAME_VISION_RADIUS === 6);
+check('туман: радиус десять клеток', map.GAME_VISION_RADIUS === 10);
 check('туман: не видно за барьером', !eyeRoomA.has('8:2') && !eyeRoomA.has('9:2'), [...eyeRoomA].length);
 check('туман: чужая комната не просвечивает', !eyeRoomA.has('11:1'), [...eyeRoomA].length);
 check(
@@ -792,11 +799,29 @@ check(
 );
 check('туман: за открытыми воротами видно дальше', eyeOpenGate.size > eyeClosedGate.size);
 check(
-  'туман: шесть клеток — это предел обзора',
+  'туман: дальше десяти клеток света нет',
   [...eyeRoomA].every((key) => {
     const [x, y] = key.split(':').map(Number);
-    return Math.abs(x - 2) + Math.abs(y - 2) <= 6;
+    return Math.hypot(x + 0.5 - 2.5, y + 0.5 - 2.5) <= map.GAME_VISION_RADIUS;
   })
+);
+check(
+  'туман: свет упирается в стены, а не огибает их',
+  [...eyeRoomA].every((key) => {
+    const [x, y] = key.split(':').map(Number);
+    return map.isWalkable(x, y);
+  })
+);
+// Из угла комнаты видно не всю комнату: стены дают тень, угол за стеной тёмный.
+const eyeCorner = map.visionFrom({ x: 0, y: 0 });
+check('туман: из угла комнаты виден коридор через проём', eyeCorner.has('4:2') && eyeCorner.has('5:2'));
+check('туман: из угла комнаты не видно за закрытым барьером', !eyeCorner.has('8:2'));
+const poly = map.visionPolygonFrom({ x: 2, y: 2 });
+check('туман: круг света — замкнутый многоугольник', Array.isArray(poly) && poly.length > 60, poly.length);
+check(
+  'туман: стены обрезают круг света',
+  poly.every((point) => map.isWalkable(Math.floor(point.x), Math.floor(point.y)) || Math.floor(point.x) === 6),
+  poly.length
 );
 
 console.log(`\n${passed} ok / ${failures.length} fail`);

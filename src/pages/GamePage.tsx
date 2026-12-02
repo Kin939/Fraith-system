@@ -3,7 +3,13 @@ import { ArrowLeft } from 'lucide-react';
 import { GameRenderer } from '../components/game/gameRenderer';
 import { useGameSocket } from '../hooks/useGameSocket';
 import { GameAudio, isSingleStep } from '../lib/gameAudio';
-import { GAME_TV_TEXT_MAX_CHARS, GAME_TV_TYPE_MS, type GameDir, type GamePlayerId } from '../lib/gameMap';
+import {
+  GAME_CHAT_MAX_CHARS,
+  GAME_TV_TEXT_MAX_CHARS,
+  GAME_TV_TYPE_MS,
+  type GameDir,
+  type GamePlayerId,
+} from '../lib/gameMap';
 import {
   GAME_TV_EMOTIONS,
   type GameDenyReason,
@@ -535,8 +541,13 @@ export const GamePage: React.FC = () => {
           у игрока — реплика над своим кубиком. */}
       {inputMode !== 'off' && (
         <div className="absolute left-6 top-1/2 z-20 w-[min(46vw,440px)] -translate-y-1/2">
-          <div className="mb-2 text-[9px] uppercase tracking-[0.34em] text-white/30">
-            {inputMode === 'tv' ? 'голос' : 'сказать'}
+          <div className="mb-2 flex items-baseline justify-between text-[9px] uppercase tracking-[0.34em] text-white/30">
+            <span>{inputMode === 'tv' ? 'голос' : 'сказать'}</span>
+            {inputMode === 'player' && (
+              <span className="tracking-[0.18em] text-white/25">
+                {draft.length} / {PLAYER_CHAT_MAX_CHARS}
+              </span>
+            )}
           </div>
 
           <div className="border-b border-white/25 pb-2 transition-colors focus-within:border-white/60">
