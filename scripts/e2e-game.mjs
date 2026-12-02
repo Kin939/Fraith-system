@@ -174,7 +174,12 @@ const c1 = openGame(p1.cookie);
 await waitOpen(c1);
 const sync1 = await c1.waitFor((m) => m.type === 'sync');
 const players0 = sync1.payload.players;
-check('первый снапшот: три кубика', players0.length === 3, players0.length);
+const playerCubes = players0.filter((p) => typeof p.playerId === 'number' && p.playerId >= 1);
+check(
+  'первый снапшот: три кубика игроков и кубик мастера',
+  playerCubes.length === 3 && players0.length === 4,
+  players0.length
+);
 check(
   'все кубики на проходимых клетках',
   players0.every((p) => map.isWalkable(p.cell.x, p.cell.y)),
@@ -182,15 +187,17 @@ check(
 );
 check(
   'кубики не делят клетку',
-  new Set(players0.map((p) => `${p.cell.x}:${p.cell.y}`)).size === 3,
+  new Set(players0.map((p) => `${p.cell.x}:${p.cell.y}`)).size === players0.length,
   players0.map((p) => p.cell)
 );
 
-const atSpawn = players0.every(
-  (p) => p.cell.x === map.GAME_SPAWNS[p.playerId].x && p.cell.y === map.GAME_SPAWNS[p.playerId].y
+const atSpawn = players0.every((p) =>
+  p.playerId === map.GAME_DM_CUBE_ID
+    ? p.cell.x === map.GAME_DM_CUBE_SPAWN.x && p.cell.y === map.GAME_DM_CUBE_SPAWN.y
+    : p.cell.x === map.GAME_SPAWNS[p.playerId]?.x && p.cell.y === map.GAME_SPAWNS[p.playerId]?.y
 );
 if (atSpawn) {
-  check('стартовые клетки — три центральные слева', true);
+  check('стартовые клетки — три центральные слева и кубик мастера справа', true);
 } else {
   console.log('  note  комната уже разыграна в этой базе — проверяю текущие позиции');
 }
@@ -220,7 +227,10 @@ if (dm.ok) {
   cDm = openGame(dm.cookie);
   await waitOpen(cDm);
   dmSync = await cDm.waitFor((m) => m.type === 'sync');
-  check('мастер видит комнату', dmSync.payload.players.length === 3);
+  check(
+    'мастер видит комнату целиком — с кубиком мастера',
+    dmSync.payload.players.length === 4 && dmSync.payload.players.some((p) => p.playerId === map.GAME_DM_CUBE_ID)
+  );
   check(
     'мастер не получает чужих таймеров',
     dmSync.payload.players.every((p) => p.readyAt === 0),
@@ -677,6 +687,110 @@ if (cDm) {
     .waitFor((m) => m.type === 'say' && (m.payload.runs ?? []).every((run) => run.text === ''), 1500)
     .catch(() => null);
   check('пустая реплика никуда не уходит', empty === null);
+
+  /* ------------------------------------------------------ кубик мастера */
+
+  const dmCube = (client) => {
+    const snap = lastSnapshot(client);
+    return snap?.payload?.players?.find((p) => p.dmCube) ?? null;
+  };
+  const cubeNow = dmCube(c3);
+  check('кубик мастера виден всем', Boolean(cubeNow), cubeNow);
+  check(
+    'кубик мастера — четвёртый, бледно-оранжевый',
+    cubeNow?.playerId === 0 && cubeNow?.key === 'dm' && cubeNow?.color === map.GAME_DM_CUBE_COLOR,
+    cubeNow
+  );
+  check(
+    'кубик мастера стоит во второй комнате',
+    map.isRoomBCell(cubeNow.cell.x, cubeNow.cell.y),
+    cubeNow?.cell
+  );
+
+  // Игроку вселяться не в кого.
+  c3.send({ type: 'dm-cube-claim' });
+  const playerDenied = await c3.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('игрок не может вселиться в кубик мастера', playerDenied?.payload?.reason === 'spectator');
+
+  dm.send({ type: 'dm-cube-claim' });
+  const claimed = await dm
+    .waitFor((m) => {
+      const cube = m.payload?.players?.find?.((p) => p.dmCube);
+      return Boolean(cube?.controlled);
+    }, 4000)
+    .catch(() => null);
+  check('мастер вселился — кубик загорается', Boolean(claimed), claimed?.payload?.players);
+  check(
+    'вселение видно остальным',
+    (await c3
+      .waitFor((m) => m.payload?.players?.find?.((p) => p.dmCube)?.controlled === true, 4000)
+      .catch(() => null)) !== null
+  );
+
+  // Под контролем кубик ходит с обычным кулдауном.
+  const step = pickMove(lastSnapshot(dm).payload.players, 0);
+  check('у кубика мастера есть законный шаг', Boolean(step), step);
+  if (step) {
+    dm.send({ type: 'dm-cube-move', payload: { dir: step.dir } });
+    const moved = await dm
+      .waitFor((m) => {
+        const cube = m.payload?.players?.find?.((p) => p.dmCube);
+        return cube?.cell?.x === step.cell.x && cube?.cell?.y === step.cell.y;
+      }, 4000)
+      .catch(() => null);
+    check('кубик мастера шагает под контролем', Boolean(moved), moved?.payload?.players);
+
+    dm.send({ type: 'dm-cube-move', payload: { dir: step.dir } });
+    const cooled = await dm.waitFor((m) => m.type === 'denied', 2500).catch(() => null);
+    check(
+      'под контролем действует обычный кулдаун',
+      cooled?.payload?.reason === 'cooldown' && map.GAME_STEP_COOLDOWN_MS === 1500,
+      cooled?.payload
+    );
+  }
+
+  // Кубик мастера говорит от своего лица.
+  await sleep(map.GAME_CHAT_COOLDOWN_MS + 120);
+  dm.send({ type: 'say', payload: { text: '  я тут  ' } });
+  const cubeChat = await c3.waitFor((m) => m.type === 'say' && m.payload.playerId === 0, 4000).catch(() => null);
+  const cubeText = (cubeChat?.payload?.runs ?? []).map((run) => run.text).join('');
+  check('кубик мастера говорит', cubeText === 'я тут', cubeText);
+  check('реплика кубика в его цвете', cubeChat?.payload?.color === map.GAME_DM_CUBE_COLOR);
+
+  // Вышел — кубик гаснет, но остаётся на карте.
+  dm.send({ type: 'dm-cube-release' });
+  const released = await dm
+    .waitFor((m) => m.payload?.players?.find?.((p) => p.dmCube)?.controlled === false, 4000)
+    .catch(() => null);
+  check('вышел из кубика — тот гаснет', Boolean(released));
+
+  // Свободные ходы мастера: без кулдауна, как и у остальных кубов.
+  let freeMoved = 0;
+  for (let i = 0; i < 2; i += 1) {
+    const next = pickMove(lastSnapshot(dm).payload.players, 0);
+    if (!next) break;
+    dm.send({ type: 'dm-move', payload: { playerId: 0, dir: next.dir } });
+    const ok = await dm
+      .waitFor((m) => {
+        const cube = m.payload?.players?.find?.((p) => p.dmCube);
+        return cube?.cell?.x === next.cell.x && cube?.cell?.y === next.cell.y;
+      }, 3000)
+      .catch(() => null);
+    if (!ok) break;
+    freeMoved += 1;
+  }
+  check('свободный кубик мастер двигает без ожидания', freeMoved === 2, freeMoved);
+
+  // Взял телевизор — кубик отпускается: хозяин в комнате один.
+  dm.send({ type: 'dm-cube-claim' });
+  await dm.waitFor((m) => m.payload?.players?.find?.((p) => p.dmCube)?.controlled === true, 3000).catch(() => null);
+  dm.send({ type: 'tv-claim' });
+  const handedOver = await dm
+    .waitFor((m) => m.payload?.players?.find?.((p) => p.dmCube)?.controlled === false, 4000)
+    .catch(() => null);
+  check('взял телевизор — кубик отпущен', Boolean(handedOver));
+  dm.send({ type: 'tv-release' });
+  await sleep(map.GAME_TV_SLEEP_MS + 150);
 }
 
 const pingAt = Date.now();

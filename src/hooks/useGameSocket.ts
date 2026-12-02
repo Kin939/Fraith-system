@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { GameDir, GamePlayerId } from '../lib/gameMap';
+import type { GameCubeId, GameDir } from '../lib/gameMap';
 import type {
   GameChatEntry,
   GameDenyReason,
@@ -261,10 +261,31 @@ export function useGameSocket(enabled: boolean) {
   }, []);
 
   /** Мастер двигает конкретный кубик — без ожидания (решает сервер). */
-  const sendDmMove = useCallback((playerId: GamePlayerId, dir: GameDir) => {
+  const sendDmMove = useCallback((playerId: GameCubeId, dir: GameDir) => {
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     socket.send(JSON.stringify({ type: 'dm-move', payload: { playerId, dir } }));
+  }, []);
+
+  /** Мастер вселяется в свой кубик — тот загорается и слушается WASD. */
+  const sendDmCubeClaim = useCallback(() => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'dm-cube-claim' }));
+  }, []);
+
+  /** Вышел из кубика: он гаснет и снова просто стоит на карте. */
+  const sendDmCubeRelease = useCallback(() => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'dm-cube-release' }));
+  }, []);
+
+  /** Шаг кубика под контролем: обычный кулдаун, как у игрока. */
+  const sendDmCubeMove = useCallback((dir: GameDir) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'dm-cube-move', payload: { dir } }));
   }, []);
 
   const sendTvClaim = useCallback(() => {
@@ -316,6 +337,9 @@ export function useGameSocket(enabled: boolean) {
     tvVoice,
     sendMove,
     sendDmMove,
+    sendDmCubeClaim,
+    sendDmCubeRelease,
+    sendDmCubeMove,
     sendTvClaim,
     sendTvRelease,
     sendTvEmote,

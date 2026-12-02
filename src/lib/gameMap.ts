@@ -28,6 +28,30 @@
 
 export type GameDir = 'n' | 'e' | 's' | 'w';
 export type GamePlayerId = 1 | 2 | 3;
+/**
+ * Кубик мастера — четвёртый куб комнаты. Живёт во второй комнате, в правом
+ * верхнем углу, и ведёт себя как куб игрока: занимает клетку, давит плиты,
+ * умирает о закрывающийся барьер и возвращается на свой спавн. Пока мастер не
+ * «вселился», куб тусклый; вселился — загорается, слушается WASD и говорит.
+ */
+export const GAME_DM_CUBE_ID = 0;
+export type GameCubeId = GamePlayerId | typeof GAME_DM_CUBE_ID;
+
+/** Спавн кубика мастера — он же его точка возрождения. */
+export const GAME_DM_CUBE_SPAWN: GameCell = { x: 12, y: 0 };
+/** Бледно-оранжевый: заметно отличается и от игроков, и от телевизора. */
+export const GAME_DM_CUBE_COLOR = '#f3c08a';
+
+/** Ключ кубика в снапшотах: `p1`…`p3` у игроков, `dm` у кубика мастера. */
+export function cubeKeyOf(playerId: GameCubeId): string {
+  return playerId === GAME_DM_CUBE_ID ? 'dm' : `p${playerId}`;
+}
+
+/** Спавн/возрождение любого кубика. */
+export function respawnCellFor(playerId: GameCubeId): GameCell {
+  if (playerId === GAME_DM_CUBE_ID) return { x: GAME_DM_CUBE_SPAWN.x, y: GAME_DM_CUBE_SPAWN.y };
+  return spawnCellFor(playerId);
+}
 
 export interface GameCell {
   x: number;
@@ -130,8 +154,8 @@ export function plateAt(x: number, y: number): GamePlateId | null {
  * кубик — второй туда не пустит занятость клетки.
  */
 export function crushedByGate(
-  players: Array<{ playerId: GamePlayerId; cell: GameCell }>
-): GamePlayerId | null {
+  players: Array<{ playerId: GameCubeId; cell: GameCell }>
+): GameCubeId | null {
   if (isGateOpen(players)) return null;
   const victim = players.find((player) => isGateCell(player.cell.x, player.cell.y));
   return victim ? victim.playerId : null;
@@ -169,9 +193,18 @@ export function spawnOwnerAt(x: number, y: number): GamePlayerId | null {
   return null;
 }
 
-/** Клетка, которую нельзя занимать чужому игроку. */
-export function isReservedForOther(x: number, y: number, playerId: GamePlayerId): boolean {
-  const owner = spawnOwnerAt(x, y);
+/**
+ * Чья клетка занята бронёй: свои спавны у трёх игроков и у кубика мастера —
+ * клетка второй комнаты, куда он возвращается после смерти.
+ */
+export function reservedOwnerAt(x: number, y: number): GameCubeId | null {
+  if (x === GAME_DM_CUBE_SPAWN.x && y === GAME_DM_CUBE_SPAWN.y) return GAME_DM_CUBE_ID;
+  return spawnOwnerAt(x, y);
+}
+
+/** Клетка, которую нельзя занимать чужому кубику. */
+export function isReservedForOther(x: number, y: number, playerId: GameCubeId): boolean {
+  const owner = reservedOwnerAt(x, y);
   return owner !== null && owner !== playerId;
 }
 
@@ -194,7 +227,7 @@ export type GameStepOutcome =
 export function evaluateStep(
   cell: GameCell,
   dir: GameDir,
-  playerId: GamePlayerId,
+  playerId: GameCubeId,
   isOccupied: (cell: GameCell) => boolean,
   gateOpen = false
 ): GameStepOutcome {
@@ -213,7 +246,7 @@ export function evaluateStep(
 
   if (!isWalkable(target.x, target.y)) return { kind: 'blocked', reason: 'wall' };
 
-  const owner = spawnOwnerAt(target.x, target.y);
+  const owner = reservedOwnerAt(target.x, target.y);
   if (owner !== null && owner !== playerId) return { kind: 'blocked', reason: 'reserved' };
   if (isOccupied(target)) return { kind: 'blocked', reason: 'occupied' };
 

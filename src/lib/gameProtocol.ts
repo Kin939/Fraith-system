@@ -1,13 +1,13 @@
 /** Протокол WebSocket-канала секретной мини-игры (см. src/lib/gameMap.ts). */
-import type { GameCell, GameDir, GamePlayerId } from './gameMap';
+import type { GameCell, GameCubeId, GameDir, GamePlayerId } from './gameMap';
 
 export type GameRole = 'dm' | 'player';
 
 /** Публичное состояние кубика. */
 export interface GamePlayerState {
-  /** Стабильный ключ: `p1`…`p3`. */
+  /** Стабильный ключ: `p1`…`p3` у игроков, `dm` у кубика мастера. */
   key: string;
-  playerId: GamePlayerId;
+  playerId: GameCubeId;
   /** Цвет системы игрока (акцент его темы). */
   color: string;
   cell: GameCell;
@@ -25,6 +25,13 @@ export interface GamePlayerState {
    * на карту, а кто просто держит сокет.
    */
   present: boolean;
+  /**
+   * Кубик мастера: пока мастер не вселился, он тусклый; вселился — горит и
+   * слушается WASD. У кубиков игроков поля нет.
+   */
+  dmCube?: boolean;
+  /** Вселился ли мастер в этот кубик прямо сейчас (только для `dmCube`). */
+  controlled?: boolean;
 }
 
 /**
@@ -88,7 +95,8 @@ export interface GameTvState {
 /** Сообщение игрока над головой. */
 export interface GameChatEntry {
   id: number;
-  playerId: GamePlayerId;
+  /** `0` — реплика кубика мастера (он говорит, пока в него вселились). */
+  playerId: GameCubeId;
   color: string;
   runs: GameTextRun[];
   chars: number;
@@ -111,7 +119,7 @@ export interface GameSnapshotPayload {
 }
 
 export interface GameShatterPayload {
-  playerId: GamePlayerId;
+  playerId: GameCubeId;
   color: string;
   /** Точка на барьере, где рассыпался кубик. */
   at: { x: number; y: number };
@@ -128,8 +136,17 @@ export type GameClientMessage =
   /** Вкладка игрока видима/скрыта — для «кто сейчас в комнате». */
   | { type: 'presence'; payload: { visible: boolean } }
   | { type: 'move'; payload: { dir: GameDir } }
-  /** Мастер двигает чужой кубик: без кулдауна, но по тем же правилам клеток. */
-  | { type: 'dm-move'; payload: { playerId: GamePlayerId; dir: GameDir } }
+  /**
+   * Мастер двигает кубик: без кулдауна, но по тем же правилам клеток.
+   * `playerId: 0` — кубик мастера (пока в него не вселились, он ходит свободно).
+   */
+  | { type: 'dm-move'; payload: { playerId: GameCubeId; dir: GameDir } }
+  /** Мастер вселяется в свой кубик: тот загорается, камера едет за ним. */
+  | { type: 'dm-cube-claim' }
+  /** Вышел из кубика: он гаснет и снова просто стоит на карте. */
+  | { type: 'dm-cube-release' }
+  /** Шаг кубика мастера под контролем: обычный кулдаун, как у игрока. */
+  | { type: 'dm-cube-move'; payload: { dir: GameDir } }
   /** Мастер берёт телевизор под контроль (клик по корпусу). */
   | { type: 'tv-claim' }
   /** Мастер отпускает контроль — телевизор засыпает в белый шум. */

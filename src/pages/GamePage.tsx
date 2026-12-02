@@ -5,8 +5,10 @@ import { useGameSocket } from '../hooks/useGameSocket';
 import { GameAudio, isSingleStep } from '../lib/gameAudio';
 import {
   GAME_CHAT_MAX_CHARS,
+  GAME_DM_CUBE_ID,
   GAME_TV_TEXT_MAX_CHARS,
   GAME_TV_TYPE_MS,
+  type GameCubeId,
   type GameDir,
   type GamePlayerId,
 } from '../lib/gameMap';
@@ -162,6 +164,9 @@ export const GamePage: React.FC = () => {
     tvVoice,
     sendMove,
     sendDmMove,
+    sendDmCubeClaim,
+    sendDmCubeRelease,
+    sendDmCubeMove,
     sendTvClaim,
     sendTvRelease,
     sendTvEmote,
@@ -192,19 +197,30 @@ export const GamePage: React.FC = () => {
   sendTvSayRef.current = sendTvSay;
   const sendSayRef = useRef(sendSay);
   sendSayRef.current = sendSay;
+  const sendDmCubeClickRef = useRef<() => void>(() => {});
+  const sendDmCubeMoveRef = useRef(sendDmCubeMove);
+  sendDmCubeMoveRef.current = sendDmCubeMove;
 
   // ---------------------------------------------------------- чат и телевизор
   // Телевизор слушается только под контролем мастера: выключенный в чат не
   // пускает — сначала ЛКМ по корпусу.
   const tvControlled = tv?.phase === 'on' || tv?.phase === 'waking';
-  const [inputMode, setInputMode] = useState<'off' | 'tv' | 'player'>('off');
+
+  // Кубик мастера: четвёртый куб во второй комнате. Пока мастер не вселился,
+  // он тусклый; вселился — горит, слушается WASD и говорит.
+  const dmCube = players.find((player) => player.dmCube);
+  const dmCubeControlled = dmCube?.controlled === true;
+  const dmCubeRef = useRef(false);
+  dmCubeRef.current = dmCubeControlled;
+
+  const [inputMode, setInputMode] = useState<'off' | 'tv' | 'player' | 'cube'>('off');
   const [draft, setDraft] = useState('');
   const [, setPaintTick] = useState(0);
   const draftRef = useRef('');
   const colorsRef = useRef<string[]>([]);
   const activeColorRef = useRef<string>(TV_TEXT_COLORS[0]);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const inputModeRef = useRef<'off' | 'tv' | 'player'>('off');
+  const inputModeRef = useRef<'off' | 'tv' | 'player' | 'cube'>('off');
   inputModeRef.current = inputMode;
   const tvControlledRef = useRef(false);
   tvControlledRef.current = tvControlled;
@@ -223,12 +239,14 @@ export const GamePage: React.FC = () => {
 
   const openInput = useCallback(() => {
     if (inputModeRef.current !== 'off') return;
-    if (isDm && !tvControlledRef.current) return;
+    // Мастер говорит либо голосом телевизора, либо от лица своего кубика —
+    // но только когда в кого-то из них вселился.
+    if (isDm && !dmCubeRef.current && !tvControlledRef.current) return;
     draftRef.current = '';
     colorsRef.current = [];
     activeColorRef.current = TV_TEXT_COLORS[0];
     setDraft('');
-    setInputMode(isDm ? 'tv' : 'player');
+    setInputMode(isDm ? (dmCubeRef.current ? 'cube' : 'tv') : 'player');
   }, [isDm]);
 
   /** Куски текста для сервера: одинаковые соседние цвета склеиваются в один. */
@@ -254,6 +272,7 @@ export const GamePage: React.FC = () => {
       closeInput();
       return;
     }
+    // Кубик мастера говорит как игрок: одна строка, без покраски.
     if (mode === 'tv') sendTvSayRef.current(buildRuns());
     else sendSayRef.current(raw.trim());
     closeInput();
@@ -336,6 +355,19 @@ export const GamePage: React.FC = () => {
     rendererRef.current?.setTv(tv ?? null);
   }, [tv]);
 
+  // Вселился в кубик — камера едет за ним, как у игрока.
+  useEffect(() => {
+    rendererRef.current?.setPossessed(dmCubeControlled ? 'dm' : null);
+  }, [dmCubeControlled]);
+
+  // Клик по кубику мастера: занять или отпустить (в ref — движок живёт один раз).
+  useEffect(() => {
+    sendDmCubeClickRef.current = () => {
+      if (dmCubeRef.current) sendDmCubeRelease();
+      else sendDmCubeClaim();
+    };
+  }, [sendDmCubeClaim, sendDmCubeRelease]);
+
   useEffect(() => {
     if (!tvLook) return;
     rendererRef.current?.applyTvLook(tvLook.look.x, tvLook.look.y);
@@ -370,7 +402,8 @@ export const GamePage: React.FC = () => {
   // Мастер отпустил контроль — строку ввода закрываем, чтобы не печатать в пустоту.
   useEffect(() => {
     if (inputMode === 'tv' && !tvControlled) closeInput();
-  }, [inputMode, tvControlled, closeInput]);
+    if (inputMode === 'cube' && !dmCubeControlled) closeInput();
+  }, [inputMode, tvControlled, dmCubeControlled, closeInput]);
 
   const exit = () => setActiveTab(isDm ? 'dm' : 'character');
 
@@ -383,12 +416,14 @@ export const GamePage: React.FC = () => {
       isDm,
       selfPlayerId,
       // Игрок двигает свой кубик; мастер — тот, по чьей стрелке кликнул.
-      onMove: (dir: GameDir, playerId?: GamePlayerId) => {
+      onMove: (dir: GameDir, playerId?: GameCubeId) => {
         if (playerId) sendDmMoveRef.current(playerId, dir);
         else sendMoveRef.current(dir);
       },
       // Мастер кликнул по корпусу — берём телевизор под контроль.
       onTvClick: () => sendTvClaimRef.current(),
+      // Мастер кликнул по своему кубику — вселяется или выходит.
+      onDmCubeClick: () => sendDmCubeClickRef.current(),
       onTvLook: (x: number, y: number) => sendTvLookRef.current(x, y),
       // Писк голоса на каждой напечатанной букве: его слышат все, кто видит экран.
       onTvBeep: (index: number, emotion: GameTvEmotion) => audioRef.current?.playTvBeep(emotion, index),
@@ -514,8 +549,18 @@ export const GamePage: React.FC = () => {
         openInput();
         return;
       }
-      // У мастера ход только мышью: клавиши ему ничего не двигают.
-      if (isDm || event.ctrlKey || event.metaKey || event.altKey) return;
+      // Мастер вселился в кубик — тот слушается WASD и стрелок, как игрок.
+      if (isDm) {
+        if (!dmCubeRef.current || event.ctrlKey || event.metaKey || event.altKey) return;
+        const dmDir = stepByKey[event.code] ?? stepByKey[event.key];
+        if (dmDir) {
+          event.preventDefault();
+          sendDmCubeMoveRef.current(dmDir);
+        }
+        return;
+      }
+      // У мастера вне кубика ход только мышью: клавиши ему ничего не двигают.
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
       const dir = stepByKey[event.code] ?? stepByKey[event.key];
       if (dir) {
         event.preventDefault();
@@ -568,7 +613,7 @@ export const GamePage: React.FC = () => {
         <div className="absolute left-6 top-1/2 z-20 w-[min(46vw,440px)] -translate-y-1/2">
           <div className="mb-2 flex items-baseline justify-between text-[9px] uppercase tracking-[0.34em] text-white/30">
             <span>{inputMode === 'tv' ? 'голос' : 'сказать'}</span>
-            {inputMode === 'player' && (
+            {(inputMode === 'player' || inputMode === 'cube') && (
               <span className="tracking-[0.18em] text-white/25">
                 {draft.length} / {PLAYER_CHAT_MAX_CHARS}
               </span>
@@ -686,6 +731,29 @@ export const GamePage: React.FC = () => {
               }}
               title="Отпустить контроль"
               aria-label="Отпустить контроль"
+              className="flex h-11 w-11 items-center justify-center border border-white/20 text-white/55 transition-all duration-200 hover:border-white/60 hover:text-white"
+            >
+              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round">
+                <path d="M5 5 L15 15 M15 5 L5 15" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Панель кубика мастера: пока в него вселились — только крестик,
+          ни квадратов эмоций, ни подсказок. */}
+      {isDm && dmCubeControlled && (
+        <div className="absolute bottom-10 left-1/2 z-20 -translate-x-1/2 transition-all duration-300">
+          <div className="flex items-center border border-white/15 bg-black/70 p-1.5 backdrop-blur-sm">
+            <button
+              type="button"
+              onClick={() => {
+                closeInput();
+                sendDmCubeRelease();
+              }}
+              title="Выйти из кубика"
+              aria-label="Выйти из кубика"
               className="flex h-11 w-11 items-center justify-center border border-white/20 text-white/55 transition-all duration-200 hover:border-white/60 hover:text-white"
             >
               <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round">
