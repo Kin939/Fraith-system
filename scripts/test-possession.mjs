@@ -140,7 +140,55 @@ try {
   for (let i = 0; i < 5; i += 1) renderer.render(2 + i * 0.016, now0 + 16 + i * 16);
   check('отпускание контроля: эффект не рисуется', painted === 0, `painted=${painted}`);
 
-  // 5. Повторное вселение снова работает, а по истечении POSSESSION_MS гаснет.
+  // 5. Переключение без отпускания: кубик → телевизор даёт прыжок тока.
+  renderer.possessions = [];
+  renderer.setPlayers(players(true));
+  const cubeBurst = renderer.possessions[renderer.possessions.length - 1];
+  check(
+    'кубик: эффект размером с кубик',
+    Math.abs(cubeBurst.size.w - 0.666) < 0.001 && Math.abs(cubeBurst.size.h - 0.666) < 0.001,
+    `size=${cubeBurst.size.w}x${cubeBurst.size.h}`
+  );
+  const linksBefore = renderer.possessionLinks.length;
+  const tvState = (phase) => ({
+    phase,
+    phaseAt: Date.now(),
+    emotion: 'natural',
+    look: { x: 0, y: 0 },
+    message: null,
+    transitionMs: 900,
+  });
+  renderer.setTv(tvState('waking'));
+  const tvBurst = renderer.possessions[renderer.possessions.length - 1];
+  check('телевизор: своё вселение', tvBurst !== cubeBurst, 'нового эффекта нет');
+  check(
+    'телевизор: эффект размером с корпус',
+    tvBurst.size.w > 1.5 && tvBurst.size.h > 0.8 && tvBurst.size.w > tvBurst.size.h * 1.5,
+    `size=${tvBurst.size.w}x${tvBurst.size.h}`
+  );
+  check(
+    'переключение кубик → телевизор: прыжок тока',
+    renderer.possessionLinks.length === linksBefore + 1,
+    `links=${renderer.possessionLinks.length}`
+  );
+  const link = renderer.possessionLinks[renderer.possessionLinks.length - 1];
+  check(
+    'прыжок идёт от кубика к телевизору',
+    link.x1 > link.x2 && link.y1 > link.y2,
+    `from=${link.x1},${link.y1} to=${link.x2},${link.y2}`
+  );
+
+  // 6. Телевизор заснул и проснулся снова — без разряда «из ниоткуда».
+  renderer.possessionLinks = [];
+  renderer.setTv(tvState('sleeping'));
+  renderer.setTv(tvState('off'));
+  renderer.setTv(tvState('waking'));
+  check('повторный захват того же предмета: без прыжка', renderer.possessionLinks.length === 0, `links=${renderer.possessionLinks.length}`);
+
+  // 7. Повторное вселение снова работает, а по истечении POSSESSION_MS гаснет.
+  renderer.possessions = [];
+  renderer.setPlayers(players(false));
+  check('отпустили перед повторным вселением: тишина', renderer.possessions.length === 0, `bursts=${renderer.possessions.length}`);
   renderer.setPlayers(players(true));
   check('повторное вселение снова работает', renderer.possessions.length === 1, `bursts=${renderer.possessions.length}`);
   const again = renderer.possessions[0];
