@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { GameRenderer } from '../components/game/gameRenderer';
 import { useGameSocket } from '../hooks/useGameSocket';
+import { useFpsProbe } from '../lib/perf';
 import { GameAudio, isSingleStep } from '../lib/gameAudio';
 import {
   GAME_CHAT_MAX_CHARS,
@@ -151,6 +152,10 @@ export const GamePage: React.FC = () => {
 
   const isDm = user?.role === 'dm';
   const selfPlayerId = (user?.role === 'player' ? user.playerId : null) as GamePlayerId | null;
+
+  // FPS комнаты — в общую телеметрию: по этим числам видно, помогла ли правка
+  // рендера, и на каких устройствах кадр всё ещё не влезает.
+  useFpsProbe(true);
 
   const {
     status,

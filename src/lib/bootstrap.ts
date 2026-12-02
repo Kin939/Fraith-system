@@ -347,6 +347,18 @@ async function ensureBoardColumns(db: D1Database): Promise<void> {
 
 async function runBootstrap(db: D1Database): Promise<void> {
   const schemaStatements = [
+    `CREATE TABLE IF NOT EXISTS perf_samples (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      name TEXT NOT NULL,
+      value INTEGER NOT NULL,
+      path TEXT NOT NULL DEFAULT '',
+      build_sha TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_perf_samples_created ON perf_samples(created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_perf_samples_name ON perf_samples(name, created_at DESC)`,
     `CREATE TABLE IF NOT EXISTS schema_migrations (
       version TEXT PRIMARY KEY,
       applied_at TEXT NOT NULL DEFAULT (datetime('now'))

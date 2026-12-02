@@ -7,6 +7,7 @@ import { TabBar } from './components/layout/TabBar';
 import { UpdatePrompt } from './components/layout/UpdatePrompt';
 import { isRecoverableSectionError, recoverFromChunkError, reloadPage } from './lib/chunkRecovery';
 import { lazyPage } from './lib/lazyPage';
+import { prefetchSection, prefetchSectionsOnIdle } from './lib/prefetch';
 import { useAuth } from './hooks/useAuth';
 import { useWebSocket } from './hooks/useWebSocket';
 import type { CompendiumKind } from './lib/compendium';
@@ -140,6 +141,15 @@ export const App: React.FC = () => {
     navigator.serviceWorker.addEventListener('message', onMessage);
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, [authReady, user, focusChatMessage, setActiveTab]);
+
+  /**
+   * Предзагрузка разделов: как только игрок вошёл, тихо подтягиваем чанки
+   * самых частых вкладок, чтобы первый переход не стоил пустого экрана.
+   */
+  useEffect(() => {
+    if (!authReady || !user) return;
+    prefetchSectionsOnIdle();
+  }, [authReady, user]);
 
   /**
    * Тихая синхронизация подписки при старте: если разрешение уже выдано,

@@ -49,6 +49,7 @@ import {
   listPushSubscriptionsByUserIds,
   deletePushSubscription,
   getNotificationPreferences,
+  insertPerfSamples,
   updateNotificationPreferences,
   upsertPushSubscription,
   resolveUsernamesToIds,
@@ -278,6 +279,43 @@ app.use('*', async (c, next) => {
 
 app.get('/health', (c) => {
   return c.json({ ok: true, campaignId: getCampaignId(c.env) });
+});
+
+/**
+ * Приёмник телеметрии производительности (см. `src/lib/perf.ts`).
+ *
+ * Открыт всем, включая неавторизованных: маяк уходит с любой страницы, в том
+ * числе с экрана логина. Ничего не возвращает и никогда не падает — потерять
+ * замер хуже, чем не сохранить его: клиент не должен ждать ответа.
+ */
+app.post('/perf', async (c) => {
+  if (!c.env.DB) return c.body(null, 204);
+  let payload: { s?: Array<{ name?: unknown; value?: unknown }>; path?: unknown; sha?: unknown } = {};
+  try {
+    payload = await c.req.json();
+  } catch {
+    return c.body(null, 204);
+  }
+  const samples = Array.isArray(payload.s) ? payload.s : [];
+  const clean = samples
+    .filter((sample) => sample && typeof sample.name === 'string' && Number.isFinite(Number(sample.value)))
+    .slice(0, 240)
+    .map((sample) => ({ name: String(sample.name), value: Number(sample.value) }));
+  if (clean.length === 0) return c.body(null, 204);
+
+  const user = c.get('user');
+  try {
+    await insertPerfSamples(c.env.DB, {
+      userId: user?.id ?? null,
+      path: typeof payload.path === 'string' ? payload.path : '',
+      sha: typeof payload.sha === 'string' ? payload.sha : '',
+      userAgent: c.req.header('User-Agent') ?? '',
+      samples: clean,
+    });
+  } catch {
+    /* схема ещё не накатилась или D1 недоступна — молча теряем пачку */
+  }
+  return c.body(null, 204);
 });
 
 app.get('/ws', async (c) => {

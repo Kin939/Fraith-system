@@ -2817,6 +2817,44 @@ export async function listPushSubscriptionsByUserIds(
  * для того же устройства (или ею уже владел другой аккаунт на этом устройстве),
  * строка обновляется, а не дублируется.
  */
+/**
+ * Телеметрия производительности: пачка замеров с клиента.
+ *
+ * Хранится плоско и дёшево — по строке на замер. Это не аналитика продукта,
+ * а инструмент: по этим строкам видно, на каком устройстве и в каком разделе
+ * сайт фризит, и помогает ли очередная правка.
+ */
+export async function insertPerfSamples(
+  db: D1Database,
+  params: {
+    userId: number | null;
+    path: string;
+    sha: string;
+    userAgent: string;
+    samples: Array<{ name: string; value: number }>;
+  }
+): Promise<void> {
+  if (params.samples.length === 0) return;
+  const now = Date.now();
+  const statements = params.samples.slice(0, 240).map((sample) =>
+    db
+      .prepare(
+        `INSERT INTO perf_samples (user_id, name, value, path, build_sha, user_agent, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        params.userId,
+        String(sample.name).slice(0, 32),
+        Math.max(0, Math.round(Number(sample.value) || 0)),
+        params.path.slice(0, 96),
+        params.sha.slice(0, 24),
+        params.userAgent.slice(0, 160),
+        now
+      )
+  );
+  await db.batch(statements);
+}
+
 export async function upsertPushSubscription(
   db: D1Database,
   params: {
