@@ -1,5 +1,5 @@
 import type { GameTvEmotion, GameTvPhase } from '../../lib/gameProtocol';
-import { TV_FACE_GEOMETRY, type TvFacePart } from './tvFaceArt';
+import { TV_FACE_GEOMETRY, TV_FACE_METRICS, type TvFacePart } from './tvFaceArt';
 
 /**
  * Отрисовка телевизора — первого существа под контролем мастера.
@@ -32,6 +32,11 @@ export interface TvFrame {
   blink: number;
   /** Куда смотрит мастер: −1…1. Глаза смещаются чуть-чуть, без зрачков. */
   look: { x: number; y: number };
+  /**
+   * Помехи после смены лица: 1 сразу после переключения и гаснет за полсекунды.
+   * Пока рябь идёт, смена морды (и подгрузка картинки) не видна.
+   */
+  glitch: number;
   /** Секунды с начала — для шума, мерцания и вращения глифа. */
   time: number;
 }
@@ -96,9 +101,16 @@ function facePart(name: string): TvImage | null {
 }
 
 /** Насколько сильно глаза тянутся за курсором: чуть-чуть, но заметно. */
-const LOOK_X = 0.05;
-const LOOK_Y = 0.045;
+const LOOK_X = 0.085;
+const LOOK_Y = 0.05;
 
+/**
+ * Морда собирается из двух картинок — глаза и рот — по геометрии исходников.
+ * Масштаб один на все эмоции (рамка `TV_FACE_METRICS`), поэтому глаза и рот у
+ * каждой морды ровно того же размера, что и у остальных: меняется форма, а не
+ * размер. Глаза центрируются по экрану и едут за курсором, рот стоит на своём
+ * месте относительно глаз.
+ */
 function drawFace(frame: TvFrame, screen: Screen, alpha: number): void {
   const { ctx, emotion, blink, look, mouthOpen } = frame;
   const geo = TV_FACE_GEOMETRY[emotion] ?? TV_FACE_GEOMETRY.natural;
@@ -106,22 +118,17 @@ function drawFace(frame: TvFrame, screen: Screen, alpha: number): void {
   if (!eyes) return;
   const mouth = facePart(`${emotion}-${mouthOpen ? 'mouth-open' : 'mouth'}`);
 
-  const eyesW = eyes.width;
-  const eyesH = eyes.height ?? eyesW;
-  const part: TvFacePart = mouthOpen ? geo.open : geo.mouth;
-  // Высота всей морды в «ростах» рамки глаз — по ней подбираем масштаб, чтобы
-  // рот не уезжал за экран ни у одной эмоции.
-  const totalUnits = Math.max(geo.mouth.y + geo.mouth.h, geo.open.y + geo.open.h);
+  const { width: frameW, above, below } = TV_FACE_METRICS;
+  const scale = Math.min((screen.w * 0.84) / frameW, (screen.h * 0.88) / (above + below));
 
-  const eyeH = Math.min((screen.w * 0.72 * eyesH) / eyesW, (screen.h * 0.84) / totalUnits);
-  const eyeW = (eyeH * eyesW) / eyesH;
-  const faceH = totalUnits * eyeH;
-
-  // Глаза едут за курсором целиком, без зрачков: сдвиг — малая доля экрана.
   const dx = look.x * screen.w * LOOK_X;
   const dy = look.y * screen.h * LOOK_Y;
-  const left = screen.x + screen.w / 2 - eyeW / 2 + dx;
-  const top = screen.y + (screen.h - faceH) / 2 + dy;
+  const eyeW = geo.eyes.w * scale;
+  const eyeH = geo.eyes.h * scale;
+  const centerX = screen.x + screen.w / 2 + dx;
+  const centerY = screen.y + screen.h / 2 + ((above - below) / 2) * scale + dy;
+  const left = centerX - eyeW / 2;
+  const top = centerY - eyeH / 2;
 
   ctx.save();
   ctx.beginPath();
@@ -139,11 +146,8 @@ function drawFace(frame: TvFrame, screen: Screen, alpha: number): void {
   ctx.restore();
 
   if (mouth) {
-    const mouthW = part.w * eyeW;
-    const mouthH = part.h * eyeH;
-    const mouthX = left + part.x * eyeW;
-    const mouthY = top + part.y * eyeH;
-    ctx.drawImage(mouth, mouthX, mouthY, mouthW, mouthH);
+    const part: TvFacePart = mouthOpen ? geo.open : geo.mouth;
+    ctx.drawImage(mouth, left + part.x * scale, top + part.y * scale, part.w * scale, part.h * scale);
   }
 
   ctx.restore();
@@ -307,6 +311,10 @@ export function drawTelevision(frame: TvFrame): void {
     drawFace(frame, screen, faceAlpha);
     ctx.restore();
   }
+
+  // Смена морды: полсекунды помех поверх экрана. Рябь прячет и подгрузку
+  // картинки, и сам скачок — как переключение канала.
+  if (frame.glitch > 0.02) drawStatic(frame, screen, Math.min(1, frame.glitch * 1.15));
 
   // Внутренняя рамка экрана и корпус — две линии, как у настоящего кинескопа.
   ctx.strokeStyle = 'rgba(240, 246, 255, 0.2)';

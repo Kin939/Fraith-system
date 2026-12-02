@@ -11,7 +11,7 @@ import {
   GAME_SPAWNS,
   GAME_STEP_COOLDOWN_MS,
   GAME_TV_CENTER,
-  GAME_TV_MOUTH_FRAME_MS,
+  GAME_TV_GLITCH_MS,
   GAME_TV_RECT,
   GAME_TV_TYPE_MS,
   GAME_TV_WAKE_MS,
@@ -236,6 +236,12 @@ export class GameRenderer {
   private tvAwake = 0;
   /** Кадр рта: в Undertale спрайт не «плывёт», а переключается. */
   private tvMouthOpen = false;
+  /** Морда, которую сейчас показываем, — по её смене включаются помехи. */
+  private tvEmotion: GameTvEmotion = 'natural';
+  /** Когда сменили морду (performance.now), — от этого живут помехи. */
+  private tvEmotionAt = -1e9;
+  /** Помехи 0…1: сразу после смены лица — единица, через полсекунды — ноль. */
+  private tvGlitch = 0;
   /** Фаза и прогресс перехода — для глифов «включение/выключение». */
   private tvPhase: GameTvPhase = 'off';
   private tvProgress = 0;
@@ -983,6 +989,7 @@ export class GameRenderer {
     if (!tv) {
       this.tvAwake += (0 - this.tvAwake) * (1 - Math.pow(0.0005, dt));
       this.tvMouthOpen = false;
+      this.tvGlitch = clamp(1 - (now - this.tvEmotionAt) / GAME_TV_GLITCH_MS, 0, 1);
       this.tvFury += (0 - this.tvFury) * (1 - Math.pow(0.002, dt));
       return;
     }
@@ -1005,10 +1012,16 @@ export class GameRenderer {
     const typing = message ? this.tvTyped(message) : 0;
     const speaking = Boolean(message) && typing < (message?.chars ?? 0);
 
-    // Рот как в Undertale: пока печатается сообщение, картинка перескакивает
-    // между закрытым и открытым ртом кадр раз в 130 мс. В покое рот закрыт —
-    // никакого случайного «дыхания».
-    this.tvMouthOpen = speaking && Math.floor(now / GAME_TV_MOUTH_FRAME_MS) % 2 === 0;
+    // Рот открывается и закрывается на каждую букву: чётная буква — рот открыт,
+    // нечётная — закрыт. В покое рот закрыт, случайного «дыхания» нет.
+    this.tvMouthOpen = speaking && Math.floor(typing) % 2 === 0;
+
+    // Смена морды — полсекунды помех: рябь прячет и подгрузку картинки, и скачок.
+    if (tv.emotion !== this.tvEmotion) {
+      this.tvEmotion = tv.emotion;
+      this.tvEmotionAt = now;
+    }
+    this.tvGlitch = clamp(1 - (now - this.tvEmotionAt) / GAME_TV_GLITCH_MS, 0, 1);
     this.tvPhase = tv.phase;
     this.tvProgress = tv.phase === 'waking' || tv.phase === 'sleeping' ? wakeProgress : 0;
 
@@ -1388,6 +1401,7 @@ export class GameRenderer {
       mouthOpen: this.tvMouthOpen,
       blink: this.tvBlink(nowMs),
       look: this.tvLook,
+      glitch: this.tvGlitch,
       time,
     });
 
@@ -1508,6 +1522,14 @@ export class GameRenderer {
     };
     let remaining = typed;
 
+    const append = (text: string, color: string, width: number) => {
+      const last = current.segments[current.segments.length - 1];
+      if (last && last.color === color) last.text += text;
+      else current.segments.push({ text, color });
+      current.width += width;
+    };
+    const measure = (text: string) => ctx.measureText(text).width + tracking * text.length;
+
     for (const run of runs) {
       if (remaining <= 0) break;
       const tokens = run.text.match(/\s+|\S+/g) ?? [];
@@ -1515,36 +1537,33 @@ export class GameRenderer {
         if (remaining <= 0) break;
         const take = Math.min(token.length, remaining);
         remaining -= take;
-        let text = token.slice(0, take);
-        let width = ctx.measureText(text).width + tracking * text.length;
+        const text = token.slice(0, take);
+        const space = text.trim() === '';
 
-        if (current.width + width > maxWidth && current.segments.length > 0) {
-          lines.push(current);
-          current = { segments: [], width: 0 };
-        }
-
-        // Слово длиннее строки: режем по буквам, а не вылезаем за край.
-        while (width > maxWidth && text.length > 1) {
-          let cut = text.length;
-          while (cut > 1 && ctx.measureText(text.slice(0, cut)).width > maxWidth) cut -= 1;
-          const head = text.slice(0, cut);
-          const headWidth = ctx.measureText(head).width + tracking * head.length;
-          const last = current.segments[current.segments.length - 1];
-          if (last && last.color === run.color) last.text += head;
-          else current.segments.push({ text: head, color: run.color });
-          current.width += headWidth;
-          lines.push(current);
-          current = { segments: [], width: 0 };
-          text = text.slice(cut);
-          width = ctx.measureText(text).width + tracking * text.length;
-        }
         // Пробел в начале строки не рисуем — иначе текст уезжает от края.
-        if (current.segments.length === 0 && text.trim() === '') continue;
+        if (space && current.segments.length === 0) continue;
 
-        const last = current.segments[current.segments.length - 1];
-        if (last && last.color === run.color) last.text += text;
-        else current.segments.push({ text, color: run.color });
-        current.width += width;
+        const width = measure(text);
+        if (!space && current.segments.length > 0 && current.width + width > maxWidth) {
+          lines.push(current);
+          current = { segments: [], width: 0 };
+        }
+
+        // Слово целиком не влезает в пустую строку — режем по буквам, чтобы
+        // строка никогда не вылезала за ширину блока.
+        if (!space && width > maxWidth + 0.01) {
+          for (const char of text) {
+            const charWidth = measure(char);
+            if (current.segments.length > 0 && current.width + charWidth > maxWidth) {
+              lines.push(current);
+              current = { segments: [], width: 0 };
+            }
+            append(char, run.color, charWidth);
+          }
+          continue;
+        }
+
+        append(text, run.color, width);
       }
     }
 
@@ -1582,16 +1601,25 @@ export class GameRenderer {
       clamp((this.tvAwake - 0.4) / 0.6, 0, 1);
     if (alpha <= 0.01) return;
 
-    // Подпись живёт под экраном и не выходит за стены комнаты: начинается от
-    // левого края корпуса и упирается в правую стену — сообщение не уезжает в
-    // пустоту за картой, как бы длинно оно ни было.
+    // Текст всплывает справа от экрана и упирается в правую стену комнаты:
+    // дальше длины комнаты он не идёт и в пустоту за картой не уезжает.
     const margin = clamp(this.width * 0.03, 12, 40);
-    const gap = Math.max(6, size * 0.55);
-    const roomLeft = tvRect.x;
-    const roomRight = this.screenX(GAME_ROOM_B_X + GAME_ROOM_SIZE) - margin;
-    const blockWidth = Math.max(120, Math.min(this.width * 0.46, roomRight - roomLeft));
-    const blockEdge = roomLeft;
-    const leftAligned = true;
+    const gap = Math.max(12, size * 0.8);
+    const roomRight = Math.min(this.screenX(GAME_ROOM_B_X + GAME_ROOM_SIZE), this.width) - margin;
+    const rightEdge = tvRect.x + tvRect.w + gap;
+    let blockEdge: number;
+    let blockWidth: number;
+    let leftAligned: boolean;
+    if (roomRight - rightEdge >= 90) {
+      leftAligned = true;
+      blockEdge = rightEdge;
+      blockWidth = roomRight - rightEdge;
+    } else {
+      // Справа места нет (камеру увели) — уходим влево от корпуса.
+      leftAligned = false;
+      blockEdge = tvRect.x - gap;
+      blockWidth = Math.max(90, blockEdge - Math.max(margin, this.screenX(GAME_ROOM_B_X) + margin));
+    }
 
     // Шрифт и начертание — как у надписи «Доступ / заблокирован»: та же
     // гарнитура, вес 500 и разрядка, поэтому буквы выглядят так же гладко.
@@ -1603,11 +1631,12 @@ export class GameRenderer {
 
     const lines = this.layoutRuns(message.runs, typed, blockWidth, tracking);
     const total = lines.length * lineHeight;
-    // Строки идут вниз от нижней грани корпуса и не залезают за нижнюю стену.
-    const roomBottom = this.screenY(GAME_ROOM_SIZE) - margin;
-    const top = Math.min(
-      tvRect.y + tvRect.h + gap + size,
-      Math.max(margin + size, roomBottom - total + size * 0.25)
+    // По вертикали — середина корпуса; если строк много, блок прижимается к
+    // нижнему краю экрана, а не уезжает за него.
+    const top = clamp(
+      tvRect.y + tvRect.h / 2 - total / 2 + size,
+      margin + size,
+      Math.max(margin + size, this.height - margin - total + size * 0.2)
     );
 
     const shake = clamp(this.tvFury, 0, 1);
