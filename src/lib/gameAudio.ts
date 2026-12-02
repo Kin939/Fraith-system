@@ -14,8 +14,10 @@
  * а если зеркало не ответило — с собственного origin.
  */
 
+import type { GameTvEmotion } from './gameProtocol';
+
 /** Голос телевизора берётся не из файла, а синтезируется (см. `playTvBeep`). */
-export type GameTvVoice = 'neutral' | 'sad' | 'happy' | 'angry';
+export type GameTvVoice = GameTvEmotion;
 
 const REPO = 'Kin939/Fraith-system';
 
@@ -28,14 +30,38 @@ const WALL_VOLUME = 0.7;
  * Голос телевизора — «temmie»-писк из Undertale: короткий, чуть гнусавый блип на
  * каждую букву. Файла с этим звуком в проекте нет и быть не может (чужой
  * ассет), поэтому он синтезируется Web Audio: узкополосный квадрат с быстрой
- * атакой. У злой эмоции тембр другой — низкий, с субоктавой и «песком», звучит
- * грубее и тревожнее.
+ * атакой. У каждой морды свой тембр: скептик сухой и носовой, подозрительный
+ * низкий с дрожью, безумный — высокий с быстрым трепетом, злой — грубый
+ * пилообразный с субоктавой.
  */
-const TV_VOICE_BASE: Record<GameTvVoice, number> = {
-  neutral: 720,
-  happy: 940,
-  sad: 430,
-  angry: 150,
+interface TvVoiceProfile {
+  base: number;
+  wave: OscillatorType;
+  /** Добротность полосового фильтра: больше — суше и ýже. */
+  q: number;
+  /** Длина писка, с. */
+  dur: number;
+  /** Во сколько раз падает высота к концу (1 — не падает). */
+  drop: number;
+  /** Глубина вибрато в долях от базы. */
+  vibrato: number;
+  vibratoHz: number;
+  /** Громкость субоктавы (0 — нет). */
+  sub: number;
+  /** Множитель частоты фильтра. */
+  filterMul: number;
+  /** Общая громкость относительно базовой. */
+  peak: number;
+}
+
+const TV_VOICES: Record<GameTvVoice, TvVoiceProfile> = {
+  natural: { base: 720, wave: 'square', q: 2.4, dur: 0.07, drop: 1, vibrato: 0, vibratoHz: 0, sub: 0, filterMul: 1.15, peak: 1 },
+  happy: { base: 940, wave: 'square', q: 2.6, dur: 0.07, drop: 1, vibrato: 0.02, vibratoHz: 18, sub: 0, filterMul: 1.2, peak: 1 },
+  sad: { base: 430, wave: 'square', q: 2.2, dur: 0.085, drop: 0.92, vibrato: 0.012, vibratoHz: 6, sub: 0, filterMul: 1.1, peak: 0.95 },
+  angry: { base: 150, wave: 'sawtooth', q: 1.1, dur: 0.12, drop: 0.65, vibrato: 0, vibratoHz: 0, sub: 0.55, filterMul: 2.4, peak: 1.25 },
+  sceptic: { base: 560, wave: 'square', q: 5.5, dur: 0.055, drop: 1, vibrato: 0, vibratoHz: 0, sub: 0, filterMul: 1.7, peak: 0.85 },
+  sus: { base: 250, wave: 'triangle', q: 3.4, dur: 0.11, drop: 0.85, vibrato: 0.035, vibratoHz: 11, sub: 0.3, filterMul: 1.25, peak: 0.95 },
+  maniac: { base: 1180, wave: 'square', q: 2, dur: 0.065, drop: 0.82, vibrato: 0.14, vibratoHz: 34, sub: 0.2, filterMul: 1.35, peak: 1.05 },
 };
 const TV_VOICE_VOLUME = 0.075;
 const FADE_IN_MS = 1200;
@@ -172,45 +198,61 @@ export class GameAudio {
   playTvBeep(emotion: GameTvVoice, seed: number): void {
     const ctx = this.ensureAudioContext();
     if (!ctx) return;
+    const voice = TV_VOICES[emotion] ?? TV_VOICES.natural;
     const at = ctx.currentTime;
-    const base = TV_VOICE_BASE[emotion] ?? TV_VOICE_BASE.neutral;
     // Лёгкая «расстроенность» по номеру буквы: 0.9…1.1 от базы.
     const jitter = 0.9 + 0.2 * (Math.abs(Math.sin(seed * 12.9898 + 78.233)) % 1);
-    const peak = TV_VOICE_VOLUME * (emotion === 'angry' ? 1.25 : 1);
+    const base = voice.base * jitter;
+    const peak = TV_VOICE_VOLUME * voice.peak;
+    const bus = this.tvBus ?? ctx.destination;
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, at);
     gain.gain.exponentialRampToValueAtTime(peak, at + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0001, at + (emotion === 'angry' ? 0.1 : 0.07));
-    gain.connect(this.tvBus ?? ctx.destination);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + voice.dur);
+    gain.connect(bus);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.Q.value = emotion === 'angry' ? 1.1 : 2.4;
-    filter.frequency.value = base * jitter * (emotion === 'angry' ? 2.4 : 1.15);
+    filter.Q.value = voice.q;
+    filter.frequency.value = base * voice.filterMul;
     filter.connect(gain);
 
     const oscillator = ctx.createOscillator();
-    oscillator.type = emotion === 'angry' ? 'sawtooth' : 'square';
-    oscillator.frequency.setValueAtTime(base * jitter, at);
-    // Злому голосу — падающая высота: так он звучит грубее.
-    if (emotion === 'angry') oscillator.frequency.exponentialRampToValueAtTime(base * jitter * 0.65, at + 0.1);
+    oscillator.type = voice.wave;
+    oscillator.frequency.setValueAtTime(base, at);
+    if (voice.drop !== 1) {
+      // Падающая высота — так голос звучит грубее и «сползает».
+      oscillator.frequency.exponentialRampToValueAtTime(base * voice.drop, at + voice.dur);
+    }
     oscillator.connect(filter);
-    oscillator.start(at);
-    oscillator.stop(at + 0.13);
 
-    // Субоктава и «песок» — только для злого тембра.
-    if (emotion === 'angry') {
+    // Вибрато: у безумного голоса трепет быстрый и глубокий, у подозрительного — вязкий.
+    if (voice.vibrato > 0) {
+      const lfo = ctx.createOscillator();
+      const depth = ctx.createGain();
+      lfo.frequency.value = voice.vibratoHz;
+      depth.gain.value = base * voice.vibrato;
+      lfo.connect(depth);
+      depth.connect(oscillator.frequency);
+      lfo.start(at);
+      lfo.stop(at + voice.dur + 0.02);
+    }
+
+    oscillator.start(at);
+    oscillator.stop(at + voice.dur + 0.02);
+
+    if (voice.sub > 0) {
       const sub = ctx.createOscillator();
       const subGain = ctx.createGain();
       sub.type = 'square';
-      sub.frequency.setValueAtTime(base * jitter * 0.5, at);
-      subGain.gain.setValueAtTime(peak * 0.55, at);
-      subGain.gain.exponentialRampToValueAtTime(0.0001, at + 0.11);
+      sub.frequency.setValueAtTime(base * 0.5, at);
+      subGain.gain.setValueAtTime(peak * voice.sub, at);
+      subGain.gain.exponentialRampToValueAtTime(0.0001, at + voice.dur * 0.9);
       sub.connect(subGain);
-      subGain.connect(this.tvBus ?? ctx.destination);
+      subGain.connect(bus);
       sub.start(at);
-      sub.stop(at + 0.12);
+      sub.stop(at + voice.dur);
     }
   }
 

@@ -257,7 +257,7 @@ export function cellCenter(cell: GameCell): { x: number; y: number } {
  * клетки. Мировые координаты, а не клетки: он не занимает пол и никого не
  * блокирует.
  */
-export const GAME_TV_RECT = { x: 8.2, y: -1.06, w: 1.78, h: 0.94 };
+export const GAME_TV_RECT = { x: 8.7, y: -1.06, w: 1.78, h: 0.94 };
 /** Центр корпуса — вокруг него смотрят глаза и считается взгляд курсора. */
 export const GAME_TV_CENTER = {
   x: GAME_TV_RECT.x + GAME_TV_RECT.w / 2,
@@ -272,6 +272,11 @@ export const GAME_TV_TEXT_PER_CHAR_MS = 500;
 export const GAME_TV_TEXT_FREE_CHARS = 15;
 /** Скорость печати по букве в сообщении телевизора (мс на символ). */
 export const GAME_TV_TYPE_MS = 34;
+/**
+ * Рот телевизора в духе спрайтов Undertale: картинка не «плывёт», а быстро
+ * переключается между закрытым и открытым ртом — кадр раз в 130 мс.
+ */
+export const GAME_TV_MOUTH_FRAME_MS = 130;
 /** Максимум символов в сообщении телевизора — защита от простыней. */
 export const GAME_TV_TEXT_MAX_CHARS = 280;
 /** Сообщение игрока над головой живёт ровно 3 секунды, каким бы ни было. */
@@ -302,7 +307,11 @@ export function canSeeTvFrom(cell: GameCell): boolean {
  * ними) зрение не пропускают — единственный проход между комнатами, коридор,
  * видно как есть.
  */
-export function visionFrom(cell: GameCell, radius = GAME_VISION_RADIUS): Set<string> {
+export function visionFrom(
+  cell: GameCell,
+  radius = GAME_VISION_RADIUS,
+  gateOpen = false
+): Set<string> {
   const seen = new Set<string>();
   if (!isWalkable(cell.x, cell.y)) {
     seen.add(gameCellKey(cell.x, cell.y));
@@ -321,8 +330,10 @@ export function visionFrom(cell: GameCell, radius = GAME_VISION_RADIUS): Set<str
         const key = gameCellKey(x, y);
         if (seen.has(key) || !isWalkable(x, y)) continue;
         // Плоскость барьера — толстая стена: взгляд её не проходит ни в одну
-        // сторону. Иначе из коридора просвечивала бы вторая комната.
-        if (Math.min(x, current.x) < GAME_BARRIER_X && Math.max(x, current.x) > GAME_BARRIER_X) continue;
+        // сторону, пока ворота закрыты. Открыли проход — видно и коридор.
+        const crossesBarrier =
+          Math.min(x, current.x) < GAME_BARRIER_X && Math.max(x, current.x) > GAME_BARRIER_X;
+        if (crossesBarrier && !gateOpen) continue;
         seen.add(key);
         next.push({ x, y });
       }

@@ -5,8 +5,9 @@
  * Покрывает: авторизацию канала, персональные снапшоты (чужая готовность к
  * шагу не утекает), личный таймер хода (1.5 секунды, стартует после хода, а не по
  * границе минуты), отказ на чужой точке возрождения, свободные ходы мастера за любой
- * кубик, сохранение позиции после переподключения и чистые правила шага
- * (барьер/стены/диагонали) на общем модуле геометрии.
+ * кубик, сохранение позиции после переподключения, телевизор (пак из семи морд,
+ * голос текущей эмоции, авто-сон, когда мастер ушёл с вкладки) и чистые правила
+ * шага (барьер/стены/диагонали) на общем модуле геометрии.
  *
  * Позиции кубиков живут вечно, поэтому сценарий подстраивается под текущее
  * состояние комнаты: проверяется не «где стоял», а «что произошло оттуда».
@@ -130,6 +131,7 @@ execFileSync(
   [
     'node_modules/typescript/bin/tsc',
     'src/lib/gameMap.ts',
+    'src/lib/gameProtocol.ts',
     '--outDir',
     outDir,
     '--rootDir',
@@ -145,6 +147,7 @@ execFileSync(
   { stdio: 'ignore' }
 );
 const map = await import(pathToFileURL(path.join(outDir, 'gameMap.js')).href);
+const proto = await import(pathToFileURL(path.join(outDir, 'gameProtocol.js')).href);
 
 const DIRS = ['n', 'e', 's', 'w'];
 const free = () => false;
@@ -547,9 +550,9 @@ if (cDm) {
   // Эмоция: панель мастера. Сначала уводим с текущей — сервер не рассылает
   // снапшот, если эмоция не изменилась.
   if (awake?.payload?.tv?.emotion === 'angry') {
-    dm.send({ type: 'tv-emote', payload: { emotion: 'neutral' } });
+    dm.send({ type: 'tv-emote', payload: { emotion: 'natural' } });
     await dm
-      .waitFor((m) => (m.type === 'players' ? m.payload.tv?.emotion === 'neutral' : false), 4000)
+      .waitFor((m) => (m.type === 'players' ? m.payload.tv?.emotion === 'natural' : false), 4000)
       .catch(() => null);
   }
   dm.send({ type: 'tv-emote', payload: { emotion: 'angry' } });
@@ -557,6 +560,26 @@ if (cDm) {
     .waitFor((m) => (m.type === 'players' ? m.payload.tv?.emotion === 'angry' : false), 4000)
     .catch(() => null);
   check('эмоция меняется у всех зрителей', Boolean(angry), angry?.payload?.tv?.emotion);
+
+  // Пак из семи морд: каждая принимается, выдуманная — нет.
+  const packEmotions = proto.GAME_TV_EMOTIONS;
+  check('в паке семь эмоций', packEmotions.length === 7, packEmotions);
+  for (const emotion of packEmotions) {
+    if (emotion === 'angry') continue;
+    dm.send({ type: 'tv-emote', payload: { emotion } });
+    const applied = await dm
+      .waitFor((m) => (m.type === 'players' ? m.payload.tv?.emotion === emotion : false), 4000)
+      .catch(() => null);
+    check(`эмоция «${emotion}» из пака`, Boolean(applied), applied?.payload?.tv?.emotion);
+  }
+  dm.send({ type: 'tv-emote', payload: { emotion: 'neutral' } });
+  const bogus = await dm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('выдуманная эмоция отклоняется', bogus?.payload?.reason === 'bad-message', bogus?.payload);
+  // Возвращаем злость: дальше проверяется, что голос сообщения берётся у текущей морды.
+  dm.send({ type: 'tv-emote', payload: { emotion: 'angry' } });
+  await dm
+    .waitFor((m) => (m.type === 'players' ? m.payload.tv?.emotion === 'angry' : false), 4000)
+    .catch(() => null);
 
   const said = 'Привет, жители комнаты';
   dm.send({
@@ -609,6 +632,19 @@ if (cDm) {
     .waitFor((m) => (m.type === 'sync' ? m.payload.tv?.phase === 'off' : false), 5000)
     .catch(() => null);
   check('после засыпания — белый шум', Boolean(offline), offline?.payload?.tv);
+
+  // Мастер ушёл с вкладки — телевизор остаётся без хозяина и засыпает сам.
+  dm.send({ type: 'tv-claim' });
+  await dm
+    .waitFor((m) => (m.type === 'players' ? ['waking', 'on'].includes(m.payload.tv?.phase) : false), 4000)
+    .catch(() => null);
+  dm.send({ type: 'presence', payload: { visible: false } });
+  const abandoned = await dm
+    .waitFor((m) => (m.type === 'players' ? m.payload.tv?.phase === 'sleeping' : false), 4000)
+    .catch(() => null);
+  check('ушёл с вкладки — телевизор засыпает сама', Boolean(abandoned), abandoned?.payload?.tv);
+  dm.send({ type: 'presence', payload: { visible: true } });
+  await sleep(map.GAME_TV_SLEEP_MS + 150);
 
   // Управлять выключенным телевизором нельзя.
   dm.send({ type: 'tv-say', payload: { runs: [{ text: 'эй', color: '#f4f8ff' }] } });
@@ -746,6 +782,15 @@ check(
     return map.isWalkable(x, y);
   })
 );
+const eyeOpenGate = map.visionFrom({ x: 4, y: 2 }, map.GAME_VISION_RADIUS, true);
+const eyeClosedGate = map.visionFrom({ x: 4, y: 2 }, map.GAME_VISION_RADIUS, false);
+check('туман: закрытый барьер держит обзор в комнате', !eyeClosedGate.has('7:2') && !eyeClosedGate.has('9:2'));
+check(
+  'туман: открытые ворота открывают проход',
+  eyeOpenGate.has('5:2') && eyeOpenGate.has('7:2') && eyeOpenGate.has('9:2'),
+  [...eyeOpenGate]
+);
+check('туман: за открытыми воротами видно дальше', eyeOpenGate.size > eyeClosedGate.size);
 check(
   'туман: шесть клеток — это предел обзора',
   [...eyeRoomA].every((key) => {
