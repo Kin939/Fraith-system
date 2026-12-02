@@ -35,6 +35,7 @@ jobs:
         run: |
           node scripts/perf-render.mjs
           node scripts/perf-render.mjs --effect
+          node scripts/test-possession.mjs
 
       - name: Verify Wrangler bundle & build
         run: npx wrangler deploy --dry-run

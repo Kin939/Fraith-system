@@ -22,7 +22,9 @@
     "push:keys": "npx @pushforge/builder vapid",
     "e2e:game": "node scripts/e2e-game.mjs",
     "test:recovery": "node scripts/test-frontend-recovery.mjs",
-    "perf:render": "node scripts/perf-render.mjs"
+    "perf:render": "node scripts/perf-render.mjs",
+    "test:possession": "node scripts/test-possession.mjs",
+    "perf:render:effect": "node scripts/perf-render.mjs --effect"
   },
   "dependencies": {
     "@fontsource/caveat": "^5.3.0",
