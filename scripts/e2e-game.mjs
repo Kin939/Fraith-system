@@ -476,6 +476,164 @@ if (cDm) {
     JSON.stringify(byId(lastSnapshot(dm), 3)?.cell) === JSON.stringify(map.GAME_SPAWNS[3]),
     byId(lastSnapshot(dm), 3)
   );
+
+  /* ------------------------------------------------- телевизор и голос */
+
+  check('телевизор виден мастеру из снапшота', dmSync.payload.tv !== null, dmSync.payload.tv);
+  check(
+    'состояние телевизора — одна из фаз',
+    ['off', 'waking', 'on', 'sleeping'].includes(dmSync.payload.tv?.phase),
+    dmSync.payload.tv?.phase
+  );
+  check(
+    'игрок в первой комнате телевизора не видит',
+    sync1.payload.tv === null && sync2.payload.tv === null,
+    [sync1.payload.tv, sync2.payload.tv]
+  );
+  check(
+    'взгляд глаз в пределах нормированного вектора',
+    Math.abs(dmSync.payload.tv?.look.x ?? 0) <= 1 && Math.abs(dmSync.payload.tv?.look.y ?? 0) <= 1,
+    dmSync.payload.tv?.look
+  );
+
+  // Локальная база помнит прошлые прогоны: приводим телевизор к «выключен».
+  if (dmSync.payload.tv?.phase !== 'off') {
+    dm.send({ type: 'tv-release' });
+    await sleep(map.GAME_TV_SLEEP_MS + 200);
+    dm.send({ type: 'hello' });
+    const reset = await dm
+      .waitFor((m) => (m.type === 'sync' ? m.payload.tv?.phase === 'off' : false), 5000)
+      .catch(() => null);
+    check('телевизор усыпляется перед проверкой', Boolean(reset), reset?.payload?.tv);
+  }
+
+  // Игрок не может взять телевизор: это существо мастера.
+  c1again.send({ type: 'tv-claim' });
+  const notMaster = await c1again.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('игроку телевизор не подчиняется', notMaster?.payload?.reason === 'spectator', notMaster?.payload);
+
+  dm.send({ type: 'tv-claim' });
+  const waking = await dm
+    .waitFor((m) => (m.type === 'players' ? m.payload.tv?.phase === 'waking' : false), 4000)
+    .catch(() => null);
+  check('клик мастера разбудил телевизор', Boolean(waking), waking?.payload?.tv);
+  await sleep(map.GAME_TV_WAKE_MS + 150);
+  dm.send({ type: 'hello' });
+  const awake = await dm
+    .waitFor((m) => (m.type === 'sync' ? m.payload.tv?.phase === 'on' : false), 4000)
+    .catch(() => null);
+  check('пробуждение переходит в рабочий экран', Boolean(awake), awake?.payload?.tv);
+  check('пробуждение длится меньше секунды', map.GAME_TV_WAKE_MS <= 1000);
+
+  check(
+    'телевизор висит над комнатой B, вне сетки',
+    map.canSeeTvFrom({ x: 10, y: 1 }) === true &&
+      map.canSeeTvFrom({ x: 2, y: 2 }) === false &&
+      map.canSeeTvFrom(map.GAME_GATE_CELL) === false
+  );
+
+  // Взгляд: мастер ведёт глаза, сервер рассылает его зрителям.
+  dm.send({ type: 'tv-look', payload: { x: 0.6, y: -0.4 } });
+  const look = await dm
+    .waitFor((m) => m.type === 'tv-look' && m.payload.x === 0.6, 3000)
+    .catch(() => null);
+  check('глаза следят за курсором мастера', Boolean(look), look?.payload);
+  dm.send({ type: 'hello' });
+  const lookSnapshot = await dm
+    .waitFor((m) => (m.type === 'sync' ? m.payload.tv?.look?.x === 0.6 : false), 4000)
+    .catch(() => null);
+  check('взгляд сохраняется в снапшоте', Boolean(lookSnapshot));
+
+  // Эмоция: панель мастера. Сначала уводим с текущей — сервер не рассылает
+  // снапшот, если эмоция не изменилась.
+  if (awake?.payload?.tv?.emotion === 'angry') {
+    dm.send({ type: 'tv-emote', payload: { emotion: 'neutral' } });
+    await dm
+      .waitFor((m) => (m.type === 'players' ? m.payload.tv?.emotion === 'neutral' : false), 4000)
+      .catch(() => null);
+  }
+  dm.send({ type: 'tv-emote', payload: { emotion: 'angry' } });
+  const angry = await dm
+    .waitFor((m) => (m.type === 'players' ? m.payload.tv?.emotion === 'angry' : false), 4000)
+    .catch(() => null);
+  check('эмоция меняется у всех зрителей', Boolean(angry), angry?.payload?.tv?.emotion);
+
+  const said = 'Привет, жители комнаты';
+  dm.send({
+    type: 'tv-say',
+    payload: {
+      runs: [
+        { text: 'Привет', color: '#ff5d5d' },
+        { text: ', жители комнаты', color: '#7cf0a8' },
+      ],
+    },
+  });
+  const tvSay = await dm.waitFor((m) => m.type === 'tv-say', 4000).catch(() => null);
+  check('телевизор заговорил', Boolean(tvSay), tvSay?.payload);
+  check('куски текста дошли с своими цветами', tvSay?.payload?.runs?.length === 2, tvSay?.payload?.runs);
+  check('длина сообщения посчитана по буквам', tvSay?.payload?.chars === said.length, tvSay?.payload?.chars);
+  check(
+    'текст висит 5 с плюс 0.5 с за букву после 15-й',
+    tvSay?.payload?.expiresAt - tvSay?.payload?.startedAt ===
+      map.GAME_TV_TEXT_BASE_MS + Math.max(0, said.length - map.GAME_TV_TEXT_FREE_CHARS) * map.GAME_TV_TEXT_PER_CHAR_MS,
+    tvSay?.payload?.expiresAt - tvSay?.payload?.startedAt
+  );
+  check('сообщение говорит голосом текущей эмоции', tvSay?.payload?.emotion === 'angry', tvSay?.payload?.emotion);
+
+  // Голос проходит сквозь стены: в первой комнате экрана нет, а писк слышен.
+  const voice = await c1again.waitFor((m) => m.type === 'tv-voice', 4000).catch(() => null);
+  check('голос телевизора слышен из другой комнаты', voice?.payload?.chars === said.length, voice?.payload);
+  check(
+    'а текст и морду из другой комнаты не видно',
+    c1again.log.every((m) => m.type !== 'tv-say')
+  );
+
+  // Новое сообщение сразу перебивает предыдущее.
+  dm.send({ type: 'tv-say', payload: { runs: [{ text: 'новое', color: 'не цвет' }] } });
+  const second = await dm
+    .waitFor((m) => m.type === 'tv-say' && m.payload.id > (tvSay?.payload?.id ?? 0), 4000)
+    .catch(() => null);
+  check('новое сообщение заменяет старое', Boolean(second), second?.payload?.id);
+  check('чужой цвет приводится к белому', second?.payload?.runs?.[0]?.color === '#f4f8ff', second?.payload?.runs);
+
+  // Освобождение контроля: засыпание, затем белый шум.
+  dm.send({ type: 'tv-release' });
+  const sleeping = await dm
+    .waitFor((m) => (m.type === 'players' ? m.payload.tv?.phase === 'sleeping' : false), 4000)
+    .catch(() => null);
+  check('крестик усыпляет телевизор', Boolean(sleeping), sleeping?.payload?.tv);
+  check('на засыпании текст снимается', sleeping?.payload?.tv?.message === null);
+  await sleep(map.GAME_TV_SLEEP_MS + 150);
+  dm.send({ type: 'hello' });
+  const offline = await dm
+    .waitFor((m) => (m.type === 'sync' ? m.payload.tv?.phase === 'off' : false), 5000)
+    .catch(() => null);
+  check('после засыпания — белый шум', Boolean(offline), offline?.payload?.tv);
+
+  // Управлять выключенным телевизором нельзя.
+  dm.send({ type: 'tv-say', payload: { runs: [{ text: 'эй', color: '#f4f8ff' }] } });
+  const muted = await dm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('выключенный телевизор не говорит', muted?.payload?.reason === 'spectator', muted?.payload);
+
+  /* ------------------------------------------------- реплики игроков */
+
+  c1again.send({ type: 'say', payload: { text: '  я тут  ' } });
+  const chat = await c3.waitFor((m) => m.type === 'say', 4000).catch(() => null);
+  const chatText = (chat?.payload?.runs ?? []).map((run) => run.text).join('');
+  check('реплика игрока видна остальным', chatText === 'я тут', chatText);
+  check('реплика подписана цветом игрока', chat?.payload?.color === byId(lastSnapshot(dm), 1).color, chat?.payload?.color);
+  check(
+    'реплика живёт ровно три секунды',
+    chat?.payload?.expiresAt - chat?.payload?.startedAt === map.GAME_CHAT_MS && map.GAME_CHAT_MS === 3000,
+    chat?.payload?.expiresAt - chat?.payload?.startedAt
+  );
+  check('реплика привязана к клетке игрока', JSON.stringify(chat?.payload?.cell) === JSON.stringify(byId(lastSnapshot(dm), 1).cell));
+
+  c1again.send({ type: 'say', payload: { text: '   ' } });
+  const empty = await c3
+    .waitFor((m) => m.type === 'say' && (m.payload.runs ?? []).every((run) => run.text === ''), 1500)
+    .catch(() => null);
+  check('пустая реплика никуда не уходит', empty === null);
 }
 
 const pingAt = Date.now();
@@ -565,6 +723,35 @@ check(
 check(
   'три точки возрождения слева',
   map.GAME_SPAWNS[1].x === 0 && map.GAME_SPAWNS[2].y === 2 && map.GAME_SPAWNS[3].y === 3
+);
+
+/* ------------------------------------------------------------------ туман */
+
+const eyeRoomA = map.visionFrom({ x: 2, y: 2 });
+check('туман: игрок видит свою клетку', eyeRoomA.has('2:2'));
+check('туман: радиус шесть клеток', map.GAME_VISION_RADIUS === 6);
+check('туман: не видно за барьером', !eyeRoomA.has('8:2') && !eyeRoomA.has('9:2'), [...eyeRoomA].length);
+check('туман: чужая комната не просвечивает', !eyeRoomA.has('11:1'), [...eyeRoomA].length);
+check(
+  'туман: поле зрения индивидуально',
+  map.visionFrom({ x: 2, y: 2 }).size !== map.visionFrom({ x: 11, y: 1 }).size
+);
+const eyeRoomB = map.visionFrom({ x: 11, y: 1 });
+check('туман: из второй комнаты видно её саму', eyeRoomB.has('11:1') && eyeRoomB.has('9:0'));
+check('туман: из второй комнаты не видно первую', !eyeRoomB.has('2:2') && !eyeRoomB.has('1:1'));
+check(
+  'туман: клетки за стенами не попадают в обзор',
+  [...eyeRoomA].every((key) => {
+    const [x, y] = key.split(':').map(Number);
+    return map.isWalkable(x, y);
+  })
+);
+check(
+  'туман: шесть клеток — это предел обзора',
+  [...eyeRoomA].every((key) => {
+    const [x, y] = key.split(':').map(Number);
+    return Math.abs(x - 2) + Math.abs(y - 2) <= 6;
+  })
 );
 
 console.log(`\n${passed} ok / ${failures.length} fail`);

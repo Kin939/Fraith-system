@@ -1,5 +1,6 @@
 import {
   GAME_BARRIER_X,
+  GAME_CHAT_MS,
   GAME_DIRS,
   GAME_GATE_CELL,
   GAME_PLATE_IDS,
@@ -7,20 +8,35 @@ import {
   GAME_PLAYER_IDS,
   GAME_SPAWNS,
   GAME_STEP_COOLDOWN_MS,
+  GAME_TV_CENTER,
+  GAME_TV_RECT,
+  GAME_TV_TYPE_MS,
+  GAME_TV_WAKE_MS,
   GAME_WORLD,
   cellCenter,
   evaluateStep,
+  gameCellKey,
   isCorridorCell,
   isGateOpen,
   isWalkable,
   makeOccupancyCheck,
   plateAt,
   readyProgress,
+  visionFrom,
   type GameCell,
   type GameDir,
   type GamePlayerId,
 } from '../../lib/gameMap';
-import type { GamePlayerState, GameShatterPayload } from '../../lib/gameProtocol';
+import type {
+  GameChatEntry,
+  GamePlayerState,
+  GameShatterPayload,
+  GameTextRun,
+  GameTvEmotion,
+  GameTvMessage,
+  GameTvState,
+} from '../../lib/gameProtocol';
+import { drawTelevision } from './tvView';
 
 /**
  * Canvas-движок секретной комнаты.
@@ -39,6 +55,23 @@ export interface GameRendererOptions {
   selfPlayerId: GamePlayerId | null;
   /** Игрок шагает своим кубом; мастер — любым (второй аргумент). */
   onMove: (dir: GameDir, playerId?: GamePlayerId) => void;
+  /** Мастер кликнул по корпусу телевизора — берёт его под контроль. */
+  onTvClick?: () => void;
+  /** Куда смотрит мастер: нормированный вектор от центра корпуса (для сервера). */
+  onTvLook?: (x: number, y: number) => void;
+  /** Очередная буква голоса телевизора — озвучка у всех, кто видит экран. */
+  onTvBeep?: (index: number, emotion: GameTvEmotion) => void;
+}
+
+/** Сообщение игрока над головой: живёт на клиенте до `expiresAt`. */
+interface ChatView {
+  id: number;
+  playerId: GamePlayerId;
+  color: string;
+  text: string;
+  cell: GameCell;
+  startedAt: number;
+  expiresAt: number;
 }
 
 interface PlayerView {
@@ -142,6 +175,9 @@ export class GameRenderer {
   private readonly isDm: boolean;
   private readonly selfPlayerId: GamePlayerId | null;
   private readonly onMove: (dir: GameDir, playerId?: GamePlayerId) => void;
+  private readonly onTvClick?: () => void;
+  private readonly onTvLook?: (x: number, y: number) => void;
+  private readonly onTvBeep?: (index: number, emotion: GameTvEmotion) => void;
 
   private width = 0;
   private height = 0;
@@ -179,6 +215,27 @@ export class GameRenderer {
 
   private barrierCanvas: HTMLCanvasElement | null = null;
 
+  // ----------------------------------------------------------- телевизор и туман
+  /** Состояние телевизора с сервера; `null` — игрок не в той комнате. */
+  private tv: GameTvState | null = null;
+  /** Взгляд глаз: плавно догоняет серверный, чтобы движение было живым. */
+  private tvLook = { x: 0, y: 0 };
+  /** 0 — спит (шум), 1 — проснулся. */
+  private tvAwake = 0;
+  private tvMouth = 0;
+  private tvFury = 0;
+  private tvHover = false;
+  private tvLookSentAt = 0;
+  /** Сколько букв последнего сообщения уже «прозвучало» — для озвучки. */
+  private tvBeeped = { id: -1, count: 0 };
+  private chats: ChatView[] = [];
+
+  /** Клетки в поле зрения игрока (у мастера пусто — он видит всё). */
+  private visibleCells = new Set<string>();
+  /** Клетки, которые игрок уже видел, — рисуются тусклой памятью. */
+  private exploredCells = new Set<string>();
+  private fogKey = '';
+
   private resizeObserver: ResizeObserver | null = null;
 
   constructor(options: GameRendererOptions) {
@@ -189,6 +246,10 @@ export class GameRenderer {
     this.isDm = options.isDm;
     this.selfPlayerId = options.selfPlayerId;
     this.onMove = options.onMove;
+    this.onTvClick = options.onTvClick;
+    this.onTvLook = options.onTvLook;
+    this.onTvBeep = options.onTvBeep;
+    this.loadExplored();
   }
 
   // ----------------------------------------------------------------- lifecycle
@@ -287,6 +348,128 @@ export class GameRenderer {
     this.clockOffset = offset;
   }
 
+  /** Состояние телевизора: `null` — игрок его не видит (не в той комнате). */
+  setTv(state: GameTvState | null): void {
+    this.tv = state;
+  }
+
+  /** Взгляд пришёл от сервера (сокет) — ведём глаза плавно, без рывков. */
+  applyTvLook(x: number, y: number): void {
+    if (!this.tv) return;
+    this.tv = { ...this.tv, look: { x, y } };
+  }
+
+  /** Игрок сказал: текст над его кубиком на три секунды. */
+  pushChat(entry: GameChatEntry): void {
+    const text = entry.runs.map((run) => run.text).join('');
+    if (!text) return;
+    const existing = this.chats.find((chat) => chat.playerId === entry.playerId);
+    if (existing) this.chats = this.chats.filter((chat) => chat.playerId !== entry.playerId);
+    this.chats.push({
+      id: entry.id,
+      playerId: entry.playerId,
+      color: entry.color,
+      text,
+      cell: entry.cell,
+      startedAt: entry.startedAt,
+      expiresAt: entry.expiresAt,
+    });
+    // Дольше трёх секунд (плюс запас на сдвиг часов) держать нечего.
+    this.chats = this.chats.filter((chat) => this.serverNow() - chat.startedAt < GAME_CHAT_MS + 1_500);
+  }
+
+  // ------------------------------------------------------------------- туман
+
+  private exploredStorageKey(): string {
+    return this.selfPlayerId === null ? '' : `fraith:room:seen:p${this.selfPlayerId}`;
+  }
+
+  private loadExplored(): void {
+    const key = this.exploredStorageKey();
+    if (!key || typeof localStorage === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return;
+      for (const part of raw.split(',')) {
+        if (/^-?\d+:-?\d+$/.test(part)) this.exploredCells.add(part);
+      }
+    } catch {
+      /* приватный режим — живём без памяти */
+    }
+  }
+
+  private persistExplored(): void {
+    const key = this.exploredStorageKey();
+    if (!key || typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(key, Array.from(this.exploredCells).join(','));
+    } catch {
+      /* переполнение или запрет — не беда */
+    }
+  }
+
+  /**
+   * Пересчёт поля зрения. У мастера тумана нет вовсе, у игрока — обход по
+   * проходимым клеткам в радиусе шести: стены зрение не пропускают.
+   */
+  private updateFog(): void {
+    const me = this.selfView();
+    const key = this.isDm || !me ? 'dm' : `${me.playerId}:${me.cell.x}:${me.cell.y}`;
+    if (key === this.fogKey) return;
+    this.fogKey = key;
+
+    if (this.isDm || !me) {
+      this.visibleCells = new Set();
+      return;
+    }
+
+    this.visibleCells = visionFrom(me.cell);
+    let grown = false;
+    for (const cell of this.visibleCells) {
+      if (!this.exploredCells.has(cell)) {
+        this.exploredCells.add(cell);
+        grown = true;
+      }
+    }
+    if (grown) this.persistExplored();
+  }
+
+  /** 1 — клетку видно сейчас, 0.22 — видели раньше, 0 — не видели никогда. */
+  private cellAlpha(x: number, y: number): number {
+    if (this.isDm || this.selfPlayerId === null) return 1;
+    const key = gameCellKey(x, y);
+    if (this.visibleCells.has(key)) return 1;
+    return this.exploredCells.has(key) ? 0.22 : 0;
+  }
+
+  // -------------------------------------------------------------- телевизор
+
+  /** Экранная рамка корпуса телевизора. */
+  private tvRect(): { x: number; y: number; w: number; h: number } {
+    const cellPx = this.cell * this.zoom;
+    return {
+      x: this.screenX(GAME_TV_RECT.x),
+      y: this.screenY(GAME_TV_RECT.y),
+      w: GAME_TV_RECT.w * cellPx,
+      h: GAME_TV_RECT.h * cellPx,
+    };
+  }
+
+  /** Попал ли клик в корпус (только мастер — ему и брать контроль). */
+  private tvHitTest(px: number, py: number): boolean {
+    if (!this.tv) return false;
+    const rect = this.tvRect();
+    const pad = rect.h * 0.12;
+    return px >= rect.x - pad && px <= rect.x + rect.w + pad && py >= rect.y - pad && py <= rect.y + rect.h + pad;
+  }
+
+  /** Сколько букв сообщения уже напечатано (по серверным часам). */
+  private tvTyped(message: GameTvMessage): number {
+    const elapsed = this.serverNow() - message.startedAt;
+    if (elapsed <= 0) return 0;
+    return Math.min(message.chars, Math.floor(elapsed / GAME_TV_TYPE_MS));
+  }
+
   /**
    * Серверное время в миллисекундах. `readyAt` приходит с сервера в его
    * настенных часах (`Date.now()`), поэтому сравнивать его с `performance.now()`
@@ -383,6 +566,12 @@ export class GameRenderer {
 
     if (!this.isDm) return;
 
+    // Корпус телевизора: мастер берёт его под контроль. Камеру не тащим.
+    if (this.tvHitTest(x, y)) {
+      this.onTvClick?.();
+      return;
+    }
+
     this.pointerDown = { x, y, cameraX: this.camera.x, cameraY: this.camera.y };
     this.dragging = false;
     this.canvas.setPointerCapture(event.pointerId);
@@ -396,12 +585,15 @@ export class GameRenderer {
         const x = event.clientX - rect.left;
         const y = event.clientY - rect.top;
         const over = this.arrowHits.some((hit) => Math.hypot(hit.x - x, hit.y - y) <= hit.radius);
-        this.canvas.style.cursor = over ? 'pointer' : 'grab';
+        this.tvHover = this.tvHitTest(x, y);
+        this.canvas.style.cursor = over || this.tvHover ? 'pointer' : 'grab';
+        this.aimTv(x, y);
         return;
       }
       const rect = this.canvas.getBoundingClientRect();
       const x = event.clientX - rect.left;
       const y = event.clientY - rect.top;
+      this.aimTv(x, y);
       const dx = x - this.pointerDown.x;
       const dy = y - this.pointerDown.y;
       if (Math.abs(dx) + Math.abs(dy) > 3) this.dragging = true;
@@ -418,8 +610,36 @@ export class GameRenderer {
     this.canvas.style.cursor = over ? 'pointer' : 'default';
   };
 
+  /**
+   * Глаза телевизора идут за курсором мастера. Вектор нормируем и шлём не
+   * чаще раза в 45 мс — иначе сокет тонет в «мышиных» пакетах.
+   */
+  private aimTv(x: number, y: number): void {
+    const tv = this.tv;
+    // Спящий телевизор не следит: глаза закрыты шумом, пакеты ни к чему.
+    if (!tv || tv.phase === 'off' || !this.onTvLook) return;
+    const scale = this.cell * this.zoom;
+    const worldX = (x - this.width / 2) / scale + this.camera.x;
+    const worldY = (y - this.height / 2) / scale + this.camera.y;
+
+    const dx = (worldX - GAME_TV_CENTER.x) / 2.1;
+    const dy = (worldY - GAME_TV_CENTER.y) / 2.1;
+    const length = Math.hypot(dx, dy);
+    const k = length > 1 ? 1 / length : 1;
+    const look = { x: dx * k, y: dy * k };
+
+    // Локально — сразу, чтобы глаза не отставали от руки мастера.
+    this.tvLook = look;
+
+    const nowMs = performance.now();
+    if (nowMs - this.tvLookSentAt < 45) return;
+    this.tvLookSentAt = nowMs;
+    this.onTvLook(look.x, look.y);
+  }
+
   private handlePointerUp = (event: PointerEvent) => {
     if (this.isDm) {
+      this.tvHover = this.tv ? this.tvHover : false;
       this.pointerDown = null;
       this.canvas.style.cursor = 'grab';
       try {
@@ -450,7 +670,7 @@ export class GameRenderer {
     // Мастеру показываем обе комнаты целиком: карта выросла вдвое, и ему нужен
     // обзор, а не крупный план. Игрок по-прежнему видит вокруг своего куба.
     const fitted = this.isDm
-      ? Math.min(width / (GAME_WORLD.maxX - GAME_WORLD.minX + 0.8), height / 6.2)
+      ? Math.min(width / (GAME_WORLD.maxX - GAME_WORLD.minX + 0.8), height / 6.9)
       : Math.min(width / 7.2, height / 6.4);
     this.baseCell = clamp(fitted, this.isDm ? 34 : 52, 132);
 
@@ -569,6 +789,8 @@ export class GameRenderer {
     }
 
     this.advanceDeaths(now);
+    this.updateFog();
+    this.updateTv(dt, now);
 
     const me = this.selfView();
     if (!this.isDm && me) {
@@ -578,7 +800,8 @@ export class GameRenderer {
     } else {
       if (!this.cameraInitialised) {
         this.camera.x = GAME_WORLD.maxX / 2;
-        this.camera.y = GAME_WORLD.maxY / 2;
+        // Телевизор висит над комнатой B — сдвигаем вид вверх, чтобы он влез.
+        this.camera.y = (GAME_WORLD.minY + GAME_WORLD.maxY) / 2;
         this.cameraInitialised = true;
       }
       // Мастер ходит по локации, но не улетает в бесконечную пустоту.
@@ -597,6 +820,65 @@ export class GameRenderer {
       shard.rot += shard.vr * dt;
     }
     this.shards = this.shards.filter((shard) => shard.life > 0);
+  }
+
+  /**
+   * Телевизор: пробуждение/засыпание, взгляд, рот и озвучка.
+   *
+   * Фаза приходит с сервера вместе с моментом её начала, поэтому анимация у
+   * всех зрителей идёт синхронно, а не «когда пришёл пакет».
+   */
+  private updateTv(dt: number, now: number): void {
+    const tv = this.tv;
+    if (!tv) {
+      this.tvAwake += (0 - this.tvAwake) * (1 - Math.pow(0.0005, dt));
+      this.tvMouth = Math.max(0, this.tvMouth - dt * 6);
+      return;
+    }
+
+    const serverNow = this.serverNow();
+    const since = Math.max(0, serverNow - tv.phaseAt);
+    const wakeProgress = tv.transitionMs > 0 ? clamp(since / tv.transitionMs, 0, 1) : 1;
+
+    let awakeTarget = 0;
+    if (tv.phase === 'on') awakeTarget = 1;
+    else if (tv.phase === 'waking') awakeTarget = wakeProgress;
+    else if (tv.phase === 'sleeping') awakeTarget = 1 - wakeProgress;
+    this.tvAwake += (awakeTarget - this.tvAwake) * (1 - Math.pow(0.00002, dt));
+
+    // Глаза плавно догоняют курсор мастера: мгновенный скачок выглядит как баг.
+    this.tvLook.x += (tv.look.x - this.tvLook.x) * (1 - Math.pow(0.000001, dt));
+    this.tvLook.y += (tv.look.y - this.tvLook.y) * (1 - Math.pow(0.000001, dt));
+
+    const message = tv.message;
+    const typing = message ? this.tvTyped(message) : 0;
+    const speaking = Boolean(message) && typing < (message?.chars ?? 0);
+
+    // Рот: пока говорят — открывается на каждом слоге, иначе тихо дышит.
+    const mouthTarget = speaking ? 0.45 + 0.45 * Math.abs(Math.sin(now / 92)) : 0;
+    this.tvMouth += (mouthTarget - this.tvMouth) * (1 - Math.pow(0.0000001, dt));
+
+    const furyTarget = tv.emotion === 'angry' && this.tvAwake > 0.4 ? 1 : 0;
+    this.tvFury += (furyTarget - this.tvFury) * (1 - Math.pow(0.002, dt));
+
+    // Озвучка: каждая новая буква — писк голоса телевизора (слышат все зрители).
+    if (message) {
+      if (this.tvBeeped.id !== message.id) {
+        this.tvBeeped = { id: message.id, count: 0 };
+      }
+      const target = Math.min(typing, message.chars);
+      if (target > this.tvBeeped.count) {
+        const from = this.tvBeeped.count;
+        for (let index = from; index < target; index += 1) {
+          this.onTvBeep?.(index, message.emotion);
+        }
+        this.tvBeeped.count = target;
+      }
+    } else if (this.tvBeeped.id !== -1) {
+      this.tvBeeped = { id: -1, count: 0 };
+    }
+
+    this.chats = this.chats.filter((chat) => serverNow < chat.expiresAt + 300);
   }
 
   /** Первый такт: куб с ускорением въезжает в плоскость барьера. */
@@ -655,6 +937,7 @@ export class GameRenderer {
     this.drawGrid();
     this.drawSpawnPads();
     this.drawPlates(time);
+    this.drawTv(time, nowMs);
     this.drawBarrier(time, nowMs);
     this.drawComets(nowMs);
     this.drawShards();
@@ -662,6 +945,8 @@ export class GameRenderer {
     this.drawArrows(time);
     this.drawFlash();
     this.drawDeathLabels(nowMs);
+    this.drawChats();
+    this.drawTvMessage(nowMs);
   }
 
   // ------------------------------------------------------------------- pieces
@@ -674,9 +959,13 @@ export class GameRenderer {
     for (let y = 0; y < GAME_WORLD.maxY; y += 1) {
       for (let x = GAME_WORLD.minX; x < GAME_WORLD.maxX; x += 1) {
         if (!isWalkable(x, y)) continue;
+        const alpha = this.cellAlpha(x, y);
+        if (alpha <= 0) continue;
         const sx = this.screenX(x);
         const sy = this.screenY(y);
         if (sx > this.width || sy > this.height || sx + cell < 0 || sy + cell < 0) continue;
+
+        ctx.globalAlpha = alpha;
 
         if (isCorridorCell(x, y)) {
           // Коридор — тот же пол, но плоский.
@@ -700,6 +989,7 @@ export class GameRenderer {
         ctx.fillRect(sx, sy, cell + 0.5, cell + 0.5);
       }
     }
+    ctx.globalAlpha = 1;
     ctx.restore();
   }
 
@@ -709,7 +999,9 @@ export class GameRenderer {
     ctx.save();
     ctx.lineCap = 'butt';
 
-    const drawEdge = (x1: number, y1: number, x2: number, y2: number, thick: boolean) => {
+    const drawEdge = (x1: number, y1: number, x2: number, y2: number, thick: boolean, alpha = 1) => {
+      if (alpha <= 0) return;
+      ctx.globalAlpha = alpha;
       const ax = this.crisp(this.screenX(x1));
       const ay = this.crisp(this.screenY(y1));
       const bx = this.crisp(this.screenX(x2));
@@ -728,23 +1020,32 @@ export class GameRenderer {
       ctx.stroke();
     };
 
-    for (let y = GAME_WORLD.minY; y < GAME_WORLD.maxY; y += 1) {
+    // Ребро между двумя клетками видно так же хорошо, как лучшая из них:
+    // берём максимум, чтобы память тумана не «съедала» границу комнаты.
+    const alphaAt = (cx: number, cy: number): number => (isWalkable(cx, cy) ? this.cellAlpha(cx, cy) : 0);
+
+    // Верхняя граница мира отрицательная (над комнатой B висит телевизор),
+    // поэтому стартуем с целой клетки: иначе сетка съезжает на полклетки.
+    for (let y = Math.floor(GAME_WORLD.minY); y < GAME_WORLD.maxY; y += 1) {
       for (let x = GAME_WORLD.minX; x < GAME_WORLD.maxX; x += 1) {
         if (!isWalkable(x, y)) continue;
+        const own = alphaAt(x, y);
+        if (own <= 0) continue;
 
         // Внутренние (тонкие) рёбра рисуем один раз — с востока и с юга.
-        if (isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, false);
-        if (isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, false);
+        if (isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, false, Math.max(own, alphaAt(x + 1, y)));
+        if (isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, false, Math.max(own, alphaAt(x, y + 1)));
 
         // Внешние (жирные) рёбра — там, где пространство заканчивается.
-        if (!isWalkable(x - 1, y)) drawEdge(x, y, x, y + 1, true);
-        if (!isWalkable(x, y - 1)) drawEdge(x, y, x + 1, y, true);
-        if (!isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, true);
-        if (!isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, true);
+        if (!isWalkable(x - 1, y)) drawEdge(x, y, x, y + 1, true, own);
+        if (!isWalkable(x, y - 1)) drawEdge(x, y, x + 1, y, true, own);
+        if (!isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, true, own);
+        if (!isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, true, own);
       }
     }
 
     ctx.shadowBlur = 0;
+    ctx.globalAlpha = 1;
     ctx.restore();
   }
 
@@ -756,6 +1057,8 @@ export class GameRenderer {
       const spawn = GAME_SPAWNS[pid];
       const view = this.views.get(`p${pid}`);
       const color = view?.color ?? '#7a8296';
+      const alpha = this.cellAlpha(spawn.x, spawn.y);
+      if (alpha <= 0) continue;
       const sx = this.screenX(spawn.x);
       const sy = this.screenY(spawn.y);
 
@@ -772,6 +1075,7 @@ export class GameRenderer {
       grad.addColorStop(0.62, this.withAlpha(color, 0.06));
       grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.save();
+      ctx.globalAlpha = alpha;
       ctx.fillStyle = grad;
       ctx.fillRect(sx, sy, cell, cell);
 
@@ -802,6 +1106,8 @@ export class GameRenderer {
       const sy = this.screenY(plate.y);
       if (sx > this.width || sy > this.height || sx + cell < 0 || sy + cell < 0) continue;
 
+      const plateAlpha = this.cellAlpha(plate.x, plate.y);
+      if (plateAlpha <= 0) continue;
       const level = clamp(this.plateLevel[id] ?? 0, 0, 1);
       // Свободная плита тихо дышит, нажатая — горит ровно.
       const breathe = 0.5 + 0.5 * Math.sin(time * 1.1 + (id === 'b1' ? 2.1 : 0));
@@ -814,6 +1120,7 @@ export class GameRenderer {
       const h = w;
 
       ctx.save();
+      ctx.globalAlpha = plateAlpha;
 
       // 1. Мягкий ореол вокруг плиты: у свободной еле тлеет, у нажатой светит.
       const halo = ctx.createRadialGradient(
@@ -889,6 +1196,271 @@ export class GameRenderer {
 
       ctx.restore();
     }
+  }
+
+  // ---------------------------------------------------------------- телевизор
+
+  /** Моргание: раз в несколько секунд, не по таймеру, а по фазе часа. */
+  private tvBlink(nowMs: number): number {
+    const cycle = 4300 + 1200 * Math.sin(nowMs * 0.00011);
+    const phase = (nowMs % cycle) / cycle;
+    if (phase < 0.955) return 0;
+    const k = (phase - 0.955) / 0.045;
+    return Math.sin(k * Math.PI);
+  }
+
+  private drawTv(time: number, nowMs: number): void {
+    if (!this.tv) return;
+    const rect = this.tvRect();
+    if (rect.x + rect.w < -60 || rect.y + rect.h < -60 || rect.x > this.width + 60 || rect.y > this.height + 60) {
+      return;
+    }
+
+    drawTelevision({
+      ctx: this.ctx,
+      x: rect.x,
+      y: rect.y,
+      w: rect.w,
+      h: rect.h,
+      awake: clamp(this.tvAwake, 0, 1),
+      mouth: clamp(this.tvMouth, 0, 1),
+      blink: this.tvBlink(nowMs),
+      emotion: this.tv.emotion,
+      look: this.tvLook,
+      time,
+      fury: clamp(this.tvFury, 0, 1),
+    });
+
+    // Мастеру подсказка: корпус, который можно взять под контроль, подсвечен.
+    if (this.isDm && this.tvHover) {
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 5]);
+      ctx.strokeRect(rect.x - 6.5, rect.y - 6.5, rect.w + 12, rect.h + 12);
+      ctx.restore();
+    }
+  }
+
+  /** Реплики игроков: поверх клеток и всего остального, над своим кубиком. */
+  private drawChats(): void {
+    if (this.chats.length === 0) return;
+    const ctx = this.ctx;
+    const cellPx = this.cell * this.zoom;
+    const serverNow = this.serverNow();
+
+    for (const chat of this.chats) {
+      const left = chat.expiresAt - serverNow;
+      if (left <= 0) continue;
+
+      const mine = chat.playerId === this.selfPlayerId;
+      if (!this.isDm && !mine && this.cellAlpha(chat.cell.x, chat.cell.y) < 0.5) continue;
+
+      const age = serverNow - chat.startedAt;
+      const alpha = Math.min(clamp(age / 150, 0, 1), clamp(left / 340, 0, 1));
+      const rise = clamp(age / GAME_CHAT_MS, 0, 1) * cellPx * 0.1;
+      const size = clamp(cellPx * 0.2, 12, 20);
+      const cx = this.screenX(chat.cell.x + 0.5);
+      const cy = this.screenY(chat.cell.y) - cellPx * 0.3 - rise;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = `500 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+      ctx.shadowBlur = 10;
+
+      const lines = this.wrapPlain(chat.text, Math.min(this.width * 0.5, cellPx * 5.5));
+      const lineHeight = size * 1.25;
+      lines.forEach((line, index) => {
+        const y = cy - (lines.length - 1 - index) * lineHeight;
+        ctx.fillStyle = chat.color;
+        ctx.fillText(line, cx, y);
+      });
+      ctx.restore();
+    }
+  }
+
+  /** Перенос обычной строки по словам под ширину. */
+  private wrapPlain(text: string, maxWidth: number): string[] {
+    const ctx = this.ctx;
+    const words = text.split(/\s+/).filter(Boolean);
+    const lines: string[] = [];
+    let line = '';
+    for (const word of words) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (ctx.measureText(candidate).width > maxWidth && line) {
+        lines.push(line);
+        line = word;
+      } else {
+        line = candidate;
+      }
+    }
+    if (line) lines.push(line);
+    return lines.slice(0, 4);
+  }
+
+  /**
+   * Раскладка сообщения телевизора: куски своего цвета, уже напечатанные буквы,
+   * перенос по словам. Возвращает строки с сегментами — их и рисуем справа.
+   */
+  private layoutRuns(
+    runs: GameTextRun[],
+    typed: number,
+    maxWidth: number
+  ): Array<{ segments: Array<{ text: string; color: string }>; width: number }> {
+    const ctx = this.ctx;
+    const lines: Array<{ segments: Array<{ text: string; color: string }>; width: number }> = [];
+    let current: { segments: Array<{ text: string; color: string }>; width: number } = {
+      segments: [],
+      width: 0,
+    };
+    let remaining = typed;
+
+    for (const run of runs) {
+      if (remaining <= 0) break;
+      const tokens = run.text.match(/\s+|\S+/g) ?? [];
+      for (const token of tokens) {
+        if (remaining <= 0) break;
+        const take = Math.min(token.length, remaining);
+        remaining -= take;
+        let text = token.slice(0, take);
+        let width = ctx.measureText(text).width;
+
+        if (current.width + width > maxWidth && current.segments.length > 0) {
+          lines.push(current);
+          current = { segments: [], width: 0 };
+        }
+
+        // Слово длиннее строки: режем по буквам, а не вылезаем за край.
+        while (width > maxWidth && text.length > 1) {
+          let cut = text.length;
+          while (cut > 1 && ctx.measureText(text.slice(0, cut)).width > maxWidth) cut -= 1;
+          const head = text.slice(0, cut);
+          const headWidth = ctx.measureText(head).width;
+          const last = current.segments[current.segments.length - 1];
+          if (last && last.color === run.color) last.text += head;
+          else current.segments.push({ text: head, color: run.color });
+          current.width += headWidth;
+          lines.push(current);
+          current = { segments: [], width: 0 };
+          text = text.slice(cut);
+          width = ctx.measureText(text).width;
+        }
+        // Пробел в начале строки не рисуем — иначе текст уезжает от края.
+        if (current.segments.length === 0 && text.trim() === '') continue;
+
+        const last = current.segments[current.segments.length - 1];
+        if (last && last.color === run.color) last.text += text;
+        else current.segments.push({ text, color: run.color });
+        current.width += width;
+      }
+    }
+
+    if (current.segments.length > 0) lines.push(current);
+    return lines;
+  }
+
+  /**
+   * Текст телевизора справа от экрана: печатается по букве, куски красятся
+   * так, как их покрасил мастер. У злой эмоции строки мелко трясутся.
+   */
+  private drawTvMessage(nowMs: number): void {
+    const message = this.tv?.message;
+    if (!message || this.tvAwake < 0.55) return;
+
+    const serverNow = this.serverNow();
+    const left = message.expiresAt - serverNow;
+    if (left <= 0) return;
+
+    const typed = this.tvTyped(message);
+    if (typed <= 0) return;
+
+    // Корпус ушёл за край — текст в пустоте не висит.
+    const tvRect = this.tvRect();
+    if (tvRect.x + tvRect.w < 0 || tvRect.x > this.width || tvRect.y + tvRect.h < 0 || tvRect.y > this.height) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const size = clamp(Math.min(this.width, this.height) * 0.033, 15, 27);
+    const lineHeight = size * 1.45;
+    const alpha =
+      Math.min(clamp((serverNow - message.startedAt) / 160, 0, 1), clamp(left / 420, 0, 1)) *
+      clamp((this.tvAwake - 0.4) / 0.6, 0, 1);
+    if (alpha <= 0.01) return;
+
+    // Текст всплывает справа от экрана, на уровне его середины. Если справа
+    // места нет (мастер увёл камеру) — уходим влево от корпуса.
+    const margin = clamp(this.width * 0.04, 16, 56);
+    const gap = Math.max(14, size * 0.85);
+    const maxWidth = Math.min(this.width * 0.4, 560);
+    const spaceRight = this.width - margin - (tvRect.x + tvRect.w) - gap;
+    const spaceLeft = tvRect.x - gap - margin;
+    const need = Math.min(maxWidth, 220);
+
+    let blockWidth: number;
+    let blockEdge: number;
+    let leftAligned: boolean;
+    if (spaceRight >= need) {
+      leftAligned = true;
+      blockWidth = Math.min(maxWidth, spaceRight);
+      blockEdge = tvRect.x + tvRect.w + gap;
+    } else if (spaceLeft >= need) {
+      leftAligned = false;
+      blockWidth = Math.min(maxWidth, spaceLeft);
+      blockEdge = tvRect.x - gap;
+    } else {
+      leftAligned = false;
+      blockWidth = maxWidth;
+      blockEdge = this.width - margin;
+    }
+
+    ctx.save();
+    ctx.font = `400 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+
+    const lines = this.layoutRuns(message.runs, typed, blockWidth);
+    const total = lines.length * lineHeight;
+    const top = clamp(
+      tvRect.y + tvRect.h / 2 - total / 2 + size,
+      margin + size,
+      Math.max(margin + size, this.height - margin - total + size * 0.2)
+    );
+
+    const shake = clamp(this.tvFury, 0, 1);
+
+    lines.forEach((line, index) => {
+      const offsetX = shake * Math.sin(nowMs / 37 + index * 1.7) * 2.1;
+      const offsetY = shake * Math.cos(nowMs / 29 + index * 2.3) * 1.4;
+      let x = (leftAligned ? blockEdge : blockEdge - line.width) + offsetX;
+      const y = top + index * lineHeight + offsetY;
+
+      for (const segment of line.segments) {
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = segment.color;
+        ctx.shadowColor = shake > 0.05 ? 'rgba(255, 60, 60, 0.35)' : 'rgba(0, 0, 0, 0.9)';
+        ctx.shadowBlur = shake > 0.05 ? 14 : 8;
+        ctx.fillText(segment.text, x, y);
+        x += ctx.measureText(segment.text).width;
+      }
+
+      // Курсор печати — маленький мигающий блок в конце последней строки.
+      if (index === lines.length - 1 && typed < message.chars) {
+        const blinkOn = Math.floor(nowMs / 320) % 2 === 0;
+        if (blinkOn) {
+          ctx.globalAlpha = alpha * 0.8;
+          ctx.fillStyle = 'rgba(245, 248, 255, 0.85)';
+          ctx.shadowBlur = 0;
+          ctx.fillRect(x + 2, y - size * 0.62, size * 0.34, size * 0.72);
+        }
+      }
+    });
+
+    ctx.restore();
   }
 
   // ------------------------------------------------------------------ barrier
@@ -1477,7 +2049,12 @@ export class GameRenderer {
         continue;
       }
 
-      const isSelf = view.playerId === this.selfPlayerId;
+      // Туман: чужой куб видно, только пока он в поле зрения; свой — всегда.
+      const mine = view.playerId === this.selfPlayerId;
+      const visibility = this.isDm || mine ? 1 : this.cellAlpha(view.cell.x, view.cell.y);
+      if (!this.isDm && visibility <= 0) continue;
+
+      const isSelf = mine;
       const sx = this.screenX(view.x);
       const sy = this.screenY(view.y);
 
@@ -1491,6 +2068,7 @@ export class GameRenderer {
       const dim = clamp(view.dim, 0, 1);
       const color = this.mix(view.color, '#08090d', dim * 0.82);
       ctx.save();
+      ctx.globalAlpha = this.isDm || mine ? 1 : Math.max(0.2, visibility);
       ctx.translate(sx, sy);
 
       // Мягкая тень/ореол под кубом.
@@ -1580,6 +2158,10 @@ export class GameRenderer {
       if (death && performance.now() - death.startedAt < DEATH_TOTAL_MS) continue;
       // Личный таймер: пока не истёк — стрелок нет.
       if (!this.isDm && view.readyAt > now) continue;
+      // В тумане чужие стрелки не рисуем: их куба всё равно не видно.
+      if (!this.isDm && view.playerId !== this.selfPlayerId) {
+        if (this.cellAlpha(view.cell.x, view.cell.y) < 0.5) continue;
+      }
 
       const selfOccupied = makeOccupancyCheck(
         this.players.map((player) => ({ key: player.key, cell: player.cell })),
