@@ -133,23 +133,12 @@ try {
     onMove() {},
   });
 
-  // Четыре куба, реплика, разряды вселения и пробуждённый телевизор — то есть
+  // Три кубика, реплика, разряды вселения и пробуждённый телевизор — то есть
   // самый насыщенный кадр, а не пустая комната.
   renderer.setPlayers([
     { key: 'p1', playerId: 1, cell: { x: 2, y: 2 }, color: '#67e8f9', online: true, present: true, readyAt: 0 },
     { key: 'p2', playerId: 2, cell: { x: 1, y: 2 }, color: '#fca5a5', online: true, present: true, readyAt: 0 },
     { key: 'p3', playerId: 3, cell: { x: 3, y: 2 }, color: '#a7f3d0', online: true, present: true, readyAt: 0 },
-    {
-      key: 'dm',
-      playerId: 0,
-      cell: { x: 12, y: 0 },
-      color: '#f3c08a',
-      online: true,
-      present: true,
-      readyAt: 0,
-      dmCube: true,
-      controlled: true,
-    },
   ]);
   if (typeof renderer.setTv === 'function') {
     renderer.setTv({
@@ -161,7 +150,6 @@ try {
       transitionMs: 900,
     });
   }
-  if (typeof renderer.setPossessed === 'function') renderer.setPossessed('dm');
   if (typeof renderer.spawnPossession === 'function') renderer.spawnPossession(12.5, 0.5, '#f3c08a');
 
   // Прогрев: камера доезжает до куба, туман и плиты должны устояться.
@@ -177,6 +165,10 @@ try {
     if (typeof renderer.spawnPossession === 'function') {
       renderer.spawnPossession(12.5, 0.45, '#f3c08a');
       renderer.spawnPossession(9.59, -0.59, '#cfd9e8', { w: 1.78, h: 0.94 });
+    }
+    // Перенос мастером: комета с хвостом в полёте — тоже тяжёлый кадр.
+    if (typeof renderer.triggerTeleport === 'function') {
+      renderer.triggerTeleport({ playerId: 1, color: '#67e8f9', from: { x: 2, y: 2 }, to: { x: 4, y: 2 }, serverNow: Date.now() });
     }
     renderer.possessions = renderer.possessions.slice(-1);
   }

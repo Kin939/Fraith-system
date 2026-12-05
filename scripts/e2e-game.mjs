@@ -6,8 +6,10 @@
  * шагу не утекает), личный таймер хода (1.5 секунды, стартует после хода, а не по
  * границе минуты), отказ на чужой точке возрождения, свободные ходы мастера за любой
  * кубик, сохранение позиции после переподключения, телевизор (пак из семи морд,
- * голос текущей эмоции, авто-сон, когда мастер ушёл с вкладки) и чистые правила
- * шага (барьер/стены/диагонали) на общем модуле геометрии.
+ * голос текущей эмоции, авто-сон, когда мастер ушёл с вкладки), панель мастера
+ * у кубика (телепорт на допустимую клетку с отказом на стену/занятую/резерв и
+ * убийство разрядом с возвратом на спавн) и чистые правила шага
+ * (барьер/стены/диагонали) на общем модуле геометрии.
  *
  * Позиции кубиков живут вечно, поэтому сценарий подстраивается под текущее
  * состояние комнаты: проверяется не «где стоял», а «что произошло оттуда».
@@ -176,9 +178,14 @@ const sync1 = await c1.waitFor((m) => m.type === 'sync');
 const players0 = sync1.payload.players;
 const playerCubes = players0.filter((p) => typeof p.playerId === 'number' && p.playerId >= 1);
 check(
-  'первый снапшот: три кубика игроков и кубик мастера',
-  playerCubes.length === 3 && players0.length === 4,
+  'первый снапшот: ровно три кубика игроков',
+  playerCubes.length === 3 && players0.length === 3,
   players0.length
+);
+check(
+  'кубика мастера в комнате нет',
+  players0.every((p) => p.playerId !== 0 && p.key !== 'dm'),
+  players0.map((p) => p.key)
 );
 check(
   'все кубики на проходимых клетках',
@@ -191,13 +198,11 @@ check(
   players0.map((p) => p.cell)
 );
 
-const atSpawn = players0.every((p) =>
-  p.playerId === map.GAME_DM_CUBE_ID
-    ? p.cell.x === map.GAME_DM_CUBE_SPAWN.x && p.cell.y === map.GAME_DM_CUBE_SPAWN.y
-    : p.cell.x === map.GAME_SPAWNS[p.playerId]?.x && p.cell.y === map.GAME_SPAWNS[p.playerId]?.y
+const atSpawn = players0.every(
+  (p) => p.cell.x === map.GAME_SPAWNS[p.playerId]?.x && p.cell.y === map.GAME_SPAWNS[p.playerId]?.y
 );
 if (atSpawn) {
-  check('стартовые клетки — три центральные слева и кубик мастера справа', true);
+  check('стартовые клетки — три центральные слева', true);
 } else {
   console.log('  note  комната уже разыграна в этой базе — проверяю текущие позиции');
 }
@@ -228,8 +233,9 @@ if (dm.ok) {
   await waitOpen(cDm);
   dmSync = await cDm.waitFor((m) => m.type === 'sync');
   check(
-    'мастер видит комнату целиком — с кубиком мастера',
-    dmSync.payload.players.length === 4 && dmSync.payload.players.some((p) => p.playerId === map.GAME_DM_CUBE_ID)
+    'мастер видит комнату целиком — три кубика игроков',
+    dmSync.payload.players.length === 3 && dmSync.payload.players.every((p) => p.playerId >= 1),
+    dmSync.payload.players.map((p) => p.key)
   );
   check(
     'мастер не получает чужих таймеров',
@@ -688,109 +694,139 @@ if (cDm) {
     .catch(() => null);
   check('пустая реплика никуда не уходит', empty === null);
 
-  /* ------------------------------------------------------ кубик мастера */
+  /* ------------------------------------------ панель мастера: телепорт и разряд */
 
-  const dmCube = (client) => {
-    const snap = lastSnapshot(client);
-    return snap?.payload?.players?.find((p) => p.dmCube) ?? null;
+  const occupiedFrom = (players, playerId) => (cell) =>
+    players.some((o) => o.playerId !== playerId && o.cell.x === cell.x && o.cell.y === cell.y);
+
+  /** Допустимая свободная клетка для переноса — ищем по всей карте. */
+  const pickTeleportTarget = (players, playerId) => {
+    const me = players.find((p) => p.playerId === playerId);
+    if (!me) return null;
+    const occupied = occupiedFrom(players, playerId);
+    // Границы мира дробные (полоса под телевизор сверху) — идём по целым клеткам.
+    for (let y = Math.ceil(map.GAME_WORLD.minY); y <= Math.floor(map.GAME_WORLD.maxY); y += 1) {
+      for (let x = Math.ceil(map.GAME_WORLD.minX); x <= Math.floor(map.GAME_WORLD.maxX); x += 1) {
+        const outcome = map.evaluateTeleport(playerId, me.cell, { x, y }, occupied, false);
+        if (outcome.kind === 'ok') return { cell: outcome.cell, from: me.cell };
+      }
+    }
+    return null;
   };
-  const cubeNow = dmCube(c3);
-  check('кубик мастера виден всем', Boolean(cubeNow), cubeNow);
+
+  // Панель есть только у мастера: игроку переносить чужие кубики нельзя.
+  c3.send({ type: 'dm-teleport', payload: { playerId: 1, cell: { x: 1, y: 1 } } });
+  const playerTeleportDenied = await c3.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
   check(
-    'кубик мастера — четвёртый, бледно-оранжевый',
-    cubeNow?.playerId === 0 && cubeNow?.key === 'dm' && cubeNow?.color === map.GAME_DM_CUBE_COLOR,
-    cubeNow
-  );
-  check(
-    'кубик мастера стоит во второй комнате',
-    map.isRoomBCell(cubeNow.cell.x, cubeNow.cell.y),
-    cubeNow?.cell
+    'игрок не может переносить чужой кубик',
+    playerTeleportDenied?.payload?.reason === 'spectator',
+    playerTeleportDenied?.payload
   );
 
-  // Игроку вселяться не в кого.
-  c3.send({ type: 'dm-cube-claim' });
-  const playerDenied = await c3.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
-  check('игрок не может вселиться в кубик мастера', playerDenied?.payload?.reason === 'spectator');
-
-  dm.send({ type: 'dm-cube-claim' });
-  const claimed = await dm
-    .waitFor((m) => {
-      const cube = m.payload?.players?.find?.((p) => p.dmCube);
-      return Boolean(cube?.controlled);
-    }, 4000)
-    .catch(() => null);
-  check('мастер вселился — кубик загорается', Boolean(claimed), claimed?.payload?.players);
-  check(
-    'вселение видно остальным',
-    (await c3
-      .waitFor((m) => m.payload?.players?.find?.((p) => p.dmCube)?.controlled === true, 4000)
-      .catch(() => null)) !== null
-  );
-
-  // Под контролем кубик ходит с обычным кулдауном.
-  const step = pickMove(lastSnapshot(dm).payload.players, 0);
-  check('у кубика мастера есть законный шаг', Boolean(step), step);
-  if (step) {
-    dm.send({ type: 'dm-cube-move', payload: { dir: step.dir } });
-    const moved = await dm
-      .waitFor((m) => {
-        const cube = m.payload?.players?.find?.((p) => p.dmCube);
-        return cube?.cell?.x === step.cell.x && cube?.cell?.y === step.cell.y;
-      }, 4000)
-      .catch(() => null);
-    check('кубик мастера шагает под контролем', Boolean(moved), moved?.payload?.players);
-
-    dm.send({ type: 'dm-cube-move', payload: { dir: step.dir } });
-    const cooled = await dm.waitFor((m) => m.type === 'denied', 2500).catch(() => null);
+  // Перенос на допустимую клетку: все видят телепорт, кубик стоит на новой клетке.
+  const snapBefore = lastSnapshot(dm).payload.players;
+  const target = pickTeleportTarget(snapBefore, 1);
+  check('мастеру есть куда перенести кубик 1', Boolean(target), target);
+  if (target) {
+    dm.send({ type: 'dm-teleport', payload: { playerId: 1, cell: target.cell } });
+    const teleported = await c3.waitFor((m) => m.type === 'teleport' && m.payload.playerId === 1, 4000).catch(() => null);
+    check('перенос виден всем', Boolean(teleported), teleported?.payload);
     check(
-      'под контролем действует обычный кулдаун',
-      cooled?.payload?.reason === 'cooldown' && map.GAME_STEP_COOLDOWN_MS === 1500,
-      cooled?.payload
+      'в событии есть старая и новая клетка',
+      JSON.stringify(teleported?.payload?.from) === JSON.stringify(target.from) &&
+        JSON.stringify(teleported?.payload?.to) === JSON.stringify(target.cell),
+      teleported?.payload
+    );
+    check(
+      'цвет кубика в событии — его собственный',
+      teleported?.payload?.color === byId({ payload: { players: snapBefore } }, 1)?.color
+    );
+    const afterTeleport = await c3
+      .waitFor(
+        (m) => m.type === 'players' && JSON.stringify(byId(m, 1)?.cell) === JSON.stringify(target.cell),
+        4000
+      )
+      .catch(() => null);
+    check('кубик стоит на клетке переноса', Boolean(afterTeleport), afterTeleport?.payload?.players);
+    check(
+      'остальные кубики перенос не сдвинул',
+      afterTeleport !== null &&
+        ['2', '3'].every(
+          (id) =>
+            JSON.stringify(byId(afterTeleport, Number(id))?.cell) ===
+            JSON.stringify(snapBefore.find((p) => p.playerId === Number(id))?.cell)
+        ),
+      afterTeleport?.payload?.players
     );
   }
 
-  // Кубик мастера говорит от своего лица.
-  await sleep(map.GAME_CHAT_COOLDOWN_MS + 120);
-  dm.send({ type: 'say', payload: { text: '  я тут  ' } });
-  const cubeChat = await c3.waitFor((m) => m.type === 'say' && m.payload.playerId === 0, 4000).catch(() => null);
-  const cubeText = (cubeChat?.payload?.runs ?? []).map((run) => run.text).join('');
-  check('кубик мастера говорит', cubeText === 'я тут', cubeText);
-  check('реплика кубика в его цвете', cubeChat?.payload?.color === map.GAME_DM_CUBE_COLOR);
-
-  // Вышел — кубик гаснет, но остаётся на карте.
-  dm.send({ type: 'dm-cube-release' });
-  const released = await dm
-    .waitFor((m) => m.payload?.players?.find?.((p) => p.dmCube)?.controlled === false, 4000)
-    .catch(() => null);
-  check('вышел из кубика — тот гаснет', Boolean(released));
-
-  // Свободные ходы мастера: без кулдауна, как и у остальных кубов.
-  let freeMoved = 0;
-  for (let i = 0; i < 2; i += 1) {
-    const next = pickMove(lastSnapshot(dm).payload.players, 0);
-    if (!next) break;
-    dm.send({ type: 'dm-move', payload: { playerId: 0, dir: next.dir } });
-    const ok = await dm
-      .waitFor((m) => {
-        const cube = m.payload?.players?.find?.((p) => p.dmCube);
-        return cube?.cell?.x === next.cell.x && cube?.cell?.y === next.cell.y;
-      }, 3000)
-      .catch(() => null);
-    if (!ok) break;
-    freeMoved += 1;
+  // Стена: в пустоту переносить нечего.
+  let wallCell = null;
+  for (let y = Math.ceil(map.GAME_WORLD.minY); y <= Math.floor(map.GAME_WORLD.maxY) && !wallCell; y += 1) {
+    for (let x = Math.ceil(map.GAME_WORLD.minX); x <= Math.floor(map.GAME_WORLD.maxX) && !wallCell; x += 1) {
+      if (!map.isWalkable(x, y)) wallCell = { x, y };
+    }
   }
-  check('свободный кубик мастер двигает без ожидания', freeMoved === 2, freeMoved);
+  dm.send({ type: 'dm-teleport', payload: { playerId: 1, cell: wallCell } });
+  const wallDenied = await dm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('перенос в стену отклонён', wallDenied?.payload?.reason === 'wall', wallDenied?.payload);
 
-  // Взял телевизор — кубик отпускается: хозяин в комнате один.
-  dm.send({ type: 'dm-cube-claim' });
-  await dm.waitFor((m) => m.payload?.players?.find?.((p) => p.dmCube)?.controlled === true, 3000).catch(() => null);
-  dm.send({ type: 'tv-claim' });
-  const handedOver = await dm
-    .waitFor((m) => m.payload?.players?.find?.((p) => p.dmCube)?.controlled === false, 4000)
-    .catch(() => null);
-  check('взял телевизор — кубик отпущен', Boolean(handedOver));
-  dm.send({ type: 'tv-release' });
-  await sleep(map.GAME_TV_SLEEP_MS + 150);
+  // Занятая клетка: два кубика в одной клетке не стоят.
+  const snapNow = lastSnapshot(dm).payload.players;
+  const other = snapNow.find((p) => p.playerId === 2)?.cell;
+  dm.send({ type: 'dm-teleport', payload: { playerId: 1, cell: other } });
+  const occupiedDenied = await dm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('перенос на занятую клетку отклонён', occupiedDenied?.payload?.reason === 'occupied', occupiedDenied?.payload);
+
+  // Чужая точка возрождения — резерв владельца.
+  dm.send({ type: 'dm-teleport', payload: { playerId: 1, cell: map.GAME_SPAWNS[2] } });
+  const reservedDenied = await dm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('перенос на чужой резерв отклонён', reservedDenied?.payload?.reason === 'reserved', reservedDenied?.payload);
+
+  // Закрытый барьер: клетка порога — не место для переноса.
+  const gateClosed = !map.isGateOpen(lastSnapshot(dm).payload.players);
+  dm.send({ type: 'dm-teleport', payload: { playerId: 1, cell: map.GAME_GATE_CELL } });
+  const gateDenied = await dm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  if (gateClosed) {
+    check('перенос в закрытый порог отклонён', gateDenied?.payload?.reason === 'gate', gateDenied?.payload);
+  } else {
+    console.log('  note  барьер открыт — правило порога проверено юнит-правилами');
+  }
+
+  // Разряд: молния, смерть и возврат на точку возрождения.
+  const killTarget = lastSnapshot(dm).payload.players.find((p) => p.playerId === 3);
+  check('кубик 3 на карте — есть кого убить', Boolean(killTarget), killTarget);
+  if (killTarget) {
+    c3.mark = c3.log.length;
+    dm.send({ type: 'dm-kill', payload: { playerId: 3 } });
+    const killed = await c3
+      .waitFor((m) => m.type === 'shatter' && m.payload.playerId === 3, 4000)
+      .catch(() => null);
+    check('разряд рассыпает кубик', Boolean(killed), killed?.payload);
+    check('эффект помечен молнией', killed?.payload?.kind === 'lightning', killed?.payload);
+    check(
+      'разряд бьёт в центр клетки кубика',
+      killed?.payload?.at?.x === killTarget.cell.x + 0.5 && killed?.payload?.at?.y === killTarget.cell.y + 0.5,
+      killed?.payload?.at
+    );
+    check(
+      'возврат — на свою точку возрождения',
+      JSON.stringify(killed?.payload?.respawn) === JSON.stringify(map.GAME_SPAWNS[3]),
+      killed?.payload?.respawn
+    );
+    const respawned = await c3
+      .waitFor(
+        (m) => m.type === 'players' && JSON.stringify(byId(m, 3)?.cell) === JSON.stringify(map.GAME_SPAWNS[3]),
+        4000
+      )
+      .catch(() => null);
+    check('кубик вернулся на спавн', Boolean(respawned), respawned?.payload?.players);
+  }
+
+  // Игроку убивать некого.
+  c3.send({ type: 'dm-kill', payload: { playerId: 2 } });
+  const playerKillDenied = await c3.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('игрок не может убивать кубики', playerKillDenied?.payload?.reason === 'spectator', playerKillDenied?.payload);
 }
 
 const pingAt = Date.now();
@@ -813,6 +849,44 @@ check(
   map.evaluateStep({ x: 7, y: 2 }, 'e', 1, free, true).cell?.x === 8 &&
     map.isWalkable(12, 4) === true &&
     map.isWalkable(13, 4) === false
+);
+
+/* Телепорт мастера: правила те же, что и на сервере. */
+check(
+  'телепорт: свободная клетка принимается',
+  map.evaluateTeleport(1, { x: 2, y: 2 }, { x: 3, y: 2 }, free, false).kind === 'ok'
+);
+check(
+  'телепорт: стена не принимается',
+  map.evaluateTeleport(1, { x: 2, y: 2 }, { x: 13, y: 4 }, free, false).reason === 'wall'
+);
+check(
+  'телепорт: занятая клетка не принимается',
+  map.evaluateTeleport(1, { x: 2, y: 2 }, { x: 3, y: 2 }, (cell) => cell.x === 3, false).reason === 'occupied'
+);
+check(
+  'телепорт: на свою же клетку нельзя',
+  map.evaluateTeleport(1, { x: 2, y: 2 }, { x: 2, y: 2 }, free, false).reason === 'occupied'
+);
+check(
+  'телепорт: чужой резерв не принимается',
+  map.evaluateTeleport(1, { x: 2, y: 2 }, map.GAME_SPAWNS[2], free, false).reason === 'reserved'
+);
+check(
+  'телепорт: свой резерв можно',
+  map.evaluateTeleport(1, { x: 2, y: 2 }, map.GAME_SPAWNS[1], free, false).kind === 'ok'
+);
+check(
+  'телепорт: закрытый порог не принимается',
+  map.evaluateTeleport(1, { x: 2, y: 2 }, map.GAME_GATE_CELL, free, false).reason === 'gate'
+);
+check(
+  'телепорт: открытый порог можно',
+  map.evaluateTeleport(1, { x: 2, y: 2 }, map.GAME_GATE_CELL, free, true).kind === 'ok'
+);
+check(
+  'телепорт: дробная клетка не принимается',
+  map.evaluateTeleport(1, { x: 2, y: 2 }, { x: 1.5, y: 2 }, free, false).reason === 'wall'
 );
 
 /* Плиты: две в первой комнате открывают барьер вдвоём, одна во второй — в одиночку. */

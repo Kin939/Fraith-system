@@ -28,28 +28,16 @@
 
 export type GameDir = 'n' | 'e' | 's' | 'w';
 export type GamePlayerId = 1 | 2 | 3;
-/**
- * Кубик мастера — четвёртый куб комнаты. Живёт во второй комнате, в правом
- * верхнем углу, и ведёт себя как куб игрока: занимает клетку, давит плиты,
- * умирает о закрывающийся барьер и возвращается на свой спавн. Пока мастер не
- * «вселился», куб тусклый; вселился — загорается, слушается WASD и говорит.
- */
-export const GAME_DM_CUBE_ID = 0;
-export type GameCubeId = GamePlayerId | typeof GAME_DM_CUBE_ID;
+/** Кубик в комнате — только игроки: своего кубика у мастера нет. */
+export type GameCubeId = GamePlayerId;
 
-/** Спавн кубика мастера — он же его точка возрождения. */
-export const GAME_DM_CUBE_SPAWN: GameCell = { x: 12, y: 0 };
-/** Бледно-оранжевый: заметно отличается и от игроков, и от телевизора. */
-export const GAME_DM_CUBE_COLOR = '#f3c08a';
-
-/** Ключ кубика в снапшотах: `p1`…`p3` у игроков, `dm` у кубика мастера. */
+/** Ключ кубика в снапшотах: `p1`…`p3`. */
 export function cubeKeyOf(playerId: GameCubeId): string {
-  return playerId === GAME_DM_CUBE_ID ? 'dm' : `p${playerId}`;
+  return `p${playerId}`;
 }
 
 /** Спавн/возрождение любого кубика. */
 export function respawnCellFor(playerId: GameCubeId): GameCell {
-  if (playerId === GAME_DM_CUBE_ID) return { x: GAME_DM_CUBE_SPAWN.x, y: GAME_DM_CUBE_SPAWN.y };
   return spawnCellFor(playerId);
 }
 
@@ -193,12 +181,8 @@ export function spawnOwnerAt(x: number, y: number): GamePlayerId | null {
   return null;
 }
 
-/**
- * Чья клетка занята бронёй: свои спавны у трёх игроков и у кубика мастера —
- * клетка второй комнаты, куда он возвращается после смерти.
- */
+/** Чья это точка возрождения: на чужую заходить нельзя. */
 export function reservedOwnerAt(x: number, y: number): GameCubeId | null {
-  if (x === GAME_DM_CUBE_SPAWN.x && y === GAME_DM_CUBE_SPAWN.y) return GAME_DM_CUBE_ID;
   return spawnOwnerAt(x, y);
 }
 
@@ -212,6 +196,34 @@ export function stepFrom(cell: GameCell, dir: GameDir): GameCell | null {
   const delta = GAME_DIRS.find((d) => d.dir === dir);
   if (!delta) return null;
   return { x: cell.x + delta.dx, y: cell.y + delta.dy };
+}
+
+export type GameTeleportOutcome =
+  | { kind: 'ok'; cell: GameCell }
+  | { kind: 'blocked'; reason: 'wall' | 'occupied' | 'reserved' | 'gate' };
+
+/**
+ * Может ли мастер перенести кубик в эту клетку. Правила те же, что у шага:
+ * стены и пустота за краем комнаты, чужая точка возрождения, занятая клетка.
+ * Плюс отдельный запрет на порог, пока барьер закрыт: перенос туда — это
+ * мгновенная смерть, а мастеру нужен осмысленный выбор.
+ */
+export function evaluateTeleport(
+  playerId: GamePlayerId,
+  from: GameCell,
+  target: GameCell,
+  isOccupied: (cell: GameCell) => boolean,
+  gateOpen = false
+): GameTeleportOutcome {
+  if (!Number.isInteger(target.x) || !Number.isInteger(target.y)) {
+    return { kind: 'blocked', reason: 'wall' };
+  }
+  if (!isWalkable(target.x, target.y)) return { kind: 'blocked', reason: 'wall' };
+  if (isReservedForOther(target.x, target.y, playerId)) return { kind: 'blocked', reason: 'reserved' };
+  if (isGateCell(target.x, target.y) && !gateOpen) return { kind: 'blocked', reason: 'gate' };
+  if (isOccupied(target)) return { kind: 'blocked', reason: 'occupied' };
+  if (sameCell(from, target)) return { kind: 'blocked', reason: 'occupied' };
+  return { kind: 'ok', cell: target };
 }
 
 export type GameStepOutcome =
