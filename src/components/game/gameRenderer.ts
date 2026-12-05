@@ -13,6 +13,7 @@ import {
   GAME_TV_CENTER,
   GAME_TV_GLITCH_MS,
   GAME_TV_RECT,
+  GAME_TV_SYLLABLE_CHARS,
   GAME_TV_TYPE_MS,
   GAME_TV_WAKE_MS,
   GAME_VISION_RADIUS,
@@ -222,6 +223,11 @@ const DEATH_ENTER_MS = 360;
 const DEATH_GAP_MS = 90;
 const DEATH_COMET_MS = 820;
 const DEATH_TOTAL_MS = DEATH_ENTER_MS + DEATH_GAP_MS + DEATH_COMET_MS;
+/**
+ * Сколько хвост кометы втягивается в куб после прилёта. Иначе хвост просто
+ * исчезает вместе с кометой, и прилёт читается обрывом.
+ */
+const COMET_ABSORB_MS = 210;
 const DEATH_TEXT_MS = 3100;
 /** Перенос мастером: короткий разбег, полёт и приземление. */
 const FLIGHT_MS = 620;
@@ -894,10 +900,10 @@ export class GameRenderer {
     // «откуда». Позицию вида берём, только если она рядом с плоскостью:
     // иначе (гонка сообщений shatter/players успела отбросить куб на спавн)
     // получался кубик, уезжающий в стену из собственной точки возрождения.
-    // У разряда `at` — клетка кубика, у барьера — точка на его плоскости.
-    // Приводим клетку к её центру: куб рисуется по центру клетки, и смерть
-    // должна совпадать с ним, иначе молния «съезжает» на полклетки.
-    const strikeAt = kind === 'lightning' ? cellCenter(payload.at) : { x: payload.at.x, y: payload.at.y };
+    // `at` — мировая точка: у разряда это центр кубика (сервер уже прибавил
+    // полклетки), у барьера — точка на его плоскости. Ничего не пересчитываем:
+    // любая поправка тут сдвигает куб и уводит молнию в сторону.
+    const strikeAt = { x: payload.at.x, y: payload.at.y };
     const approach = { x: strikeAt.x - 1, y: strikeAt.y };
     let from: { x: number; y: number };
     if (kind === 'lightning') {
@@ -1033,11 +1039,19 @@ export class GameRenderer {
     const cellPx = this.cell * this.zoom;
 
     for (const flight of this.flights) {
-      const raw = clamp((now - flight.startedAt) / FLIGHT_MS, 0, 1);
-      if (raw >= 1) continue;
+      const elapsed = now - flight.startedAt;
+      const raw = clamp(elapsed / FLIGHT_MS, 0, 1);
       const u = 1 - Math.pow(1 - raw, 1.7);
-      this.drawCometTail(flight, u, cellPx);
-      this.drawCometHead(flight, u, cellPx, now, 1 - raw * 0.8);
+      if (raw < 1) {
+        this.drawCometTail(flight, u, cellPx);
+        this.drawCometHead(flight, u, cellPx, now, 1 - raw * 0.8);
+        continue;
+      }
+      // Прилёт: хвост входит в куб и растворяется в нём, а не пропадает рывком.
+      const absorb = clamp01((elapsed - FLIGHT_MS) / COMET_ABSORB_MS);
+      if (absorb >= 1) continue;
+      const rest = 1 - absorb;
+      this.drawCometTail(flight, 1, cellPx, 1 - 0.5 * rest, rest * rest);
     }
   }
 
@@ -1582,9 +1596,10 @@ export class GameRenderer {
     const typing = message ? this.tvTyped(message) : 0;
     const speaking = Boolean(message) && typing < (message?.chars ?? 0);
 
-    // Рот открывается и закрывается на каждую букву: чётная буква — рот открыт,
-    // нечётная — закрыт. В покое рот закрыт, случайного «дыхания» нет.
-    this.tvMouthOpen = speaking && Math.floor(typing) % 2 === 0;
+    // Рот работает по слогам, а не по буквам: один слог — открыт, следующий —
+    // закрыт. Такт совпадает с писком голоса, поэтому звук и губы не расходятся,
+    // и речь идёт спокойно. В покое рот закрыт, случайного «дыхания» нет.
+    this.tvMouthOpen = speaking && Math.floor(typing / GAME_TV_SYLLABLE_CHARS) % 2 === 0;
 
     // Смена морды — полсекунды помех: рябь прячет и подгрузку картинки, и скачок.
     if (tv.emotion !== this.tvEmotion) {
@@ -1602,18 +1617,19 @@ export class GameRenderer {
     const maniacTarget = tv.emotion === 'maniac' && this.tvAwake > 0.4 ? 1 : 0;
     this.tvManiac += (maniacTarget - this.tvManiac) * (1 - Math.pow(0.002, dt));
 
-    // Озвучка: каждая новая буква — писк голоса телевизора (слышат все зрители).
+    // Озвучка: писк звучит на слог, ровно когда рот открывается. Раньше он
+    // приходился на каждую букву — речь превращалась в треск.
     if (message) {
       if (this.tvBeeped.id !== message.id) {
         this.tvBeeped = { id: message.id, count: 0 };
       }
-      const target = Math.min(typing, message.chars);
-      if (target > this.tvBeeped.count) {
-        const from = this.tvBeeped.count;
-        for (let index = from; index < target; index += 1) {
+      const typed = Math.min(typing, message.chars);
+      const syllables = Math.floor(typed / GAME_TV_SYLLABLE_CHARS);
+      if (syllables > this.tvBeeped.count) {
+        for (let index = this.tvBeeped.count; index < syllables; index += 1) {
           this.onTvBeep?.(index, message.emotion);
         }
-        this.tvBeeped.count = target;
+        this.tvBeeped.count = syllables;
       }
     } else if (this.tvBeeped.id !== -1) {
       this.tvBeeped = { id: -1, count: 0 };
@@ -2803,23 +2819,28 @@ export class GameRenderer {
    * Хвост кометы. Считаем ленту по дуге полёта и заливаем её полигоном с
    * сужением — так след не распадается на сегменты и не «мылит» на изгибе.
    * Три слоя: мягкое свечение, тело цвета предмета и белая жила у головы.
+   * `from` — где начинается хвост в долях пути (по умолчанию — половина пути
+   * позади головы), `alpha` — общая прозрачность: по ней хвост втягивается в
+   * куб и растворяется внутри него.
    */
-  private drawCometTail(path: CometPath, u: number, cellPx: number): void {
-    const span = Math.min(u, 0.5);
-    if (span <= 0.004) return;
+  private drawCometTail(path: CometPath, u: number, cellPx: number, from?: number, alpha = 1): void {
+    const tailStart = from === undefined ? Math.max(0, u - Math.min(u, 0.5)) : clamp(from, 0, 1);
+    const span = u - tailStart;
+    if (span <= 0.004 || alpha <= 0.01) return;
 
     const ctx = this.ctx;
     const steps = 22;
     const points: VfxPoint[] = [];
     for (let i = 0; i <= steps; i += 1) {
       const k = i / steps;
-      const at = clamp(u - span * (1 - k), 0, 1);
+      const at = clamp(tailStart + span * k, 0, 1);
       const point = this.cometPoint(path, at);
       points.push({ x: this.screenX(point.x), y: this.screenY(point.y) });
     }
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = alpha;
     // Широкое свечение идёт первым и слегка сглаженным: на изломе дуги
     // сглаженная лента не даёт «плавников».
     ribbon(ctx, points.slice(Math.floor(points.length * 0.35)), {
@@ -2854,19 +2875,23 @@ export class GameRenderer {
     u: number,
     cellPx: number,
     nowMs: number,
-    speedRate: number
+    speedRate: number,
+    alpha = 1,
+    shrink = 1
   ): void {
+    if (alpha <= 0.01) return;
     const ctx = this.ctx;
     const head = this.cometPoint(path, u);
     const ahead = this.cometPoint(path, Math.min(1, u + 0.02));
     const hx = this.screenX(head.x);
     const hy = this.screenY(head.y);
     const angle = Math.atan2(this.screenY(ahead.y) - hy, this.screenX(ahead.x) - hx);
-    const size = cellPx * 0.22 * (1 - 0.16 * clamp01(u));
+    const size = cellPx * 0.22 * (1 - 0.16 * clamp01(u)) * shrink;
     const stretch = 1 + 0.55 * clamp01(speedRate);
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = alpha;
 
     // Свет вокруг головы: два градиента вместо размытия.
     pointGlow(ctx, hx, hy, size * 3.1, this.withAlpha(path.color, 0.3), 0.85);
@@ -2912,15 +2937,28 @@ export class GameRenderer {
     for (const death of this.deaths.values()) {
       const t = now - death.startedAt;
       const startAt = DEATH_ENTER_MS + DEATH_GAP_MS;
-      if (t < startAt || t > DEATH_TOTAL_MS) continue;
+      if (t < startAt || t > DEATH_TOTAL_MS + COMET_ABSORB_MS) continue;
 
       const raw = clamp((t - startAt) / DEATH_COMET_MS, 0, 1);
       // К финишу комета притормаживает — так прилёт читается.
       const u = 1 - Math.pow(1 - raw, 1.7);
-      this.drawCometTail(death, u, cellPx);
-      // Скорость на выходе максимальная и падает к приземлению — отсюда
-      // растяжение куба в начале полёта.
-      this.drawCometHead(death, u, cellPx, now, 1 - raw);
+
+      if (raw < 1) {
+        // Скорость на выходе максимальная и падает к приземлению — отсюда
+        // растяжение головы в начале полёта.
+        this.drawCometTail(death, u, cellPx);
+        this.drawCometHead(death, u, cellPx, now, 1 - raw);
+        continue;
+      }
+
+      // Прилёт: голова уже в кубе, а хвост ещё виден. Он не обрывается, а
+      // втягивается — укорачивается со стороны хвоста и тает внутри куба.
+      // Саму голову после прилёта не рисуем: на её месте уже стоит куб, и
+      // лишнее пятно мешает читать, как хвост уходит внутрь.
+      const absorb = clamp01((t - startAt - DEATH_COMET_MS) / COMET_ABSORB_MS);
+      if (absorb >= 1) continue;
+      const rest = 1 - absorb;
+      this.drawCometTail(death, 1, cellPx, 1 - 0.5 * rest, rest * rest);
     }
   }
 
