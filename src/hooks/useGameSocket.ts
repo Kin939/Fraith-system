@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { GameCubeId, GameDir } from '../lib/gameMap';
+import type { GameCell, GameCubeId, GameDir } from '../lib/gameMap';
 import { reportPerf } from '../lib/perf';
 import type {
   GameChatEntry,
@@ -7,6 +7,7 @@ import type {
   GamePlayerState,
   GameServerMessage,
   GameShatterPayload,
+  GameTeleportPayload,
   GameTextRun,
   GameTvEmotion,
   GameTvState,
@@ -17,6 +18,11 @@ export type GameSocketStatus = 'idle' | 'connecting' | 'open' | 'reconnecting' |
 interface ShatterEvent {
   id: number;
   payload: GameShatterPayload;
+}
+
+export interface TeleportEvent {
+  id: number;
+  payload: GameTeleportPayload;
 }
 
 export interface ChatEvent {
@@ -59,6 +65,7 @@ export function useGameSocket(enabled: boolean) {
   const [players, setPlayers] = useState<GamePlayerState[]>([]);
   const [clockOffset, setClockOffset] = useState(0);
   const [shatter, setShatter] = useState<ShatterEvent | null>(null);
+  const [teleport, setTeleport] = useState<TeleportEvent | null>(null);
   const [denied, setDenied] = useState<DeniedEvent | null>(null);
   const [tv, setTv] = useState<GameTvState | null>(null);
   const [tvLook, setTvLook] = useState<TvLookEvent | null>(null);
@@ -156,6 +163,10 @@ export function useGameSocket(enabled: boolean) {
         case 'shatter':
           eventIdRef.current += 1;
           setShatter({ id: eventIdRef.current, payload: parsed.payload });
+          break;
+        case 'teleport':
+          eventIdRef.current += 1;
+          setTeleport({ id: eventIdRef.current, payload: parsed.payload });
           break;
         case 'denied':
           eventIdRef.current += 1;
@@ -287,26 +298,18 @@ export function useGameSocket(enabled: boolean) {
     socket.send(JSON.stringify({ type: 'dm-move', payload: { playerId, dir } }));
   }, []);
 
-  /** Мастер вселяется в свой кубик — тот загорается и слушается WASD. */
-  const sendDmCubeClaim = useCallback(() => {
+  /** Мастер переносит выбранный кубик на клетку. Решает сервер: мимо — отказ. */
+  const sendDmTeleport = useCallback((playerId: GameCubeId, cell: GameCell) => {
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({ type: 'dm-cube-claim' }));
+    socket.send(JSON.stringify({ type: 'dm-teleport', payload: { playerId, cell } }));
   }, []);
 
-  /** Вышел из кубика: он гаснет и снова просто стоит на карте. */
-  const sendDmCubeRelease = useCallback(() => {
+  /** Мастер убивает кубик разрядом: молния, смерть и возврат на спавн. */
+  const sendDmKill = useCallback((playerId: GameCubeId) => {
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({ type: 'dm-cube-release' }));
-  }, []);
-
-  /** Шаг кубика под контролем: обычный кулдаун, как у игрока. */
-  const sendDmCubeMove = useCallback((dir: GameDir) => {
-    const socket = wsRef.current;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return;
-    moveSentAtRef.current = performance.now();
-    socket.send(JSON.stringify({ type: 'dm-cube-move', payload: { dir } }));
+    socket.send(JSON.stringify({ type: 'dm-kill', payload: { playerId } }));
   }, []);
 
   const sendTvClaim = useCallback(() => {
@@ -351,6 +354,7 @@ export function useGameSocket(enabled: boolean) {
     players,
     clockOffset,
     shatter,
+    teleport,
     denied,
     tv,
     tvLook,
@@ -358,9 +362,8 @@ export function useGameSocket(enabled: boolean) {
     tvVoice,
     sendMove,
     sendDmMove,
-    sendDmCubeClaim,
-    sendDmCubeRelease,
-    sendDmCubeMove,
+    sendDmTeleport,
+    sendDmKill,
     sendTvClaim,
     sendTvRelease,
     sendTvEmote,

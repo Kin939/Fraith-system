@@ -6,9 +6,9 @@ import { useFpsProbe } from '../lib/perf';
 import { GameAudio, isSingleStep } from '../lib/gameAudio';
 import {
   GAME_CHAT_MAX_CHARS,
-  GAME_DM_CUBE_ID,
   GAME_TV_TEXT_MAX_CHARS,
   GAME_TV_TYPE_MS,
+  type GameCell,
   type GameCubeId,
   type GameDir,
   type GamePlayerId,
@@ -36,6 +36,7 @@ const DENY_TEXT: Record<GameDenyReason, string> = {
   wall: 'Дальше пустота',
   occupied: 'Клетка занята',
   reserved: 'Это чужая точка возрождения',
+  gate: 'Порог закрыт барьером',
   spectator: 'Вы наблюдаете',
   'bad-message': 'Не понял команду',
 };
@@ -162,6 +163,7 @@ export const GamePage: React.FC = () => {
     players,
     clockOffset,
     shatter,
+    teleport,
     denied,
     tv,
     tvLook,
@@ -169,9 +171,8 @@ export const GamePage: React.FC = () => {
     tvVoice,
     sendMove,
     sendDmMove,
-    sendDmCubeClaim,
-    sendDmCubeRelease,
-    sendDmCubeMove,
+    sendDmTeleport,
+    sendDmKill,
     sendTvClaim,
     sendTvRelease,
     sendTvEmote,
@@ -202,30 +203,40 @@ export const GamePage: React.FC = () => {
   sendTvSayRef.current = sendTvSay;
   const sendSayRef = useRef(sendSay);
   sendSayRef.current = sendSay;
-  const sendDmCubeClickRef = useRef<() => void>(() => {});
-  const sendDmCubeMoveRef = useRef(sendDmCubeMove);
-  sendDmCubeMoveRef.current = sendDmCubeMove;
+  const sendDmTeleportRef = useRef(sendDmTeleport);
+  sendDmTeleportRef.current = sendDmTeleport;
+  const sendDmKillRef = useRef(sendDmKill);
+  sendDmKillRef.current = sendDmKill;
 
   // ---------------------------------------------------------- чат и телевизор
   // Телевизор слушается только под контролем мастера: выключенный в чат не
   // пускает — сначала ЛКМ по корпусу.
   const tvControlled = tv?.phase === 'on' || tv?.phase === 'waking';
 
-  // Кубик мастера: четвёртый куб во второй комнате. Пока мастер не вселился,
-  // он тусклый; вселился — горит, слушается WASD и говорит.
-  const dmCube = players.find((player) => player.dmCube);
-  const dmCubeControlled = dmCube?.controlled === true;
-  const dmCubeRef = useRef(false);
-  dmCubeRef.current = dmCubeControlled;
+  /*
+   * Панель мастера у кубика: клик по кубу игрока — выбор, справа по центру
+   * появляются «Телепорт» и «Убить». Перенос выбирает клетку на карте.
+   */
+  const [selectedCube, setSelectedCube] = useState<GameCubeId | null>(null);
+  const [teleportMode, setTeleportMode] = useState(false);
+  const selectedCubeRef = useRef<GameCubeId | null>(null);
+  selectedCubeRef.current = selectedCube;
+  const teleportModeRef = useRef(false);
+  teleportModeRef.current = teleportMode;
 
-  const [inputMode, setInputMode] = useState<'off' | 'tv' | 'player' | 'cube'>('off');
+  const clearCubeSelection = useCallback(() => {
+    setTeleportMode(false);
+    setSelectedCube(null);
+  }, []);
+
+  const [inputMode, setInputMode] = useState<'off' | 'tv' | 'player'>('off');
   const [draft, setDraft] = useState('');
   const [, setPaintTick] = useState(0);
   const draftRef = useRef('');
   const colorsRef = useRef<string[]>([]);
   const activeColorRef = useRef<string>(TV_TEXT_COLORS[0]);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const inputModeRef = useRef<'off' | 'tv' | 'player' | 'cube'>('off');
+  const inputModeRef = useRef<'off' | 'tv' | 'player'>('off');
   inputModeRef.current = inputMode;
   const tvControlledRef = useRef(false);
   tvControlledRef.current = tvControlled;
@@ -244,14 +255,13 @@ export const GamePage: React.FC = () => {
 
   const openInput = useCallback(() => {
     if (inputModeRef.current !== 'off') return;
-    // Мастер говорит либо голосом телевизора, либо от лица своего кубика —
-    // но только когда в кого-то из них вселился.
-    if (isDm && !dmCubeRef.current && !tvControlledRef.current) return;
+    // Мастер говорит голосом телевизора — только под его контролем.
+    if (isDm && !tvControlledRef.current) return;
     draftRef.current = '';
     colorsRef.current = [];
     activeColorRef.current = TV_TEXT_COLORS[0];
     setDraft('');
-    setInputMode(isDm ? (dmCubeRef.current ? 'cube' : 'tv') : 'player');
+    setInputMode(isDm ? 'tv' : 'player');
   }, [isDm]);
 
   /** Куски текста для сервера: одинаковые соседние цвета склеиваются в один. */
@@ -277,7 +287,6 @@ export const GamePage: React.FC = () => {
       closeInput();
       return;
     }
-    // Кубик мастера говорит как игрок: одна строка, без покраски.
     if (mode === 'tv') sendTvSayRef.current(buildRuns());
     else sendSayRef.current(raw.trim());
     closeInput();
@@ -360,18 +369,29 @@ export const GamePage: React.FC = () => {
     rendererRef.current?.setTv(tv ?? null);
   }, [tv]);
 
-  // Вселился в кубик — камера едет за ним, как у игрока.
+  // Выбранный куб и режим телепорта — это состояние движка, не React-рендера.
   useEffect(() => {
-    rendererRef.current?.setPossessed(dmCubeControlled ? 'dm' : null);
-  }, [dmCubeControlled]);
+    rendererRef.current?.setSelectedCube(selectedCube);
+  }, [selectedCube]);
 
-  // Клик по кубику мастера: занять или отпустить (в ref — движок живёт один раз).
   useEffect(() => {
-    sendDmCubeClickRef.current = () => {
-      if (dmCubeRef.current) sendDmCubeRelease();
-      else sendDmCubeClaim();
-    };
-  }, [sendDmCubeClaim, sendDmCubeRelease]);
+    rendererRef.current?.setTeleportMode(teleportMode);
+  }, [teleportMode]);
+
+  // Сервер подтвердил перенос: кубик летит маленькой кометой на новую клетку,
+  // а панель закрывается — действие сделано.
+  useEffect(() => {
+    if (!teleport) return;
+    rendererRef.current?.triggerTeleport(teleport.payload);
+    clearCubeSelection();
+  }, [teleport, clearCubeSelection]);
+
+  // Кубик ушёл (или игрока нет) — панель закрываем, чтобы не жать в пустоту.
+  useEffect(() => {
+    if (selectedCube === null) return;
+    const view = players.find((player) => player.playerId === selectedCube);
+    if (!view || !view.online || view.present === false) clearCubeSelection();
+  }, [players, selectedCube, clearCubeSelection]);
 
   useEffect(() => {
     if (!tvLook) return;
@@ -407,8 +427,7 @@ export const GamePage: React.FC = () => {
   // Мастер отпустил контроль — строку ввода закрываем, чтобы не печатать в пустоту.
   useEffect(() => {
     if (inputMode === 'tv' && !tvControlled) closeInput();
-    if (inputMode === 'cube' && !dmCubeControlled) closeInput();
-  }, [inputMode, tvControlled, dmCubeControlled, closeInput]);
+  }, [inputMode, tvControlled, closeInput]);
 
   const exit = () => setActiveTab(isDm ? 'dm' : 'character');
 
@@ -427,8 +446,20 @@ export const GamePage: React.FC = () => {
       },
       // Мастер кликнул по корпусу — берём телевизор под контроль.
       onTvClick: () => sendTvClaimRef.current(),
-      // Мастер кликнул по своему кубику — вселяется или выходит.
-      onDmCubeClick: () => sendDmCubeClickRef.current(),
+      // Мастер кликнул по кубику игрока — панель действий справа.
+      onCubeClick: (playerId: GameCubeId) => {
+        setTeleportMode(false);
+        setSelectedCube((current) => (current === playerId ? null : playerId));
+      },
+      // Клик по допустимой клетке в режиме телепорта — перенос.
+      onTeleportTarget: (cell: GameCell) => {
+        const target = selectedCubeRef.current;
+        if (target === null) return;
+        setTeleportMode(false);
+        sendDmTeleportRef.current(target, cell);
+      },
+      // Клик мимо (или Esc) — из режима телепорта выходим, куб остаётся выбран.
+      onTeleportCancel: () => setTeleportMode(false),
       onTvLook: (x: number, y: number) => sendTvLookRef.current(x, y),
       // Писк голоса на каждой напечатанной букве: его слышат все, кто видит экран.
       onTvBeep: (index: number, emotion: GameTvEmotion) => audioRef.current?.playTvBeep(emotion, index),
@@ -544,8 +575,18 @@ export const GamePage: React.FC = () => {
         }
       }
 
+      // Esc первым делом снимает режим телепорта, потом выбор кубика,
+      // и только потом уводит из комнаты — чтобы не вылетать случайно.
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (teleportModeRef.current) {
+          setTeleportMode(false);
+          return;
+        }
+        if (selectedCubeRef.current !== null) {
+          clearCubeSelection();
+          return;
+        }
         setActiveTab(isDm ? 'dm' : 'character');
         return;
       }
@@ -554,17 +595,8 @@ export const GamePage: React.FC = () => {
         openInput();
         return;
       }
-      // Мастер вселился в кубик — тот слушается WASD и стрелок, как игрок.
-      if (isDm) {
-        if (!dmCubeRef.current || event.ctrlKey || event.metaKey || event.altKey) return;
-        const dmDir = stepByKey[event.code] ?? stepByKey[event.key];
-        if (dmDir) {
-          event.preventDefault();
-          sendDmCubeMoveRef.current(dmDir);
-        }
-        return;
-      }
-      // У мастера вне кубика ход только мышью: клавиши ему ничего не двигают.
+      // У мастера ход только мышью: клавиши ему ничего не двигают.
+      if (isDm) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       const dir = stepByKey[event.code] ?? stepByKey[event.key];
       if (dir) {
@@ -579,7 +611,7 @@ export const GamePage: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [isDm, setActiveTab, openInput, closeInput]);
+  }, [isDm, setActiveTab, openInput, closeInput, clearCubeSelection]);
 
   return (
     <div className="fixed inset-0 z-[120] bg-black select-none overflow-hidden">
@@ -618,7 +650,7 @@ export const GamePage: React.FC = () => {
         <div className="absolute left-6 top-1/2 z-20 w-[min(46vw,440px)] -translate-y-1/2">
           <div className="mb-2 flex items-baseline justify-between text-[9px] uppercase tracking-[0.34em] text-white/30">
             <span>{inputMode === 'tv' ? 'голос' : 'сказать'}</span>
-            {(inputMode === 'player' || inputMode === 'cube') && (
+            {inputMode === 'player' && (
               <span className="tracking-[0.18em] text-white/25">
                 {draft.length} / {PLAYER_CHAT_MAX_CHARS}
               </span>
@@ -746,25 +778,71 @@ export const GamePage: React.FC = () => {
         </div>
       )}
 
-      {/* Панель кубика мастера: пока в него вселились — только крестик,
-          ни квадратов эмоций, ни подсказок. */}
-      {isDm && dmCubeControlled && (
-        <div className="absolute bottom-10 left-1/2 z-20 -translate-x-1/2 transition-all duration-300">
-          <div className="flex items-center border border-white/15 bg-black/70 p-1.5 backdrop-blur-sm">
+      {/* Панель мастера у кубика: справа по центру, ровно две плитки —
+          перенос на клетку и убийство разрядом. */}
+      {isDm && selectedCube !== null && (
+        <div className="absolute right-6 top-1/2 z-20 -translate-y-1/2 transition-all duration-300">
+          <div className="flex w-[148px] flex-col gap-1.5 border border-white/15 bg-black/70 p-1.5 backdrop-blur-sm">
+            <div className="flex items-center justify-between px-1 pb-0.5">
+              <span className="text-[9px] uppercase tracking-[0.28em] text-white/35">
+                кубик {selectedCube}
+              </span>
+              <span
+                className="h-2 w-2"
+                style={{ background: players.find((player) => player.playerId === selectedCube)?.color ?? '#ffffff' }}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setTeleportMode((active) => !active)}
+              aria-pressed={teleportMode}
+              title="Перенести кубик на свободную клетку"
+              className={`flex h-11 items-center gap-2.5 border px-2.5 text-[10px] uppercase tracking-[0.2em] transition-all duration-200 ${
+                teleportMode
+                  ? 'border-white bg-white text-black'
+                  : 'border-white/20 text-white/60 hover:border-white/60 hover:text-white'
+              }`}
+            >
+              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round">
+                <circle cx="10" cy="10" r="2.4" />
+                <path d="M10 2.5v3.2M10 14.3v3.2M2.5 10h3.2M14.3 10h3.2" />
+              </svg>
+              Телепорт
+            </button>
+
             <button
               type="button"
               onClick={() => {
-                closeInput();
-                sendDmCubeRelease();
+                const target = selectedCube;
+                if (target === null) return;
+                clearCubeSelection();
+                sendDmKillRef.current(target);
               }}
-              title="Выйти из кубика"
-              aria-label="Выйти из кубика"
-              className="flex h-11 w-11 items-center justify-center border border-white/20 text-white/55 transition-all duration-200 hover:border-white/60 hover:text-white"
+              title="Убить кубик разрядом — он вернётся на точку возрождения"
+              className="flex h-11 items-center gap-2.5 border border-white/20 px-2.5 text-[10px] uppercase tracking-[0.2em] text-white/60 transition-all duration-200 hover:border-white/60 hover:text-white"
             >
-              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round">
+              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinejoin="round">
+                <path d="M11.4 2.5 4.6 11h4.1l-1.3 6.5 7-8.7h-4.2z" />
+              </svg>
+              Убить
+            </button>
+
+            <button
+              type="button"
+              onClick={clearCubeSelection}
+              title="Закрыть (Esc)"
+              aria-label="Закрыть панель"
+              className="flex h-7 items-center justify-center border border-white/10 text-white/30 transition-all duration-200 hover:border-white/40 hover:text-white"
+            >
+              <svg viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round">
                 <path d="M5 5 L15 15 M15 5 L5 15" />
               </svg>
             </button>
+
+            <div className="px-1 pt-0.5 text-[8px] leading-relaxed uppercase tracking-[0.16em] text-white/25">
+              {teleportMode ? 'выберите клетку' : 'Esc — снять выбор'}
+            </div>
           </div>
         </div>
       )}

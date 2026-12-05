@@ -3,11 +3,13 @@
  *
  * Запуск: node scripts/test-possession.mjs
  *
- * Что проверяется:
- *  1. Взятие контроля над кубиком мастера запускает ровно один эффект.
+ * Кубика мастера больше нет — единственный предмет под контролем это
+ * телевизор. Что проверяется:
+ *  1. Пробуждение телевизора запускает ровно один эффект размером с корпус.
  *  2. Отпускание контроля НЕ запускает никакого эффекта (никакого «тока»).
  *  3. Эффект действительно рисуется (в кадре есть обводки и градиенты).
  *  4. Через POSSESSION_MS эффект убирается из очереди и кадр снова спокойный.
+ *  5. Повторный захват того же предмета не даёт прыжка тока «из ниоткуда».
  *
  * Рендерер собирается esbuild'ом и работает на «считающем» 2D-контексте:
  * растеризация не нужна, важен сам факт вызовов.
@@ -105,24 +107,39 @@ try {
     return paintOriginal(...callArgs);
   };
 
-  const players = (controlled) => [
+  const players = () => [
     { key: 'p1', playerId: 1, cell: { x: 2, y: 2 }, color: '#67e8f9', online: true, present: true, readyAt: 0 },
-    { key: 'dm', playerId: 0, cell: { x: 12, y: 0 }, color: '#f3c08a', online: true, present: true, readyAt: 0, dmCube: true, controlled },
+    { key: 'p2', playerId: 2, cell: { x: 2, y: 3 }, color: '#f3c08a', online: true, present: true, readyAt: 0 },
   ];
 
-  // 1. Свободный кубик: эффекта нет.
+  const tvState = (phase) => ({
+    phase,
+    phaseAt: Date.now(),
+    emotion: 'natural',
+    look: { x: 0, y: 0 },
+    message: null,
+    transitionMs: 900,
+  });
+
+  // 1. Телевизор спит: эффекта нет.
   renderer.start();
-  renderer.setPlayers(players(false));
+  renderer.setPlayers(players());
+  renderer.setTv(tvState('off'));
   const now0 = 1000;
   renderer.render(1, now0);
-  check('свободный кубик: эффекта нет', renderer.possessions.length === 0, `bursts=${renderer.possessions.length}`);
+  check('выключенный телевизор: эффекта нет', renderer.possessions.length === 0, `bursts=${renderer.possessions.length}`);
 
   // 2. Взяли контроль — ровно один эффект.
-  renderer.setPlayers(players(true));
+  renderer.setTv(tvState('waking'));
   check('вселение: ровно один эффект', renderer.possessions.length === 1, `bursts=${renderer.possessions.length}`);
+  const burst = renderer.possessions[0];
+  check(
+    'эффект размером с корпус',
+    burst.size.w > 1.5 && burst.size.h > 0.8 && burst.size.w > burst.size.h * 1.5,
+    `size=${burst.size.w}x${burst.size.h}`
+  );
 
   // 3. Эффект рисуется: середина вспышки даёт много обводок.
-  const burst = renderer.possessions[0];
   burst.startedAt = now0 - 450;
   counters.clear();
   painted = 0;
@@ -132,65 +149,31 @@ try {
   check('эффект рисуется', painted === 1 && strokes > 40, `painted=${painted} stroke=${strokes}`);
   check('эффект без размытий', (counters.get('set:filter') ?? 0) === 0 && (counters.get('set:shadowBlur') ?? 0) === 0);
 
-  // 4. Отпустили контроль — никакого тока. Кубик просто гаснет.
+  // 4. Отпустили контроль — никакого тока. Телевизор просто засыпает.
   renderer.possessions = [];
-  renderer.setPlayers(players(false));
+  renderer.setTv(tvState('sleeping'));
   check('отпускание контроля: эффекта нет', renderer.possessions.length === 0, `bursts=${renderer.possessions.length}`);
   painted = 0;
   for (let i = 0; i < 5; i += 1) renderer.render(2 + i * 0.016, now0 + 16 + i * 16);
   check('отпускание контроля: эффект не рисуется', painted === 0, `painted=${painted}`);
 
-  // 5. Переключение без отпускания: кубик → телевизор даёт прыжок тока.
+  // 5. Заснул и проснулся снова — без разряда «из ниоткуда» между предметами.
   renderer.possessions = [];
-  renderer.setPlayers(players(true));
-  const cubeBurst = renderer.possessions[renderer.possessions.length - 1];
-  check(
-    'кубик: эффект размером с кубик',
-    Math.abs(cubeBurst.size.w - 0.666) < 0.001 && Math.abs(cubeBurst.size.h - 0.666) < 0.001,
-    `size=${cubeBurst.size.w}x${cubeBurst.size.h}`
-  );
-  const linksBefore = renderer.possessionLinks.length;
-  const tvState = (phase) => ({
-    phase,
-    phaseAt: Date.now(),
-    emotion: 'natural',
-    look: { x: 0, y: 0 },
-    message: null,
-    transitionMs: 900,
-  });
-  renderer.setTv(tvState('waking'));
-  const tvBurst = renderer.possessions[renderer.possessions.length - 1];
-  check('телевизор: своё вселение', tvBurst !== cubeBurst, 'нового эффекта нет');
-  check(
-    'телевизор: эффект размером с корпус',
-    tvBurst.size.w > 1.5 && tvBurst.size.h > 0.8 && tvBurst.size.w > tvBurst.size.h * 1.5,
-    `size=${tvBurst.size.w}x${tvBurst.size.h}`
-  );
-  check(
-    'переключение кубик → телевизор: прыжок тока',
-    renderer.possessionLinks.length === linksBefore + 1,
-    `links=${renderer.possessionLinks.length}`
-  );
-  const link = renderer.possessionLinks[renderer.possessionLinks.length - 1];
-  check(
-    'прыжок идёт от кубика к телевизору',
-    link.x1 > link.x2 && link.y1 > link.y2,
-    `from=${link.x1},${link.y1} to=${link.x2},${link.y2}`
-  );
-
-  // 6. Телевизор заснул и проснулся снова — без разряда «из ниоткуда».
   renderer.possessionLinks = [];
-  renderer.setTv(tvState('sleeping'));
   renderer.setTv(tvState('off'));
   renderer.setTv(tvState('waking'));
-  check('повторный захват того же предмета: без прыжка', renderer.possessionLinks.length === 0, `links=${renderer.possessionLinks.length}`);
+  check('повторный захват: новое вселение', renderer.possessions.length === 1, `bursts=${renderer.possessions.length}`);
+  check(
+    'повторный захват того же предмета: без прыжка',
+    renderer.possessionLinks.length === 0,
+    `links=${renderer.possessionLinks.length}`
+  );
 
-  // 7. Повторное вселение снова работает, а по истечении POSSESSION_MS гаснет.
+  // 6. По истечении POSSESSION_MS эффект гаснет.
   renderer.possessions = [];
-  renderer.setPlayers(players(false));
-  check('отпустили перед повторным вселением: тишина', renderer.possessions.length === 0, `bursts=${renderer.possessions.length}`);
-  renderer.setPlayers(players(true));
-  check('повторное вселение снова работает', renderer.possessions.length === 1, `bursts=${renderer.possessions.length}`);
+  renderer.setTv(tvState('off'));
+  renderer.setTv(tvState('waking'));
+  check('вселение после паузы снова работает', renderer.possessions.length === 1, `bursts=${renderer.possessions.length}`);
   const again = renderer.possessions[0];
   again.startedAt = now0;
   renderer.render(3, now0 + 1200);

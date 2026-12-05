@@ -5,7 +5,7 @@ export type GameRole = 'dm' | 'player';
 
 /** Публичное состояние кубика. */
 export interface GamePlayerState {
-  /** Стабильный ключ: `p1`…`p3` у игроков, `dm` у кубика мастера. */
+  /** Стабильный ключ кубика: `p1`…`p3` — ровно по номеру игрока. */
   key: string;
   playerId: GameCubeId;
   /** Цвет системы игрока (акцент его темы). */
@@ -25,13 +25,6 @@ export interface GamePlayerState {
    * на карту, а кто просто держит сокет.
    */
   present: boolean;
-  /**
-   * Кубик мастера: пока мастер не вселился, он тусклый; вселился — горит и
-   * слушается WASD. У кубиков игроков поля нет.
-   */
-  dmCube?: boolean;
-  /** Вселился ли мастер в этот кубик прямо сейчас (только для `dmCube`). */
-  controlled?: boolean;
 }
 
 /**
@@ -95,7 +88,6 @@ export interface GameTvState {
 /** Сообщение игрока над головой. */
 export interface GameChatEntry {
   id: number;
-  /** `0` — реплика кубика мастера (он говорит, пока в него вселились). */
   playerId: GameCubeId;
   color: string;
   runs: GameTextRun[];
@@ -121,14 +113,38 @@ export interface GameSnapshotPayload {
 export interface GameShatterPayload {
   playerId: GameCubeId;
   color: string;
-  /** Точка на барьере, где рассыпался кубик. */
+  /**
+   * Где кубик погиб: точка на барьере (шаг в стекло) или центр его собственной
+   * клетки (разряд мастера).
+   */
   at: { x: number; y: number };
   /** Куда вернулся игрок. */
   respawn: GameCell;
+  /**
+   * `barrier` — кубик въезжает в стекло и рассыпается (умолчание),
+   * `lightning` — мастер убивает кубик разрядом на месте.
+   */
+  kind?: 'barrier' | 'lightning';
   serverNow: number;
 }
 
-export type GameDenyReason = 'cooldown' | 'wall' | 'occupied' | 'reserved' | 'spectator' | 'bad-message';
+/** Мастер перенёс кубик: откуда и куда — чтобы все увидели полёт кометы. */
+export interface GameTeleportPayload {
+  playerId: GameCubeId;
+  color: string;
+  from: GameCell;
+  to: GameCell;
+  serverNow: number;
+}
+
+export type GameDenyReason =
+  | 'cooldown'
+  | 'wall'
+  | 'occupied'
+  | 'reserved'
+  | 'gate'
+  | 'spectator'
+  | 'bad-message';
 
 export type GameClientMessage =
   | { type: 'hello' }
@@ -136,17 +152,12 @@ export type GameClientMessage =
   /** Вкладка игрока видима/скрыта — для «кто сейчас в комнате». */
   | { type: 'presence'; payload: { visible: boolean } }
   | { type: 'move'; payload: { dir: GameDir } }
-  /**
-   * Мастер двигает кубик: без кулдауна, но по тем же правилам клеток.
-   * `playerId: 0` — кубик мастера (пока в него не вселились, он ходит свободно).
-   */
+  /** Мастер двигает кубик: без кулдауна, но по тем же правилам клеток. */
   | { type: 'dm-move'; payload: { playerId: GameCubeId; dir: GameDir } }
-  /** Мастер вселяется в свой кубик: тот загорается, камера едет за ним. */
-  | { type: 'dm-cube-claim' }
-  /** Вышел из кубика: он гаснет и снова просто стоит на карте. */
-  | { type: 'dm-cube-release' }
-  /** Шаг кубика мастера под контролем: обычный кулдаун, как у игрока. */
-  | { type: 'dm-cube-move'; payload: { dir: GameDir } }
+  /** Мастер переносит кубик в клетку, куда кликнул (правила проверяет сервер). */
+  | { type: 'dm-teleport'; payload: { playerId: GameCubeId; cell: GameCell } }
+  /** Мастер убивает кубик разрядом: тот рассыпается и возвращается на спавн. */
+  | { type: 'dm-kill'; payload: { playerId: GameCubeId } }
   /** Мастер берёт телевизор под контроль (клик по корпусу). */
   | { type: 'tv-claim' }
   /** Мастер отпускает контроль — телевизор засыпает в белый шум. */
@@ -165,6 +176,8 @@ export type GameServerMessage =
   | { type: 'players'; payload: GameSnapshotPayload }
   | { type: 'clock'; payload: { now: number } }
   | { type: 'shatter'; payload: GameShatterPayload }
+  /** Кубик перенесён мастером — все видят, как комета летит к новой клетке. */
+  | { type: 'teleport'; payload: GameTeleportPayload }
   | { type: 'denied'; payload: { reason: GameDenyReason; retryAt?: number } }
   | { type: 'pong'; payload: { now: number } }
   /** Телевизор заговорил — тем, кто его видит (мастеру и жителям комнаты). */

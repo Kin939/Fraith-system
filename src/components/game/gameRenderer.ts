@@ -2,7 +2,6 @@ import {
   GAME_BARRIER_X,
   GAME_CHAT_MS,
   GAME_DIRS,
-  GAME_DM_CUBE_ID,
   GAME_GATE_CELL,
   GAME_PLATE_IDS,
   GAME_PLATES,
@@ -18,11 +17,10 @@ import {
   GAME_TV_WAKE_MS,
   GAME_VISION_RADIUS,
   GAME_WORLD,
-  GAME_DM_CUBE_COLOR,
-  GAME_DM_CUBE_SPAWN,
   cellCenter,
   cubeKeyOf,
   evaluateStep,
+  evaluateTeleport,
   gameCellKey,
   isCorridorCell,
   isGateOpen,
@@ -44,6 +42,7 @@ import type {
   GameTextRun,
   GameTvEmotion,
   GameTvMessage,
+  GameTeleportPayload,
   GameTvPhase,
   GameTvState,
 } from '../../lib/gameProtocol';
@@ -66,8 +65,6 @@ export { setTvImageFactory } from './tvView';
  * свободная, двигается перетаскиванием ЛКМ.
  */
 
-/** Насколько тусклый кубик мастера, пока в него не вселились (0…1). */
-const DM_CUBE_DIM = 0.62;
 /** Сколько живёт электричество вселения. */
 const POSSESSION_MS = 1100;
 /**
@@ -87,8 +84,12 @@ export interface GameRendererOptions {
   onMove: (dir: GameDir, playerId?: GameCubeId) => void;
   /** Мастер кликнул по корпусу телевизора — берёт его под контроль. */
   onTvClick?: () => void;
-  /** Мастер кликнул по своему кубику — вселяется в него (или выходит). */
-  onDmCubeClick?: () => void;
+  /** Мастер кликнул по кубику игрока — выбрать его для действий. */
+  onCubeClick?: (playerId: GameCubeId) => void;
+  /** Мастер в режиме телепорта кликнул по допустимой клетке. */
+  onTeleportTarget?: (cell: GameCell) => void;
+  /** Клик мимо допустимой клетки (или Esc) — выйти из режима телепорта. */
+  onTeleportCancel?: () => void;
   /** Куда смотрит мастер: нормированный вектор от центра корпуса (для сервера). */
   onTvLook?: (x: number, y: number) => void;
   /** Очередная буква голоса телевизора — озвучка у всех, кто видит экран. */
@@ -123,10 +124,6 @@ interface PlayerView {
   present: boolean;
   /** 0 — куб «горит», 1 — погас (игрока нет). Плавно догоняет `present`. */
   dim: number;
-  /** Кубик мастера: тусклый, пока в него не вселились. */
-  dmCube?: boolean;
-  /** Вселился ли мастер прямо сейчас — от этого зажигается куб. */
-  controlled?: boolean;
   /** Время «материализации» после рассыпания. */
   appearAt: number;
 }
@@ -151,9 +148,21 @@ interface Shard {
  *  3. маленький вращающийся куб с кометным хвостом летит дугой к спавну.
  * Полёт сервер уже отработал — здесь только представление.
  */
-interface DeathAnim {
-  key: string;
+/** Общая форма «кометы»: маленький куб летит дугой от точки `at` к `respawn`. */
+interface CometPath {
   color: string;
+  startedAt: number;
+  at: { x: number; y: number };
+  respawn: { x: number; y: number };
+}
+
+interface DeathAnim extends CometPath {
+  key: string;
+  /**
+   * `barrier` — кубик въезжает в стекло; `lightning` — мастер убил его
+   * разрядом на месте, и кубик стоит, пока в него бьёт ток.
+   */
+  kind: 'barrier' | 'lightning';
   /** Когда начался такт (performance.now). */
   startedAt: number;
   /** Откуда куб поехал в стекло (его центр в момент смерти). */
@@ -165,6 +174,12 @@ interface DeathAnim {
   /** Случайный наклон надписи — каждое падение своё. */
   tilt: number;
   burst: boolean;
+  landed: boolean;
+}
+
+/** Перенос кубика мастером: маленький куб летит с хвостом — как возврат после смерти. */
+interface FlightAnim extends CometPath {
+  key: string;
   landed: boolean;
 }
 
@@ -187,6 +202,17 @@ const DEATH_GAP_MS = 90;
 const DEATH_COMET_MS = 820;
 const DEATH_TOTAL_MS = DEATH_ENTER_MS + DEATH_GAP_MS + DEATH_COMET_MS;
 const DEATH_TEXT_MS = 3100;
+/** Перенос мастером: короткий разбег, полёт и приземление. */
+const FLIGHT_MS = 620;
+/** Разряд молнии мастера живёт столько же, сколько вход кубика в барьер. */
+const LIGHTNING_MS = 460;
+
+/**
+ * Момент, когда кубик исчезает: у барьера он доезжает до стекла за
+ * `DEATH_ENTER_MS`, у разряда — вспыхивает раньше, как только бьёт ток.
+ */
+const deathBurstAt = (death: { kind: 'barrier' | 'lightning' }): number =>
+  death.kind === 'lightning' ? LIGHTNING_MS * 0.45 : DEATH_ENTER_MS;
 /** Надпись печатается по букве: шаг между буквами. */
 const DEATH_TYPE_MS = 46;
 /** Две строки: в пустоте над коридором помещается только узкий столбец. */
@@ -212,7 +238,9 @@ export class GameRenderer {
   private readonly selfPlayerId: GamePlayerId | null;
   private readonly onMove: (dir: GameDir, playerId?: GameCubeId) => void;
   private readonly onTvClick?: () => void;
-  private readonly onDmCubeClick?: () => void;
+  private readonly onCubeClick?: (playerId: GameCubeId) => void;
+  private readonly onTeleportTarget?: (cell: GameCell) => void;
+  private readonly onTeleportCancel?: () => void;
   private readonly onTvLook?: (x: number, y: number) => void;
   private readonly onTvBeep?: (index: number, emotion: GameTvEmotion) => void;
 
@@ -264,13 +292,14 @@ export class GameRenderer {
   private possessionOwner: { x: number; y: number; color: string; active: boolean; changedAt: number } | null = null;
   /** Полотно разряда: маленький квадрат под эффект, собирается аддитивно. */
   private possessionCanvas: HTMLCanvasElement | null = null;
-  /**
-   * Когда кубик мастера должен «проснуться» после захвата. Ток входит в
-   * тёмный предмет, и только потом он загорается — в этом и весь кадр.
-   */
-  private cubeWakeAt = 0;
-  /** Кубик, в который вселился мастер: камера едет за ним. */
-  private possessedKey: string | null = null;
+  /** Кубик игрока, который мастер выбрал для действий (панель справа). */
+  private selectedCube: GameCubeId | null = null;
+  /** Режим телепорта: подсвечены клетки, куда можно перенести выбранный куб. */
+  private teleportMode = false;
+  /** Клетка под курсором в режиме телепорта — подсвечивается ярче. */
+  private hoverCell: GameCell | null = null;
+  /** Полёты кометой: перенос мастером (маленький куб с хвостом). */
+  private flights: FlightAnim[] = [];
   /** Открыт ли барьер (по плитам) и насколько он уже проявился: 1 — закрыт. */
   private gateOpen = false;
   private gateFade = 1;
@@ -347,7 +376,9 @@ export class GameRenderer {
     this.selfPlayerId = options.selfPlayerId;
     this.onMove = options.onMove;
     this.onTvClick = options.onTvClick;
-    this.onDmCubeClick = options.onDmCubeClick;
+    this.onCubeClick = options.onCubeClick;
+    this.onTeleportTarget = options.onTeleportTarget;
+    this.onTeleportCancel = options.onTeleportCancel;
     this.onTvLook = options.onTvLook;
     this.onTvBeep = options.onTvBeep;
     this.loadExplored();
@@ -413,23 +444,10 @@ export class GameRenderer {
           readyAt: player.readyAt,
           online: player.online,
           present: player.present !== false,
-          dim: player.dmCube ? (player.controlled ? 0 : DM_CUBE_DIM) : player.online && player.present !== false ? 0 : 1,
-          dmCube: player.dmCube === true,
-          controlled: player.controlled === true,
+          dim: player.online && player.present !== false ? 0 : 1,
           appearAt: performance.now(),
         });
         continue;
-      }
-
-      // Вселение мастера: ток втягивается в кубик. Отпускание контроля — без
-      // эффекта: кубик просто гаснет обратно в «спящий», лишней вспышки нет.
-      if (player.dmCube && player.controlled === true && !existing.controlled) {
-        this.spawnPossession(existing.x, existing.y, player.color, POSSESSION_CUBE_SIZE);
-        // Кубик остаётся тёмным, пока в него не войдёт ток.
-        this.cubeWakeAt = performance.now() + 120;
-      }
-      if (player.dmCube && player.controlled !== true && existing.controlled) {
-        this.releasePossessionOwner(existing.x, existing.y);
       }
 
       existing.color = player.color;
@@ -437,8 +455,6 @@ export class GameRenderer {
       existing.readyAt = player.readyAt;
       existing.online = player.online;
       existing.present = player.present !== false;
-      existing.dmCube = player.dmCube === true;
-      existing.controlled = player.controlled === true;
       existing.targetX = target.x;
       existing.targetY = target.y;
 
@@ -477,14 +493,6 @@ export class GameRenderer {
         h: GAME_TV_RECT.h,
       });
     }
-  }
-
-  /**
-   * Кубик, в который вселился мастер: камера едет за ним, как у игрока.
-   * `null` — свободный вид и перетаскивание мышью.
-   */
-  setPossessed(key: string | null): void {
-    this.possessedKey = key;
   }
 
   /** Взгляд пришёл от сервера (сокет) — ведём глаза плавно, без рывков. */
@@ -754,13 +762,33 @@ export class GameRenderer {
     };
   }
 
-  /** Попал ли клик в корпус (только мастер — ему и брать контроль). */
-  /** Клик по кубику мастера: попадание в его клетку (с небольшим запасом). */
-  private dmCubeHitTest(px: number, py: number): boolean {
-    const view = this.views.get(cubeKeyOf(GAME_DM_CUBE_ID));
-    if (!view) return false;
-    const radius = this.cell * this.zoom * 0.45;
-    return Math.hypot(this.screenX(view.x) - px, this.screenY(view.y) - py) <= radius;
+  /**
+   * Клик по кубику игрока: попадание считаем по экранному радиусу куба с
+   * небольшим запасом. Возвращает кубик, по которому попали, если он есть.
+   */
+  private cubeHitTest(px: number, py: number): GameCubeId | null {
+    const radius = this.cell * this.zoom * 0.5;
+    let best: GameCubeId | null = null;
+    let bestDist = Infinity;
+    for (const view of this.views.values()) {
+      if (!view.online || !view.present) continue;
+      const dist = Math.hypot(this.screenX(view.x) - px, this.screenY(view.y) - py);
+      if (dist <= radius && dist < bestDist) {
+        best = view.playerId;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  /** Клетка карты под экранной точкой (для телепорта мастером). */
+  private cellAt(px: number, py: number): GameCell | null {
+    const scale = this.cell * this.zoom;
+    if (scale <= 0) return null;
+    const x = Math.floor((px - this.width / 2) / scale + this.camera.x);
+    const y = Math.floor((py - this.height / 2) / scale + this.camera.y);
+    if (x < GAME_WORLD.minX || x > GAME_WORLD.maxX || y < GAME_WORLD.minY || y > GAME_WORLD.maxY) return null;
+    return { x, y };
   }
 
   private tvHitTest(px: number, py: number): boolean {
@@ -796,6 +824,7 @@ export class GameRenderer {
     const key = cubeKeyOf(payload.playerId);
     const view = this.views.get(key);
     const now = performance.now();
+    const kind = payload.kind === 'lightning' ? 'lightning' : 'barrier';
 
     const previous = this.deaths.get(key);
     // Кубик умирает, шагнув в барьер из соседней клетки, — это и есть его
@@ -804,7 +833,10 @@ export class GameRenderer {
     // получался кубик, уезжающий в стену из собственной точки возрождения.
     const approach = { x: payload.at.x - 1, y: payload.at.y };
     let from: { x: number; y: number };
-    if (previous && now - previous.startedAt < DEATH_TOTAL_MS) {
+    if (kind === 'lightning') {
+      // Разряд бьёт в кубик на его клетке — он не едет никуда до вспышки.
+      from = { x: payload.at.x, y: payload.at.y };
+    } else if (previous && now - previous.startedAt < DEATH_TOTAL_MS) {
       from = { x: previous.at.x, y: previous.at.y };
     } else if (view && Math.hypot(view.x - payload.at.x, view.y - payload.at.y) <= 1.6) {
       from = { x: view.x, y: view.y };
@@ -820,9 +852,207 @@ export class GameRenderer {
       at: { x: payload.at.x, y: payload.at.y },
       respawn: cellCenter(payload.respawn),
       tilt: (Math.random() < 0.5 ? -1 : 1) * (0.06 + Math.random() * 0.13),
+      kind,
       burst: false,
       landed: false,
     });
+  }
+
+  // -------------------------------------------------------- панель мастера
+
+  /** Мастер выбрал кубик игрока (панель действий). `null` — снять выделение. */
+  setSelectedCube(playerId: GameCubeId | null): void {
+    this.selectedCube = playerId;
+    if (!playerId) this.teleportMode = false;
+    this.hoverCell = null;
+  }
+
+  /** Режим телепорта: подсвечиваем клетки, куда перенос разрешён. */
+  setTeleportMode(active: boolean): void {
+    this.teleportMode = active;
+    this.hoverCell = null;
+    if (this.canvas) this.canvas.style.cursor = active ? 'crosshair' : 'grab';
+  }
+
+  /**
+   * Перенос кубика мастером. Кубик не «прыгает» на месте: он становится
+   * маленькой кометой и летит из старой клетки в новую — тот же эффект, что
+   * при возврате после смерти.
+   */
+  triggerTeleport(payload: GameTeleportPayload): void {
+    const key = cubeKeyOf(payload.playerId);
+    const view = this.views.get(key);
+    const now = performance.now();
+    this.flights = this.flights.filter((flight) => flight.key !== key);
+    this.flights.push({
+      key,
+      color: payload.color || view?.color || '#ffffff',
+      startedAt: now,
+      at: { x: payload.from.x + 0.5, y: payload.from.y + 0.5 },
+      respawn: { x: payload.to.x + 0.5, y: payload.to.y + 0.5 },
+      landed: false,
+    });
+    if (view) {
+      // Пока куб летит кометой, обычную отрисовку куба придержим.
+      view.x = payload.from.x + 0.5;
+      view.y = payload.from.y + 0.5;
+      view.targetX = view.x;
+      view.targetY = view.y;
+    }
+    this.teleportMode = false;
+    this.hoverCell = null;
+  }
+
+  private flightFor(key: string): FlightAnim | undefined {
+    return this.flights.find((flight) => flight.key === key);
+  }
+
+  private advanceFlights(now: number): void {
+    for (const flight of this.flights) {
+      if (flight.landed) continue;
+      if (now - flight.startedAt < FLIGHT_MS) continue;
+      flight.landed = true;
+      const view = this.views.get(flight.key);
+      if (view) {
+        view.x = flight.respawn.x;
+        view.y = flight.respawn.y;
+        view.targetX = flight.respawn.x;
+        view.targetY = flight.respawn.y;
+        view.appearAt = now - 300;
+      }
+    }
+    this.flights = this.flights.filter((flight) => now - flight.startedAt < FLIGHT_MS + 260);
+  }
+
+  /** Кометы переноса: рисуем тем же хвостом, что и возврат после смерти. */
+  private drawFlights(now: number): void {
+    if (this.flights.length === 0) return;
+    const ctx = this.ctx;
+    const cellPx = this.cell * this.zoom;
+
+    for (const flight of this.flights) {
+      const raw = clamp((now - flight.startedAt) / FLIGHT_MS, 0, 1);
+      if (raw >= 1) continue;
+      const u = 1 - Math.pow(1 - raw, 1.7);
+
+      ctx.save();
+      this.drawCometTail(flight, u, cellPx);
+
+      const head = this.cometPoint(flight, u);
+      const hx = this.screenX(head.x);
+      const hy = this.screenY(head.y);
+      const size = cellPx * 0.22 * (1 - 0.16 * raw);
+
+      const halo = ctx.createRadialGradient(hx, hy, 0, hx, hy, size * 2.2);
+      halo.addColorStop(0, this.withAlpha(flight.color, 0.45));
+      halo.addColorStop(0.45, this.withAlpha(flight.color, 0.16));
+      halo.addColorStop(1, this.withAlpha(flight.color, 0));
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(hx, hy, size * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.translate(hx, hy);
+      ctx.rotate((now - flight.startedAt) * 0.011);
+      ctx.shadowColor = this.withAlpha(flight.color, 0.95);
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = flight.color;
+      ctx.fillRect(-size / 2, -size / 2, size, size);
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-size / 2, -size / 2, size, size);
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Клетки, куда мастер может перенести выбранный кубик. Считаем на клиенте,
+   * чтобы подсветить только разрешённые клетки; сервер всё равно проверит.
+   */
+  private teleportCandidates(): GameCell[] {
+    if (!this.teleportMode || this.selectedCube === null) return [];
+    const selfKey = cubeKeyOf(this.selectedCube);
+    const view = this.views.get(selfKey);
+    if (!view) return [];
+    const occupied = makeOccupancyCheck(
+      this.players.map((player) => ({ key: player.key, cell: player.cell })),
+      selfKey
+    );
+    const cells: GameCell[] = [];
+    // Границы мира дробные (сверху полоса под телевизор) — берём целые клетки.
+    const minX = Math.ceil(GAME_WORLD.minX);
+    const maxX = Math.floor(GAME_WORLD.maxX);
+    const minY = Math.ceil(GAME_WORLD.minY);
+    const maxY = Math.floor(GAME_WORLD.maxY);
+    for (let y = minY; y <= maxY; y += 1) {
+      for (let x = minX; x <= maxX; x += 1) {
+        const target = { x, y };
+        const outcome = evaluateTeleport(view.playerId, view.cell, target, occupied, this.gateOpen);
+        if (outcome.kind === 'ok') cells.push(target);
+      }
+    }
+    return cells;
+  }
+
+  /**
+   * Подсветка допустимых клеток телепорта. Не рамками по корпусу клетки —
+   * они спорят с сеткой: допустимая клетка получает едва заметную заливку и
+   * точку в центре, а клетка под курсором — белую рамку. Недопустимые клетки
+   * просто остаются пустыми, поэтому видно, куда можно, а куда нет.
+   */
+  private drawTeleportTargets(): void {
+    if (!this.teleportMode) return;
+    const cells = this.teleportCandidates();
+    if (cells.length === 0) return;
+    const ctx = this.ctx;
+    const cell = this.cell * this.zoom;
+    const selected = this.selectedCube === null ? null : this.views.get(cubeKeyOf(this.selectedCube));
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(150, 205, 255, 0.9)';
+    for (const target of cells) {
+      const sx = this.screenX(target.x);
+      const sy = this.screenY(target.y);
+      const hovered = this.hoverCell !== null && this.hoverCell.x === target.x && this.hoverCell.y === target.y;
+      ctx.globalAlpha = hovered ? 0.22 : 0.07;
+      ctx.fillRect(sx, sy, cell, cell);
+      ctx.globalAlpha = hovered ? 0.95 : 0.42;
+      const dot = Math.max(1.2, cell * (hovered ? 0.075 : 0.05));
+      ctx.beginPath();
+      ctx.arc(sx + cell / 2, sy + cell / 2, dot, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Клетка под курсором: чёткая белая рамка поверх заливки.
+    if (this.hoverCell) {
+      const hovered = cells.some((c) => c.x === this.hoverCell?.x && c.y === this.hoverCell?.y);
+      if (hovered) {
+        const hx = this.screenX(this.hoverCell.x);
+        const hy = this.screenY(this.hoverCell.y);
+        ctx.globalAlpha = 0.9;
+        ctx.strokeStyle = '#eaf7ff';
+        ctx.lineWidth = Math.max(1.4, cell * 0.045);
+        ctx.strokeRect(hx + 1, hy + 1, cell - 2, cell - 2);
+
+        // Тонкая наводка от выбранного кубика к цели — видно, кого ведут.
+        if (selected) {
+          ctx.globalAlpha = 0.35;
+          ctx.setLineDash([cell * 0.13, cell * 0.13]);
+          ctx.lineWidth = Math.max(1, cell * 0.035);
+          ctx.strokeStyle = '#dff4ff';
+          ctx.beginPath();
+          ctx.moveTo(this.screenX(selected.x), this.screenY(selected.y));
+          ctx.lineTo(hx + cell / 2, hy + cell / 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+
+    ctx.restore();
+    ctx.globalAlpha = 1;
   }
 
   /** Осколки в точке касания барьера. */
@@ -873,15 +1103,27 @@ export class GameRenderer {
 
     if (!this.isDm) return;
 
+    // Режим телепорта важнее всего остального: мастер уже выбрал кубик и
+    // целится клеткой, поэтому ни телевизор, ни камера тут не мешают.
+    if (this.teleportMode) {
+      const cell = this.cellAt(x, y);
+      const allowed =
+        cell !== null && this.teleportCandidates().some((c) => c.x === cell.x && c.y === cell.y);
+      if (cell && allowed) this.onTeleportTarget?.(cell);
+      else this.onTeleportCancel?.();
+      return;
+    }
+
     // Корпус телевизора: мастер берёт его под контроль. Камеру не тащим.
     if (this.tvHitTest(x, y)) {
       this.onTvClick?.();
       return;
     }
 
-    // Свой кубик: мастер вселяется в него (или выходит, если уже внутри).
-    if (this.dmCubeHitTest(x, y)) {
-      this.onDmCubeClick?.();
+    // Кубик игрока: мастер выбирает его и получает панель действий.
+    const cube = this.cubeHitTest(x, y);
+    if (cube !== null) {
+      this.onCubeClick?.(cube);
       return;
     }
 
@@ -899,9 +1141,17 @@ export class GameRenderer {
         const y = event.clientY - rect.top;
         const over =
           this.arrowHits.some((hit) => Math.hypot(hit.x - x, hit.y - y) <= hit.radius) ||
-          this.dmCubeHitTest(x, y);
+          this.cubeHitTest(x, y) !== null;
         this.tvHover = this.tvHitTest(x, y);
-        this.canvas.style.cursor = over || this.tvHover ? 'pointer' : 'grab';
+        if (this.teleportMode) {
+          const cell = this.cellAt(x, y);
+          this.hoverCell = cell;
+          const allowed =
+            cell !== null && this.teleportCandidates().some((c) => c.x === cell.x && c.y === cell.y);
+          this.canvas.style.cursor = allowed ? 'pointer' : 'not-allowed';
+        } else {
+          this.canvas.style.cursor = over || this.tvHover ? 'pointer' : 'grab';
+        }
         this.aimTv(x, y);
         return;
       }
@@ -1092,13 +1342,7 @@ export class GameRenderer {
 
     for (const view of this.views.values()) {
       // Гаснет и зажигается плавно: пропажа игрока не должна «щёлкать».
-      const away = view.dmCube
-        ? view.controlled
-          ? 0
-          : DM_CUBE_DIM
-        : view.online && view.present
-          ? 0
-          : 1;
+      const away = view.online && view.present ? 0 : 1;
       view.dim += (away - view.dim) * (1 - Math.pow(0.0009, dt));
 
       const death = this.deaths.get(view.key);
@@ -1111,17 +1355,12 @@ export class GameRenderer {
     }
 
     this.advanceDeaths(now);
+    this.advanceFlights(performance.now());
     this.updateFog();
     this.updateTv(dt, now);
 
     const me = this.selfView();
-    // Мастер вселился в кубик — камера идёт за ним, как за игроком.
-    const possessed = this.isDm && this.possessedKey ? this.views.get(this.possessedKey) : null;
-    if (possessed) {
-      this.camera.x += (possessed.x - this.camera.x) * (1 - Math.pow(0.0008, dt));
-      this.camera.y += (possessed.y - this.camera.y) * (1 - Math.pow(0.0008, dt));
-      this.cameraInitialised = true;
-    } else if (!this.isDm && me) {
+    if (!this.isDm && me) {
       this.camera.x += (me.x - this.camera.x) * (1 - Math.pow(0.0008, dt));
       this.camera.y += (me.y - this.camera.y) * (1 - Math.pow(0.0008, dt));
       this.cameraInitialised = true;
@@ -1228,6 +1467,12 @@ export class GameRenderer {
   /** Первый такт: куб с ускорением въезжает в плоскость барьера. */
   private applyDeathPosition(view: PlayerView, death: DeathAnim, now: number): void {
     const t = now - death.startedAt;
+    if (death.kind === 'lightning') {
+      // Разряд держит кубик на месте: он вспыхивает там, где стоял.
+      view.x = death.at.x;
+      view.y = death.at.y;
+      return;
+    }
     if (t < DEATH_ENTER_MS) {
       const k = Math.pow(clamp(t / DEATH_ENTER_MS, 0, 1), 2.1);
       view.x = death.from.x + (death.at.x - death.from.x) * k;
@@ -1243,13 +1488,17 @@ export class GameRenderer {
     for (const death of this.deaths.values()) {
       const t = now - death.startedAt;
 
-      if (!death.burst && t >= DEATH_ENTER_MS) {
+      if (!death.burst && t >= deathBurstAt(death)) {
         death.burst = true;
         this.spawnShards(death.at, death.color);
         this.flash = 1;
-        // Стекло получает разряд: дрожь по плоскости и красный налёт.
-        this.barrierTouchedAt = now;
-        this.barrierTouchY = death.at.y;
+        if (death.kind === 'barrier') {
+          // Стекло получает разряд: дрожь по плоскости и красный налёт.
+          this.barrierTouchedAt = now;
+          this.barrierTouchY = death.at.y;
+        } else {
+          this.barrierTouchedAt = 0;
+        }
       }
 
       if (!death.landed && t >= DEATH_TOTAL_MS) {
@@ -1281,9 +1530,12 @@ export class GameRenderer {
     this.drawGrid();
     this.drawSpawnPads();
     this.drawPlates(time);
+    this.drawTeleportTargets();
     this.drawComets(nowMs);
+    this.drawFlights(nowMs);
     this.drawShards();
     this.drawPlayers(time, nowMs);
+    this.drawLightning(nowMs);
     // Электричество вселения — сразу поверх кубика, под стрелки и туман:
     // это вспышка вокруг того, в кого только что вошёл мастер.
     this.drawPossessions(nowMs);
@@ -1455,15 +1707,12 @@ export class GameRenderer {
     const ctx = this.ctx;
     const cell = this.cell * this.zoom;
 
-    // Пятаки возрождения: три игрока и кубик мастера во второй комнате.
-    const pads: Array<{ cell: GameCell; key: string; fallback: string }> = [
-      ...GAME_PLAYER_IDS.map((pid) => ({
-        cell: GAME_SPAWNS[pid],
-        key: `p${pid}`,
-        fallback: '#7a8296',
-      })),
-      { cell: GAME_DM_CUBE_SPAWN, key: cubeKeyOf(GAME_DM_CUBE_ID), fallback: GAME_DM_CUBE_COLOR },
-    ];
+    // Пятаки возрождения: по одному на каждого игрока.
+    const pads: Array<{ cell: GameCell; key: string; fallback: string }> = GAME_PLAYER_IDS.map((pid) => ({
+      cell: GAME_SPAWNS[pid],
+      key: `p${pid}`,
+      fallback: '#7a8296',
+    }));
 
     for (const { cell: spawn, key, fallback } of pads) {
       const view = this.views.get(key);
@@ -2213,21 +2462,21 @@ export class GameRenderer {
   // -------------------------------------------------------------------- comet
 
   /** Точка на дуге полёта: квадратичная кривая от барьера к точке возрождения. */
-  private cometPoint(death: DeathAnim, u: number): { x: number; y: number } {
-    const dx = death.respawn.x - death.at.x;
-    const dy = death.respawn.y - death.at.y;
+  private cometPoint(path: CometPath, u: number): { x: number; y: number } {
+    const dx = path.respawn.x - path.at.x;
+    const dy = path.respawn.y - path.at.y;
     const len = Math.hypot(dx, dy) || 1;
     // Нормаль к маршруту, повёрнутая «вверх»: дуга уходит над комнатой.
     const nx = -dy / len;
     const ny = dx / len;
     const sign = ny > 0 ? -1 : 1;
     const lift = Math.min(2.6, Math.max(1.1, len * 0.34));
-    const cx = (death.at.x + death.respawn.x) / 2 + nx * lift * sign;
-    const cy = (death.at.y + death.respawn.y) / 2 + ny * lift * sign;
+    const cx = (path.at.x + path.respawn.x) / 2 + nx * lift * sign;
+    const cy = (path.at.y + path.respawn.y) / 2 + ny * lift * sign;
     const iu = 1 - u;
     return {
-      x: iu * iu * death.at.x + 2 * iu * u * cx + u * u * death.respawn.x,
-      y: iu * iu * death.at.y + 2 * iu * u * cy + u * u * death.respawn.y,
+      x: iu * iu * path.at.x + 2 * iu * u * cx + u * u * path.respawn.x,
+      y: iu * iu * path.at.y + 2 * iu * u * cy + u * u * path.respawn.y,
     };
   }
 
@@ -2236,7 +2485,7 @@ export class GameRenderer {
    * несколько слоёв с additive-смешиванием, ширина и прозрачность падают
    * от головы к кончику. Читается как полупрозрачный светящийся след.
    */
-  private drawCometTail(death: DeathAnim, u: number, cellPx: number): void {
+  private drawCometTail(path: CometPath, u: number, cellPx: number): void {
     const span = Math.min(u, 0.46);
     if (span <= 0.004) return;
 
@@ -2246,7 +2495,7 @@ export class GameRenderer {
     for (let i = 0; i <= steps; i += 1) {
       const k = i / steps;
       const at = clamp(u - span * (1 - k), 0, 1);
-      const point = this.cometPoint(death, at);
+      const point = this.cometPoint(path, at);
       points.push({ x: this.screenX(point.x), y: this.screenY(point.y), t: k });
     }
 
@@ -2256,10 +2505,10 @@ export class GameRenderer {
     ctx.lineJoin = 'round';
 
     const layers = [
-      { width: cellPx * 0.34, alpha: 0.03, color: death.color },
-      { width: cellPx * 0.19, alpha: 0.07, color: death.color },
-      { width: cellPx * 0.1, alpha: 0.13, color: this.mix(death.color, '#ffffff', 0.25) },
-      { width: cellPx * 0.042, alpha: 0.24, color: this.mix(death.color, '#ffffff', 0.7) },
+      { width: cellPx * 0.34, alpha: 0.03, color: path.color },
+      { width: cellPx * 0.19, alpha: 0.07, color: path.color },
+      { width: cellPx * 0.1, alpha: 0.13, color: this.mix(path.color, '#ffffff', 0.25) },
+      { width: cellPx * 0.042, alpha: 0.24, color: this.mix(path.color, '#ffffff', 0.7) },
     ];
 
     for (const layer of layers) {
@@ -2330,6 +2579,104 @@ export class GameRenderer {
     }
   }
 
+  /**
+   * Молния мастера: из темноты над кубиком бьёт рваный разряд, земля
+   * подсвечивается — и только потом кубик рассыпается и улетает на спавн.
+   */
+  private drawLightning(now: number): void {
+    if (this.deaths.size === 0) return;
+    const ctx = this.ctx;
+    const cellPx = this.cell * this.zoom;
+
+    for (const death of this.deaths.values()) {
+      if (death.kind !== 'lightning') continue;
+      const t = now - death.startedAt;
+      if (t < 0 || t > LIGHTNING_MS) continue;
+      const life = clamp(1 - t / LIGHTNING_MS, 0, 1);
+      const sx = this.screenX(death.at.x);
+      const sy = this.screenY(death.at.y);
+
+      // Накал: вспышка в первые ~90 мс, затем затухание.
+      const flare = clamp(t / 70, 0, 1) * life;
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.5 * flare;
+      const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, cellPx * 1.5);
+      glow.addColorStop(0, 'rgba(210, 240, 255, 0.85)');
+      glow.addColorStop(0.45, 'rgba(130, 195, 255, 0.28)');
+      glow.addColorStop(1, 'rgba(90, 150, 255, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(sx, sy, cellPx * 1.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Сам разряд: рваная ломаная сверху вниз, три слоя одной формы —
+      // широкое свечение, тело и белая жила. Форма пересобирается каждые
+      // 50 мс, поэтому молния дрожит, но не «плывёт».
+      const steps = 9;
+      const top = sy - cellPx * 3.2;
+      const seed = Math.floor(t / 50) * 7.31 + death.at.x * 3.7;
+      const rnd = (n: number): number => {
+        const v = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
+        return v - Math.floor(v);
+      };
+      const points: Array<{ x: number; y: number }> = [];
+      for (let i = 0; i <= steps; i += 1) {
+        const k = i / steps;
+        const wobble = (rnd(seed + i * 3.7) - 0.5) * cellPx * 0.34 * (0.3 + 0.7 * k);
+        points.push({ x: sx + wobble, y: top + (sy - top) * k });
+      }
+
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const layers = [
+        { width: cellPx * 0.16, alpha: 0.1, color: '#7fb8ff' },
+        { width: cellPx * 0.075, alpha: 0.35, color: '#cfe6ff' },
+        { width: cellPx * 0.032, alpha: 0.95, color: '#ffffff' },
+      ];
+      for (const layer of layers) {
+        ctx.globalAlpha = layer.alpha * flare;
+        ctx.strokeStyle = layer.color;
+        ctx.lineWidth = Math.max(0.8, layer.width);
+        ctx.beginPath();
+        ctx.moveTo(points[0].x, points[0].y);
+        for (let i = 1; i < points.length; i += 1) ctx.lineTo(points[i].x, points[i].y);
+        ctx.stroke();
+      }
+
+      // Пара коротких ответвлений — молния не выглядит одиночной палкой.
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(0.7, cellPx * 0.022);
+      for (let branch = 0; branch < 2; branch += 1) {
+        const from = points[4 + branch];
+        const sign = branch === 0 ? -1 : 1;
+        ctx.globalAlpha = (0.55 - branch * 0.2) * flare;
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(
+          from.x + sign * cellPx * (0.22 + rnd(seed + branch) * 0.2),
+          from.y + cellPx * (0.5 + rnd(seed + branch + 9) * 0.5)
+        );
+        ctx.stroke();
+      }
+
+      // Удар о пол: короткие лучи из точки попадания.
+      ctx.globalAlpha = 0.65 * flare;
+      ctx.strokeStyle = 'rgba(230, 245, 255, 0.9)';
+      ctx.lineWidth = Math.max(1, cellPx * 0.028);
+      const arm = cellPx * 0.5;
+      for (let i = 0; i < 6; i += 1) {
+        const angle = (Math.PI / 3) * i + 0.35;
+        ctx.beginPath();
+        ctx.moveTo(sx + Math.cos(angle) * arm * 0.35, sy + Math.sin(angle) * arm * 0.35);
+        ctx.lineTo(sx + Math.cos(angle) * arm, sy + Math.sin(angle) * arm);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   // ------------------------------------------------------------------- labels
 
   /**
@@ -2343,6 +2690,9 @@ export class GameRenderer {
     const cellPx = this.cell * this.zoom;
 
     for (const death of this.deaths.values()) {
+      // Надпись «Доступ заблокирован» — только про барьер: мастер убивает
+      // разрядом, и текст про стекло тут был бы враньём.
+      if (death.kind !== 'barrier') continue;
       const local = now - death.startedAt - DEATH_ENTER_MS;
       if (local < 0 || local > DEATH_TEXT_MS) continue;
 
@@ -2517,9 +2867,16 @@ export class GameRenderer {
     for (const view of this.views.values()) {
       // Между рассыпанием и приземлением куба нет — вместо него комета.
       const death = this.deaths.get(view.key);
-      if (death && nowMs - death.startedAt < DEATH_TOTAL_MS && nowMs - death.startedAt >= DEATH_ENTER_MS) {
+      if (
+        death &&
+        nowMs - death.startedAt < DEATH_TOTAL_MS &&
+        nowMs - death.startedAt >= deathBurstAt(death)
+      ) {
         continue;
       }
+      // Пока кубик летит кометой после переноса, обычный куб не рисуем.
+      const flight = this.flightFor(view.key);
+      if (flight && !flight.landed) continue;
 
       // Туман: чужой куб видно, только пока он в поле зрения; свой — всегда.
       const mine = view.playerId === this.selfPlayerId;
@@ -2537,17 +2894,8 @@ export class GameRenderer {
 
       // `dim`: 0 — хозяин в комнате, 1 — ушёл. Гасим и тело, и свечение, и блик:
       // цвет остаётся узнаваемым, но куб явно «спит».
-      // Захват: предмет wake'ается не мгновенно — сначала в него входит ток.
-      const wake =
-        view.dmCube && view.controlled ? clamp((nowMs - this.cubeWakeAt) / 190, 0, 1) : 1;
-      const dim = clamp(
-        view.dmCube && view.controlled ? Math.max(view.dim, DM_CUBE_DIM * (1 - wake)) : view.dim,
-        0,
-        1
-      );
-      // Кубик мастера вне контроля гасим мягче: он должен читаться как бледно-
-      // оранжевый даже «спящим», а не как серый камень.
-      const color = this.mix(view.color, '#08090d', dim * (view.dmCube ? 0.5 : 0.82));
+      const dim = clamp(view.dim, 0, 1);
+      const color = this.mix(view.color, '#08090d', dim * 0.82);
       ctx.save();
       ctx.globalAlpha = this.isDm || mine ? 1 : Math.max(0.2, visibility);
       ctx.translate(sx, sy);
@@ -2560,6 +2908,16 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(0, 0, size * 1.15, 0, Math.PI * 2);
       ctx.fill();
+
+      // Мастер выбрал этот куб — тонкое кольцо по корпусу, без заливки.
+      if (this.isDm && this.selectedCube === view.playerId) {
+        const pulse = 0.45 + 0.25 * Math.sin(time * 4.2);
+        ctx.strokeStyle = this.withAlpha('#ffffff', pulse);
+        ctx.lineWidth = Math.max(1.2, size * 0.055);
+        ctx.beginPath();
+        ctx.arc(0, 0, size * 0.86, 0, Math.PI * 2);
+        ctx.stroke();
+      }
 
       // Сам куб: строгий квадрат с острыми углами, верх светлее низа — объём.
       const body = ctx.createLinearGradient(-size / 2, -size / 2, size / 2, size / 2);
