@@ -46,7 +46,7 @@ import type {
   GameTvPhase,
   GameTvState,
 } from '../../lib/gameProtocol';
-import { drawTelevision } from './tvView';
+import { drawTelevision, preloadTvFaces } from './tvView';
 import {
   boltTree,
   clamp01,
@@ -420,6 +420,9 @@ export class GameRenderer {
   start(): void {
     if (this.running) return;
     this.running = true;
+    // Морда телевизора грузится сразу при входе в комнату, а не в момент
+    // пробуждения: иначе глаза и рот «дорисовываются» на глазах.
+    preloadTvFaces();
     this.resize();
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -891,14 +894,18 @@ export class GameRenderer {
     // «откуда». Позицию вида берём, только если она рядом с плоскостью:
     // иначе (гонка сообщений shatter/players успела отбросить куб на спавн)
     // получался кубик, уезжающий в стену из собственной точки возрождения.
-    const approach = { x: payload.at.x - 1, y: payload.at.y };
+    // У разряда `at` — клетка кубика, у барьера — точка на его плоскости.
+    // Приводим клетку к её центру: куб рисуется по центру клетки, и смерть
+    // должна совпадать с ним, иначе молния «съезжает» на полклетки.
+    const strikeAt = kind === 'lightning' ? cellCenter(payload.at) : { x: payload.at.x, y: payload.at.y };
+    const approach = { x: strikeAt.x - 1, y: strikeAt.y };
     let from: { x: number; y: number };
     if (kind === 'lightning') {
       // Разряд бьёт в кубик на его клетке — он не едет никуда до вспышки.
-      from = { x: payload.at.x, y: payload.at.y };
+      from = strikeAt;
     } else if (previous && now - previous.startedAt < DEATH_TOTAL_MS) {
       from = { x: previous.at.x, y: previous.at.y };
-    } else if (view && Math.hypot(view.x - payload.at.x, view.y - payload.at.y) <= 1.6) {
+    } else if (view && Math.hypot(view.x - strikeAt.x, view.y - strikeAt.y) <= 1.6) {
       from = { x: view.x, y: view.y };
     } else {
       from = approach;
@@ -909,7 +916,7 @@ export class GameRenderer {
       color: payload.color || '#ffffff',
       startedAt: now,
       from,
-      at: { x: payload.at.x, y: payload.at.y },
+      at: strikeAt,
       respawn: cellCenter(payload.respawn),
       tilt: (Math.random() < 0.5 ? -1 : 1) * (0.06 + Math.random() * 0.13),
       kind,
@@ -1128,23 +1135,27 @@ export class GameRenderer {
    * Часть летит быстро и далеко, часть — мелкая пыль, которая оседает рядом.
    */
   private spawnShards(at: { x: number; y: number }, color: string, spread = 1.1): void {
-    for (let i = 0; i < 78; i += 1) {
+    const count = 54;
+    for (let i = 0; i < count; i += 1) {
       const angle = Math.random() * Math.PI * 2;
-      const speed = 0.5 + Math.random() * 4.6;
-      const dust = i % 5 === 0;
-      const life = (dust ? 0.5 : 0.8) + Math.random() * 0.9;
+      // Осколки рождаются на оболочке куба, а не в его середине: иначе взрыв
+      // читается белым пятном, а не разлетающимся предметом.
+      const shell = 0.2 + Math.random() * 0.14;
+      const speed = (0.5 + Math.random() * 3.4) * spread;
+      const dust = i % 4 === 0;
+      const life = (dust ? 0.45 : 0.7) + Math.random() * 0.9;
       this.shards.push({
-        x: at.x + (Math.random() - 0.5) * 0.08,
-        y: at.y + (Math.random() - 0.5) * spread,
-        vx: Math.cos(angle) * speed * 0.55,
-        vy: Math.sin(angle) * speed,
+        x: at.x + Math.cos(angle) * shell,
+        y: at.y + Math.sin(angle) * shell * 1.15,
+        vx: Math.cos(angle) * speed * 0.6,
+        vy: Math.sin(angle) * speed - 0.4,
         life,
         max: life,
-        size: dust ? 0.012 + Math.random() * 0.02 : 0.022 + Math.random() * 0.055,
-        aspect: 0.5 + Math.random() * 1.4,
-        color: i % 4 === 0 ? '#ffffff' : color,
-        rot: Math.random() * Math.PI,
-        vr: (Math.random() - 0.5) * 11,
+        size: dust ? 0.008 + Math.random() * 0.014 : 0.026 + Math.random() * 0.05,
+        aspect: 0.35 + Math.random() * 1.05,
+        color: i % 5 === 0 ? '#ffffff' : color,
+        rot: angle + (Math.random() - 0.5) * 0.9,
+        vr: (Math.random() - 0.5) * 9,
         hot: !dust && i % 3 === 0,
       });
     }
@@ -1697,7 +1708,7 @@ export class GameRenderer {
             spread: Math.PI * 1.25,
             gravity: 2.6,
           });
-          this.addBurst(death.at.x, death.at.y, death.color, this.cell * 1.35, 460, 1);
+          this.addBurst(death.at.x, death.at.y, death.color, this.cell * 0.95, 420, 0.75);
           this.exposure = Math.max(this.exposure, 0.55);
           this.addShake(5.5, 0, 1);
         }
@@ -2930,12 +2941,10 @@ export class GameRenderer {
       const t = now - death.startedAt;
       if (t < 0 || t > LIGHTNING_MS + 260) continue;
 
-      const sx = this.screenX(death.at.x);
-      const sy = this.screenY(death.at.y);
-      // Разряд бьёт в верхнюю грань куба: точка удара — центр клетки, чуть выше
-      // середины, иначе молния «промахивается» мимо предмета.
-      const hitX = sx + cellPx * 0.5;
-      const hitY = sy + cellPx * 0.12;
+      // `at` — центр куба (см. triggerShatter). Бьём в верхнюю грань: корпус
+      // занимает 2/3 клетки, значит его верх — на 1/3 клетки выше центра.
+      const hitX = this.screenX(death.at.x);
+      const hitY = this.screenY(death.at.y) - cellPx * 0.3;
       const top = hitY - cellPx * 2.2;
 
       // Треск: форма пересобирается 30 раз в секунду, яркость дёргается.
@@ -2953,25 +2962,25 @@ export class GameRenderer {
 
       // 1. Канал: узкий столб света над кубом, гаснет последним.
       if (afterglow > 0.02) {
-        const channel = ctx.createLinearGradient(0, top, 0, sy);
+        const channel = ctx.createLinearGradient(0, top, 0, hitY);
         channel.addColorStop(0, 'rgba(150, 200, 255, 0)');
         channel.addColorStop(0.55, this.withAlpha(death.color, 0.1 * afterglow));
         channel.addColorStop(1, this.withAlpha('#ffffff', 0.26 * afterglow));
         ctx.fillStyle = channel;
         ctx.globalAlpha = 1;
-        ctx.fillRect(sx - cellPx * 0.045, top, cellPx * 0.09, sy - top);
+        ctx.fillRect(hitX - cellPx * 0.045, top, cellPx * 0.09, hitY - top);
       }
 
       // 2. Ствол: фрактальная ломаная с ветвями, три слоя.
       if (power > 0.01) {
         const tree = boltTree(
-          { x: hitX + (hash01(slice * 3.1) - 0.5) * cellPx * 0.34, y: top },
-          { x: hitX + (hash01(slice * 5.7) - 0.5) * cellPx * 0.05, y: hitY },
+          { x: hitX + (hash01(slice * 3.1) - 0.5) * cellPx * 0.12, y: top },
+          { x: hitX + (hash01(slice * 5.7) - 0.5) * cellPx * 0.04, y: hitY },
           {
             depth: 5,
             jag: 0.55,
             decay: 1,
-            maxDev: 0.14,
+            maxDev: 0.075,
             branchChance: 0.22,
             branchLength: 0.16,
             seed: slice * 13 + death.at.x * 7 + death.at.y * 3,
@@ -3016,34 +3025,27 @@ export class GameRenderer {
       pointGlow(ctx, hitX, hitY, cellPx * (0.42 + 0.3 * (1 - afterglow)), this.withAlpha(death.color, 0.3), 0.42 * afterglow);
       pointGlow(ctx, hitX, hitY, cellPx * 0.18, 'rgba(220, 240, 255, 0.45)', 0.85 * afterglow, 'rgba(255, 255, 255, 1)');
 
-      // 4. Куб под током: короткие дуги по его граням, пока разряд не разбил
-      //    его. Без этого молния «бьёт в пустоту» — куб стоит целехонький.
+      // 4. Куб под током: трещины расходятся из точки удара вниз по корпусу.
+      //    Рамка по граням читалась как прямоугольник поверх кубика, поэтому
+      //    никаких дуг по контуру — только короткие сколы от удара.
       if (t < deathBurstAt(death)) {
-        const half = cellPx * 0.3;
-        const corners: VfxPoint[] = [
-          { x: sx - half, y: sy - half },
-          { x: sx + half, y: sy - half },
-          { x: sx + half, y: sy + half },
-          { x: sx - half, y: sy + half },
-        ];
         ctx.globalAlpha = 1;
-        // Трещина по верхней грани и две ветки вниз по телу куба: разряд
-        // раскалывает грань, а не обводит куб по контуру.
-        const crackTop = { x: corners[0].x + half * 0.1, y: corners[0].y + half * 0.06 };
-        const crackEnd = { x: corners[1].x - half * 0.1, y: corners[1].y + half * 0.1 };
-        const crack = boltTree(crackTop, crackEnd, {
-          depth: 3,
-          jag: 0.16,
-          branchChance: 0.45,
-          branchLength: 0.34,
-          seed: slice * 31 + death.at.x * 3,
-        });
-        strokeBolt(ctx, crack, {
-          width: Math.max(0.7, cellPx * 0.016),
-          color: death.color,
-          core: '#ffffff',
-          alpha: 0.4 * power + 0.16,
-        });
+        for (let i = 0; i < 3; i += 1) {
+          const seed = slice * 31 + i * 13 + death.at.x;
+          const angle = Math.PI * (0.22 + 0.56 * ((i + hash01(seed)) / 3));
+          const len = cellPx * (0.2 + 0.16 * hash01(seed + 2.3));
+          const crack = boltTree(
+            { x: hitX, y: hitY },
+            { x: hitX + Math.cos(angle) * len * 0.55, y: hitY + Math.sin(angle) * len },
+            { depth: 3, jag: 0.28, decay: 1, maxDev: 0.12, branchChance: 0, seed }
+          );
+          strokeBolt(ctx, crack, {
+            width: Math.max(0.6, cellPx * 0.012),
+            color: death.color,
+            core: '#ffffff',
+            alpha: 0.4 * power + 0.14,
+          });
+        }
       }
 
       ctx.restore();
@@ -3228,24 +3230,25 @@ export class GameRenderer {
         ctx.fill();
       }
 
-      ctx.globalAlpha = alpha * 0.9;
-      // Пластина со скошенным углом — осколок, а не плитка.
-      ctx.fillStyle = shard.color;
+      // Осколок — клин: остриё по ходу движения, широкое основание сзади.
+      // Клин не читается прямоугольником ни на одном кадре.
+      ctx.globalAlpha = alpha * (shard.hot ? 0.85 : 0.6);
+      ctx.fillStyle = shard.hot ? this.mix(shard.color, '#ffffff', 0.55) : shard.color;
       ctx.beginPath();
-      ctx.moveTo(-w / 2, -h / 2);
-      ctx.lineTo(w / 2, -h * 0.3);
-      ctx.lineTo(w * 0.3, h / 2);
-      ctx.lineTo(-w / 2, h * 0.2);
+      ctx.moveTo(w * 0.55, 0);
+      ctx.lineTo(-w * 0.5, -h * 0.52);
+      ctx.lineTo(-w * 0.34, h * 0.16);
+      ctx.lineTo(-w * 0.16, h * 0.55);
       ctx.closePath();
       ctx.fill();
 
-      // Белая кромка: тонкий блик по верхнему ребру.
-      ctx.globalAlpha = alpha * (shard.hot ? 0.95 : 0.5);
-      ctx.strokeStyle = shard.hot ? '#ffffff' : this.mix(shard.color, '#ffffff', 0.75);
-      ctx.lineWidth = Math.max(0.6, cell * 0.006);
+      // Одна горячая кромка: у стекла блестит только один скол.
+      ctx.globalAlpha = alpha * (shard.hot ? 0.9 : 0.4);
+      ctx.strokeStyle = shard.hot ? '#ffffff' : this.mix(shard.color, '#ffffff', 0.6);
+      ctx.lineWidth = Math.max(0.5, cell * 0.005);
       ctx.beginPath();
-      ctx.moveTo(-w / 2, -h / 2);
-      ctx.lineTo(w / 2, -h * 0.3);
+      ctx.moveTo(w * 0.55, 0);
+      ctx.lineTo(-w * 0.5, -h * 0.52);
       ctx.stroke();
       ctx.restore();
     }
@@ -3319,14 +3322,26 @@ export class GameRenderer {
       ctx.arc(0, 0, size * 1.15, 0, Math.PI * 2);
       ctx.fill();
 
-      // Мастер выбрал этот куб — тонкое кольцо по корпусу, без заливки.
+      // Мастер выбрал этот куб: одна волосяная окружность по корпусу, почти
+      // без пульсации. Выбор читается, но не спорит с самим кубом.
       if (this.isDm && this.selectedCube === view.playerId) {
-        const pulse = 0.45 + 0.25 * Math.sin(time * 4.2);
+        const pulse = 0.26 + 0.06 * Math.sin(time * 2.6);
         ctx.strokeStyle = this.withAlpha('#ffffff', pulse);
-        ctx.lineWidth = Math.max(1.2, size * 0.055);
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.arc(0, 0, size * 0.86, 0, Math.PI * 2);
+        // Радиус чуть больше полудиагонали куба: кольцо обводит его снаружи,
+        // а не режет корпус по граням.
+        ctx.arc(0, 0, size * 0.78, 0, Math.PI * 2);
         ctx.stroke();
+        // Четыре коротких засечки по диагоналям — кольцо держится на кубе.
+        ctx.strokeStyle = this.withAlpha('#ffffff', pulse * 0.8);
+        for (let i = 0; i < 4; i += 1) {
+          const a = (Math.PI / 2) * i + Math.PI / 4;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * size * 0.78, Math.sin(a) * size * 0.78);
+          ctx.lineTo(Math.cos(a) * size * 0.86, Math.sin(a) * size * 0.86);
+          ctx.stroke();
+        }
       }
 
       // Сам куб: строгий квадрат с острыми углами, верх светлее низа — объём.
