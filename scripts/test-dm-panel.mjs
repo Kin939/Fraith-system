@@ -275,17 +275,23 @@ try {
   // 9. Разряд: смерть помечена молнией и бьёт в центр клетки кубика.
   {
     const { renderer } = makeRenderer(state());
+    // Сервер присылает клетку кубика; смерть приводится к её центру, иначе
+    // молния бьёт на полклетки правее самого куба.
     renderer.triggerShatter({
       playerId: 2,
       color: '#fca5a5',
-      at: { x: 1.5, y: 3.5 },
+      at: { x: 1, y: 3 },
       respawn: { x: 0, y: 2 },
       serverNow: Date.now(),
       kind: 'lightning',
     });
     const death = renderer.deaths.get('p2');
     check('разряд помечен молнией', death?.kind === 'lightning', death?.kind);
-    check('разряд бьёт в точку кубика', death?.at.x === 1.5 && death?.at.y === 3.5, death?.at);
+    check(
+      'разряд бьёт в центр кубика',
+      death?.at.x === 1.5 && death?.at.y === 3.5,
+      `at=${death?.at.x},${death?.at.y}`
+    );
     counters.clear();
     death.startedAt = 6000;
     renderer.render(4.0, 6120);

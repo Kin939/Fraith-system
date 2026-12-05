@@ -66,10 +66,22 @@ function smoothstep(edge0: number, edge1: number, value: number): number {
  * подтягивает из `public/tv`; тесты и офскрин-рендеры могут подменить фабрику
  * своей (см. `setTvImageFactory`), чтобы картинки были уже декодированы.
  */
-type TvImage = CanvasImageSource & { width: number; height?: number };
+type TvImage = CanvasImageSource & {
+  width: number;
+  height?: number;
+  naturalWidth?: number;
+  complete?: boolean;
+  decode?: () => Promise<void>;
+};
+
+interface FaceSlot {
+  image: TvImage;
+  /** Картинка декодирована и её можно рисовать — до этого морду не показываем. */
+  ready: boolean;
+}
 
 let createImage: ((src: string) => TvImage) | null = null;
-const imageCache = new Map<string, TvImage>();
+const imageCache = new Map<string, FaceSlot>();
 
 /** Префикс путей к спрайтам морды: `tv/natural-eyes.png` и т.д. */
 let artBase = 'tv/';
@@ -82,6 +94,7 @@ export function setTvImageFactory(
   createImage = factory;
   artBase = base;
   imageCache.clear();
+  staticTiles = undefined;
 }
 
 /**
@@ -94,29 +107,97 @@ function faceSources(src: string): string[] {
   return cdn === originPath ? [originPath] : [cdn, originPath];
 }
 
+/**
+ * Одна деталь морды. Картинка грузится один раз и попадает в кэш; пока она не
+ * декодирована, `facePart` возвращает null — и морда не рисуется вообще,
+ * поэтому «сначала глаза, потом рот» больше не бывает.
+ */
 function facePart(name: string): TvImage | null {
   const src = `${artBase}${name}.png`;
   const cached = imageCache.get(src);
-  if (cached) return cached.width > 0 ? cached : null;
+  if (cached) return cached.ready ? cached.image : null;
   if (!createImage && typeof Image === 'undefined') return null;
 
   if (createImage) {
     const injected = createImage(src);
-    imageCache.set(src, injected);
-    return injected.width > 0 ? injected : null;
+    const slot: FaceSlot = { image: injected, ready: (injected.naturalWidth ?? injected.width) > 0 };
+    imageCache.set(src, slot);
+    return slot.ready ? injected : null;
   }
 
-  const image = new Image();
+  const el = new Image();
+  const image = el as unknown as TvImage;
+  const slot: FaceSlot = { image, ready: false };
+  imageCache.set(src, slot);
+
+  const markReady = () => {
+    if (el.naturalWidth <= 0) return;
+    slot.ready = true;
+  };
+
   const sources = faceSources(src);
   let index = 0;
-  image.addEventListener('error', () => {
+  // Быстрый переход на свой origin: если зеркало молчит, ждать его секундами
+  // нельзя — морда нужна сразу.
+  let rescue: ReturnType<typeof setTimeout> | null = null;
+  const scheduleRescue = () => {
+    if (typeof setTimeout !== 'function' || index + 1 >= sources.length) return;
+    rescue = setTimeout(() => {
+      if (slot.ready) return;
+      index += 1;
+      el.src = sources[index];
+    }, 1200);
+  };
+
+  el.addEventListener('load', () => {
+    if (rescue) clearTimeout(rescue);
+    markReady();
+  });
+  el.addEventListener('error', () => {
     if (index + 1 >= sources.length) return;
     index += 1;
-    image.src = sources[index];
+    el.src = sources[index];
+    scheduleRescue();
   });
-  image.src = sources[0];
-  imageCache.set(src, image as unknown as TvImage);
+
+  el.src = sources[0];
+  scheduleRescue();
+
+  // `decode()` — самый честный признак готовности: после него drawImage
+  // гарантированно не ждёт сеть и не мигает пустотой.
+  if (typeof el.decode === 'function') {
+    el.decode().then(markReady).catch(markReady);
+  }
+
   return null;
+}
+
+/**
+ * Прогреть всю морду заранее: двадцать один маленький спрайт, но если тянуть
+ * их в момент пробуждения, лицо «собирается» на глазах. Вызывается один раз
+ * при старте сцены; глаза и рты закрытых эмоций — сразу, «говорящие» кадры —
+ * в простое.
+ */
+export function preloadTvFaces(): void {
+  const emotions = Object.keys(TV_FACE_GEOMETRY);
+  for (const emotion of emotions) {
+    facePart(`${emotion}-eyes`);
+    facePart(`${emotion}-mouth`);
+  }
+  const later = () => {
+    for (const emotion of emotions) facePart(`${emotion}-mouth-open`);
+  };
+  const idle = (globalThis as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback;
+  if (typeof idle === 'function') idle(later);
+  else if (typeof setTimeout === 'function') setTimeout(later, 120);
+}
+
+/**
+ * Готова ли морда эмоции целиком. Пока нет — экран держит «снег»: лучше
+ * слабый сигнал, чем пустое стекло на полсекунды.
+ */
+export function isFaceReady(emotion: GameTvEmotion): boolean {
+  return Boolean(facePart(`${emotion}-eyes`) && facePart(`${emotion}-mouth`));
 }
 
 /** Насколько сильно глаза тянутся за курсором: чуть-чуть, но заметно. */
@@ -134,8 +215,12 @@ function drawFace(frame: TvFrame, screen: Screen, alpha: number): void {
   const { ctx, emotion, blink, look, mouthOpen } = frame;
   const geo = TV_FACE_GEOMETRY[emotion] ?? TV_FACE_GEOMETRY.natural;
   const eyes = facePart(`${emotion}-eyes`);
-  if (!eyes) return;
-  const mouth = facePart(`${emotion}-${mouthOpen ? 'mouth-open' : 'mouth'}`);
+  const mouthClosed = facePart(`${emotion}-mouth`);
+  // Морда появляется целиком: без рта глаза не показываем, иначе лицо
+  // «догружается» на глазах.
+  if (!eyes || !mouthClosed) return;
+  const mouthOpenImage = mouthOpen ? facePart(`${emotion}-mouth-open`) : null;
+  const mouth = mouthOpenImage ?? mouthClosed;
 
   const { width: frameW, above, below } = TV_FACE_METRICS;
   const scale = Math.min((screen.w * 0.84) / frameW, (screen.h * 0.88) / (above + below));
@@ -164,10 +249,10 @@ function drawFace(frame: TvFrame, screen: Screen, alpha: number): void {
   ctx.drawImage(eyes, -eyeW / 2, -eyeH / 2, eyeW, eyeH);
   ctx.restore();
 
-  if (mouth) {
-    const part: TvFacePart = mouthOpen ? geo.open : geo.mouth;
-    ctx.drawImage(mouth, left + part.x * scale, top + part.y * scale, part.w * scale, part.h * scale);
-  }
+  // «Говорящий» кадр мог не догрузиться — тогда держим закрытый рот, а не
+  // исчезающий: лицо не должно мигать.
+  const part: TvFacePart = mouthOpenImage ? geo.open : geo.mouth;
+  ctx.drawImage(mouth, left + part.x * scale, top + part.y * scale, part.w * scale, part.h * scale);
 
   ctx.restore();
 }
@@ -231,7 +316,97 @@ function drawOffGlyph(ctx: CanvasRenderingContext2D, screen: Screen, alpha: numb
 
 // ------------------------------------------------------------------ шум
 
-/** Белый шум на экране: зерно, строки развёртки и срыв канала. */
+/**
+ * Плитки «снега». Настоящий кинескоп сыпет зерном в пиксель — рисовать тысячи
+ * прямоугольников на кадр бессмысленно, поэтому шум готовится один раз: три
+ * плитки плотного зерна, мягкие пятна и структура строк развёртки. Дальше это
+ * просто сдвигаемые узоры — дёшево и по-настоящему плотно.
+ */
+interface StaticTiles {
+  grain: HTMLCanvasElement[];
+  soft: HTMLCanvasElement;
+  scan: HTMLCanvasElement;
+  size: number;
+}
+
+const STATIC_SIZE = 96;
+let staticTiles: StaticTiles | null | undefined;
+
+function makeStaticCanvas(w: number, h: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  return canvas;
+}
+
+function fillGrain(canvas: HTMLCanvasElement, seed: number): boolean {
+  const ctx = canvas.getContext('2d');
+  if (!ctx || typeof ctx.createImageData !== 'function') return false;
+  const image = ctx.createImageData(STATIC_SIZE, STATIC_SIZE);
+  if (!image || !image.data) return false;
+  const data = image.data;
+  let state = seed * 2654435761;
+  const rand = () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  for (let i = 0; i < data.length; i += 4) {
+    // Плотное зерно: много тёмных провалов, но и много ярких точек — так шум
+    // читается «снегом», а не ровной серой пеленой.
+    const r = rand();
+    // Больше половины зерна — тёмное: настоящий «снег» сверкает точками на
+    // почти чёрном поле, а не заливает экран белым.
+    const level = r < 0.58 ? r * 34 : 8 + Math.pow(r, 1.6) * 247;
+    const l = level | 0;
+    data[i] = l;
+    data[i + 1] = l;
+    data[i + 2] = Math.min(255, l + (rand() * 10) | 0);
+    data[i + 3] = 255;
+  }
+  ctx.putImageData(image, 0, 0);
+  return true;
+}
+
+function buildStaticTiles(): StaticTiles | null {
+  const grain: HTMLCanvasElement[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const canvas = makeStaticCanvas(STATIC_SIZE, STATIC_SIZE);
+    if (!canvas || !fillGrain(canvas, i + 1)) return null;
+    grain.push(canvas);
+  }
+
+  // Мягкие пятна: редкая плитка, растянутая на экран — зерно не бывает
+  // равномерным, у него есть крупные сгустки и провалы.
+  const soft = makeStaticCanvas(12, 12);
+  const softCtx = soft?.getContext('2d');
+  if (!soft || !softCtx || typeof softCtx.createImageData !== 'function') return null;
+  const softImage = softCtx.createImageData(12, 12);
+  for (let i = 0; i < softImage.data.length; i += 4) {
+    const l = 20 + Math.random() * 150;
+    softImage.data[i] = l;
+    softImage.data[i + 1] = l;
+    softImage.data[i + 2] = l;
+    softImage.data[i + 3] = 255;
+  }
+  softCtx.putImageData(softImage, 0, 0);
+
+  // Строки развёртки: тёмная линия каждые три пикселя.
+  const scan = makeStaticCanvas(1, 3);
+  const scanCtx = scan?.getContext('2d');
+  if (!scan || !scanCtx) return null;
+  scanCtx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+  scanCtx.fillRect(0, 2, 1, 1);
+
+  return { grain, soft, scan, size: STATIC_SIZE };
+}
+
+function getStaticTiles(): StaticTiles | null {
+  if (staticTiles === undefined) staticTiles = buildStaticTiles();
+  return staticTiles;
+}
+
+/** Белый шум на экране: плотное зерно, строки развёртки, полоса и срыв канала. */
 function drawStatic(frame: TvFrame, screen: Screen, amount: number): void {
   const { ctx } = frame;
   const strength = clamp01(amount);
@@ -242,29 +417,93 @@ function drawStatic(frame: TvFrame, screen: Screen, amount: number): void {
   ctx.rect(screen.x, screen.y, screen.w, screen.h);
   ctx.clip();
 
-  ctx.fillStyle = `rgba(26, 30, 38, ${0.55 * strength})`;
+  // Стекло под зерном: чуть светлее чистого чёрного, иначе снег «висит» в пустоте.
+  ctx.fillStyle = `rgba(16, 19, 25, ${0.7 * strength})`;
   ctx.fillRect(screen.x, screen.y, screen.w, screen.h);
 
-  const tick = Math.floor(frame.time * 40);
-  const grains = Math.max(140, Math.round((screen.w * screen.h) / 70));
-  for (let i = 0; i < grains; i += 1) {
-    const seed = i * 1.37 + tick * 0.719;
-    const gx = screen.x + hash01(seed) * screen.w;
-    const gy = screen.y + hash01(seed + 3.3) * screen.h;
-    const size = 1 + hash01(seed + 7.1) * 2.4;
-    const alpha = (0.06 + hash01(seed + 11.7) * 0.46) * strength;
-    ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
-    ctx.fillRect(gx, gy, size, size);
+  const tiles = getStaticTiles();
+  const tick = Math.floor(frame.time * 60);
+
+  if (tiles) {
+    const size = tiles.size;
+    const ox = (tick * 37) % size;
+    const oy = (tick * 53) % size;
+
+    ctx.globalCompositeOperation = 'lighter';
+
+    // 1. Плотное зерно в пиксель, два слоя со сдвигом: кадр не читается как
+    //    один повторяющийся узор, и снег «шевелится» каждый кадр.
+    const grainA = ctx.createPattern(tiles.grain[tick % tiles.grain.length], 'repeat');
+    const grainB = ctx.createPattern(tiles.grain[(tick + 2) % tiles.grain.length], 'repeat');
+    if (grainA) {
+      ctx.save();
+      ctx.translate(-ox, -oy);
+      ctx.globalAlpha = Math.min(1, 0.82 * strength);
+      ctx.fillStyle = grainA;
+      ctx.fillRect(screen.x + ox, screen.y + oy, screen.w, screen.h);
+      ctx.restore();
+    }
+    if (grainB) {
+      ctx.save();
+      ctx.translate(-ox * 0.4 - 13, -oy * 0.7 - 7);
+      ctx.globalAlpha = Math.min(1, 0.34 * strength);
+      ctx.fillStyle = grainB;
+      ctx.fillRect(screen.x + ox * 0.4 + 13, screen.y + oy * 0.7 + 7, screen.w, screen.h);
+      ctx.restore();
+    }
+
+    // 2. Крупные сгустки: медленно ползут вниз — картинка «дышит».
+    const softPattern = ctx.createPattern(tiles.soft, 'repeat');
+    if (softPattern) {
+      const scale = 7;
+      const driftY = ((tick * 2) % 64) / 64;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, 0.22 * strength);
+      ctx.translate(screen.x, screen.y + driftY * scale * 12 - scale * 12);
+      ctx.scale(scale, scale);
+      ctx.fillStyle = softPattern;
+      ctx.fillRect(0, 0, screen.w / scale, screen.h / scale + 24);
+      ctx.restore();
+    }
+
+    ctx.globalCompositeOperation = 'source-over';
+
+    // 3. Строки развёртки — постоянная структура кинескопа, поверх зерна.
+    const scanPattern = ctx.createPattern(tiles.scan, 'repeat');
+    if (scanPattern) {
+      ctx.globalAlpha = Math.min(1, 0.9 * strength);
+      ctx.fillStyle = scanPattern;
+      ctx.fillRect(screen.x, screen.y, screen.w, screen.h);
+    }
+    ctx.globalAlpha = 1;
+  } else {
+    // Запасной путь (тесты и офскрин без ImageData): то же зерно вручную.
+    const grains = Math.max(240, Math.round((screen.w * screen.h) / 26));
+    for (let i = 0; i < grains; i += 1) {
+      const seed = i * 1.37 + tick * 0.719;
+      const gx = screen.x + hash01(seed) * screen.w;
+      const gy = screen.y + hash01(seed + 3.3) * screen.h;
+      const size = 1 + hash01(seed + 7.1) * 1.6;
+      const alpha = (0.06 + hash01(seed + 11.7) * 0.5) * strength;
+      ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+      ctx.fillRect(gx, gy, size, size);
+    }
+    ctx.fillStyle = `rgba(0, 0, 0, ${0.28 * strength})`;
+    for (let y = screen.y; y < screen.y + screen.h; y += 3) {
+      ctx.fillRect(screen.x, y, screen.w, 1);
+    }
   }
 
+  // 4. Бегущая полоса кадровой синхронизации.
   const bandY = screen.y + ((frame.time * 0.36) % 1) * screen.h;
-  const band = ctx.createLinearGradient(0, bandY - screen.h * 0.16, 0, bandY + screen.h * 0.16);
+  const band = ctx.createLinearGradient(0, bandY - screen.h * 0.14, 0, bandY + screen.h * 0.14);
   band.addColorStop(0, 'rgba(255, 255, 255, 0)');
-  band.addColorStop(0.5, `rgba(255, 255, 255, ${0.09 * strength})`);
+  band.addColorStop(0.5, `rgba(255, 255, 255, ${0.07 * strength})`);
   band.addColorStop(1, 'rgba(255, 255, 255, 0)');
   ctx.fillStyle = band;
-  ctx.fillRect(screen.x, bandY - screen.h * 0.16, screen.w, screen.h * 0.32);
+  ctx.fillRect(screen.x, bandY - screen.h * 0.14, screen.w, screen.h * 0.28);
 
+  // 5. Срыв строк: редкие светлые полосы через весь экран.
   for (let i = 0; i < 4; i += 1) {
     const seed = i + tick * 0.213;
     if (hash01(seed + 4.4) < 0.55) continue;
@@ -272,11 +511,6 @@ function drawStatic(frame: TvFrame, screen: Screen, amount: number): void {
     const h = 1 + hash01(seed + 8.2) * 2;
     ctx.fillStyle = `rgba(255, 255, 255, ${(0.05 + hash01(seed + 5.5) * 0.12) * strength})`;
     ctx.fillRect(screen.x, y, screen.w, h);
-  }
-
-  ctx.fillStyle = `rgba(0, 0, 0, ${0.2 * strength})`;
-  for (let y = screen.y; y < screen.y + screen.h; y += 3) {
-    ctx.fillRect(screen.x, y, screen.w, 1);
   }
 
   ctx.restore();
@@ -311,7 +545,10 @@ export function drawTelevision(frame: TvFrame): void {
   ctx.fillStyle = glass;
   ctx.fillRect(screen.x, screen.y, screen.w, screen.h);
 
-  drawStatic(frame, screen, 1 - awake);
+  // Пока морда не готова, экран «не поймал сигнал»: снег не даёт ему быть
+  // пустым, а лицо потом проявляется из помех.
+  const weakSignal = awake > 0.3 && !isFaceReady(frame.emotion) ? 0.5 : 0;
+  drawStatic(frame, screen, Math.max(1 - awake, weakSignal));
 
   // Глифы перехода: круговая стрелка при пробуждении, значок питания при засыпании.
   const glyphAlpha = Math.sin(clamp01(progress) * Math.PI) * 0.95;
