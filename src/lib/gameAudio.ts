@@ -54,14 +54,20 @@ interface TvVoiceProfile {
   peak: number;
 }
 
+/**
+ * Голоса морд. `dur` — длина одного слога: слог звучит ~136 мс (две буквы при
+ * 68 мс), поэтому длительность подобрана так, чтобы писк занимал почти весь
+ * слог и между слогами оставался маленький зазор. Короткие «клики» в 70 мс
+ * превращали речь в треск.
+ */
 const TV_VOICES: Record<GameTvVoice, TvVoiceProfile> = {
-  natural: { base: 720, wave: 'square', q: 2.4, dur: 0.07, drop: 1, vibrato: 0, vibratoHz: 0, sub: 0, filterMul: 1.15, peak: 1 },
-  happy: { base: 940, wave: 'square', q: 2.6, dur: 0.07, drop: 1, vibrato: 0.02, vibratoHz: 18, sub: 0, filterMul: 1.2, peak: 1 },
-  sad: { base: 430, wave: 'square', q: 2.2, dur: 0.085, drop: 0.92, vibrato: 0.012, vibratoHz: 6, sub: 0, filterMul: 1.1, peak: 0.95 },
-  angry: { base: 150, wave: 'sawtooth', q: 1.1, dur: 0.12, drop: 0.65, vibrato: 0, vibratoHz: 0, sub: 0.55, filterMul: 2.4, peak: 1.25 },
-  sceptic: { base: 560, wave: 'square', q: 5.5, dur: 0.055, drop: 1, vibrato: 0, vibratoHz: 0, sub: 0, filterMul: 1.7, peak: 0.85 },
-  sus: { base: 250, wave: 'triangle', q: 3.4, dur: 0.11, drop: 0.85, vibrato: 0.035, vibratoHz: 11, sub: 0.3, filterMul: 1.25, peak: 0.95 },
-  maniac: { base: 1180, wave: 'square', q: 2, dur: 0.065, drop: 0.82, vibrato: 0.14, vibratoHz: 34, sub: 0.2, filterMul: 1.35, peak: 1.05 },
+  natural: { base: 720, wave: 'square', q: 2.4, dur: 0.115, drop: 1, vibrato: 0, vibratoHz: 0, sub: 0, filterMul: 1.15, peak: 1 },
+  happy: { base: 940, wave: 'square', q: 2.6, dur: 0.115, drop: 1, vibrato: 0.02, vibratoHz: 18, sub: 0, filterMul: 1.2, peak: 1 },
+  sad: { base: 430, wave: 'square', q: 2.2, dur: 0.13, drop: 0.92, vibrato: 0.012, vibratoHz: 6, sub: 0, filterMul: 1.1, peak: 0.95 },
+  angry: { base: 150, wave: 'sawtooth', q: 1.1, dur: 0.16, drop: 0.65, vibrato: 0, vibratoHz: 0, sub: 0.55, filterMul: 2.4, peak: 1.2 },
+  sceptic: { base: 560, wave: 'square', q: 5.5, dur: 0.095, drop: 1, vibrato: 0, vibratoHz: 0, sub: 0, filterMul: 1.7, peak: 0.85 },
+  sus: { base: 250, wave: 'triangle', q: 3.4, dur: 0.15, drop: 0.85, vibrato: 0.035, vibratoHz: 11, sub: 0.3, filterMul: 1.25, peak: 0.95 },
+  maniac: { base: 1180, wave: 'square', q: 2, dur: 0.1, drop: 0.82, vibrato: 0.14, vibratoHz: 34, sub: 0.2, filterMul: 1.35, peak: 1.02 },
 };
 const TV_VOICE_VOLUME = 0.075;
 const FADE_IN_MS = 1200;
@@ -211,7 +217,7 @@ export class GameAudio {
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, at);
-    gain.gain.exponentialRampToValueAtTime(peak, at + 0.006);
+    gain.gain.exponentialRampToValueAtTime(peak, at + 0.014);
     gain.gain.exponentialRampToValueAtTime(0.0001, at + voice.dur);
     gain.connect(bus);
 
