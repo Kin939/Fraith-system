@@ -1,5 +1,12 @@
 /** Протокол WebSocket-канала секретной мини-игры (см. src/lib/gameMap.ts). */
-import type { GameCell, GameCubeId, GameDir, GamePlayerId } from './gameMap';
+import type {
+  GameCell,
+  GameCubeId,
+  GameDir,
+  GamePlayerId,
+  GameTvMove,
+  GameTvPoint,
+} from './gameMap';
 
 export type GameRole = 'dm' | 'player';
 
@@ -83,6 +90,10 @@ export interface GameTvState {
   message: GameTvMessage | null;
   /** Сколько длится текущая переходная фаза. */
   transitionMs: number;
+  /** Центр корпуса в мировых координатах: мастер переносит телевизор по карте. */
+  at: GameTvPoint;
+  /** Откуда и когда начался перелёт; `null` — корпус стоит на месте. */
+  move: GameTvMove | null;
 }
 
 /** Сообщение игрока над головой. */
@@ -168,6 +179,11 @@ export type GameClientMessage =
   | { type: 'tv-say'; payload: { runs: GameTextRun[] } }
   /** Взгляд мастера: куда смотрят глаза телевизора (нормированные −1…1). */
   | { type: 'tv-look'; payload: { x: number; y: number } }
+  /**
+   * Мастер переносит телевизор: точка карты (не клетка), корпус летит туда
+   * две секунды. Позиция запоминается на сервере и остаётся после перезахода.
+   */
+  | { type: 'tv-move'; payload: { x: number; y: number } }
   /** Игрок говорит: текст над головой на три секунды. */
   | { type: 'say'; payload: { text: string } };
 

@@ -8,10 +8,13 @@ import {
   GAME_GATE_CELL,
   GAME_PLAYER_IDS,
   GAME_STEP_COOLDOWN_MS,
+  GAME_TV_CENTER,
+  GAME_TV_MOVE_MS,
   GAME_TV_SLEEP_MS,
   GAME_TV_TEXT_MAX_CHARS,
   GAME_TV_WAKE_MS,
   canSeeTvFrom,
+  clampTvPoint,
   crushedByGate,
   cubeKeyOf,
   evaluateStep,
@@ -21,11 +24,13 @@ import {
   moveReadyAt,
   respawnCellFor,
   sameCell,
+  tvPointAt,
   tvTextLifetime,
   type GameCell,
   type GameCubeId,
   type GameDir,
   type GamePlayerId,
+  type GameTvMove,
 } from '../src/lib/gameMap';
 import { GAME_TV_EMOTIONS } from '../src/lib/gameProtocol';
 import type {
@@ -87,6 +92,13 @@ interface StoredTv {
   lookY: number;
   /** Последнее сообщение; просроченное отбрасывается при чтении. */
   message: GameTvMessage | null;
+  /** Центр корпуса в мировых координатах — телевизор летает по карте. */
+  x: number;
+  y: number;
+  /** Откуда и когда начался последний перелёт (мс, серверное время). */
+  fromX: number;
+  fromY: number;
+  moveAt: number;
 }
 
 interface StoredGame {
@@ -103,6 +115,11 @@ const TV_DEFAULT: StoredTv = {
   lookX: 0,
   lookY: 0,
   message: null,
+  x: GAME_TV_CENTER.x,
+  y: GAME_TV_CENTER.y,
+  fromX: GAME_TV_CENTER.x,
+  fromY: GAME_TV_CENTER.y,
+  moveAt: 0,
 };
 
 const TV_EMOTIONS: GameTvEmotion[] = GAME_TV_EMOTIONS;
@@ -370,6 +387,11 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       return;
     }
 
+    if (parsed.type === 'tv-move') {
+      await this.handleTvMove(ws, attachment, parsed.payload?.x, parsed.payload?.y);
+      return;
+    }
+
     if (parsed.type === 'dm-teleport') {
       await this.handleDmTeleport(ws, attachment, parsed.payload?.playerId, parsed.payload?.cell);
       return;
@@ -525,6 +547,62 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     this.broadcastToTvViewers({ type: 'tv-look', payload: { x, y } });
   }
 
+  /**
+   * Мастер уводит телевизор в точку карты (не клетку). Позиция запоминается:
+   * после перезахода, переподключения и засыпания корпус стоит там, куда его
+   * поставили. Полёт отдаётся клиенту как «откуда + момент старта», поэтому
+   * все видят одну и ту же плавную дугу за две секунды, без потока кадров.
+   */
+  private async handleTvMove(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    rawX: number | undefined,
+    rawY: number | undefined
+  ): Promise<void> {
+    if (attachment.role !== 'dm') {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    const now = Date.now();
+    if (!this.tvControlled(now)) {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    if (
+      typeof rawX !== 'number' ||
+      typeof rawY !== 'number' ||
+      !Number.isFinite(rawX) ||
+      !Number.isFinite(rawY)
+    ) {
+      this.deny(ws, 'bad-message');
+      return;
+    }
+
+    const target = clampTvPoint({ x: rawX, y: rawY });
+    // Стартуем оттуда, где корпус виден сейчас: повторный клик посреди полёта
+    // не должен отбрасывать его назад, в начало прошлой дуги.
+    const current = tvPointAt({ x: this.tv.x, y: this.tv.y }, this.tvMove(), now);
+    // Клик в точку, где корпус уже стоит, ничего не меняет — шлём снапшот
+    // впустую. Но пока корпус летит, клик мастера выигрывает всегда: он
+    // вправе передумать на полпути, даже если вернулся почти к старой точке.
+    const flying = this.tv.moveAt > 0 && now - this.tv.moveAt < GAME_TV_MOVE_MS;
+    if (!flying && Math.hypot(target.x - this.tv.x, target.y - this.tv.y) < 0.02) return;
+
+    this.tv.fromX = current.x;
+    this.tv.fromY = current.y;
+    this.tv.moveAt = now;
+    this.tv.x = target.x;
+    this.tv.y = target.y;
+    await this.persist();
+    this.broadcastPlayers();
+  }
+
+  /** Перелёт глазами клиента: `null` — корпус уже стоит на месте. */
+  private tvMove(): GameTvMove | null {
+    if (!this.tv.moveAt) return null;
+    return { fromX: this.tv.fromX, fromY: this.tv.fromY, at: this.tv.moveAt };
+  }
+
   /** Чистим куски текста: только строки, только палитра, только по лимиту. */
   private normalizeRuns(raw: Array<{ text?: unknown; color?: unknown }> | undefined): GameTextRun[] {
     if (!Array.isArray(raw)) return [];
@@ -638,6 +716,8 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       look: { x: this.tv.lookX, y: this.tv.lookY },
       message,
       transitionMs: phase === 'waking' ? GAME_TV_WAKE_MS : phase === 'sleeping' ? GAME_TV_SLEEP_MS : 0,
+      at: { x: this.tv.x, y: this.tv.y },
+      move: this.tvMove(),
     };
   }
 

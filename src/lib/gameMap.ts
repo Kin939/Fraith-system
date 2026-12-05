@@ -308,6 +308,58 @@ export const GAME_TV_CENTER = {
   x: GAME_TV_RECT.x + GAME_TV_RECT.w / 2,
   y: GAME_TV_RECT.y + GAME_TV_RECT.h / 2,
 };
+/**
+ * Сколько летит корпус, когда мастер указывает новую точку. Две секунды —
+ * столько, чтобы перелёт читался как движение, а не как телепорт.
+ */
+export const GAME_TV_MOVE_MS = 2_000;
+/** Точка на карте, а не клетка: телевизор висит между линиями сетки. */
+export interface GameTvPoint {
+  x: number;
+  y: number;
+}
+/** Откуда и когда корпус начал лететь — по этим полям считается плавный ход. */
+export interface GameTvMove {
+  fromX: number;
+  fromY: number;
+  /** Серверное время начала перелёта. */
+  at: number;
+}
+/**
+ * Куда бы мастер ни ткнул, корпус остаётся целиком внутри мира: летать он
+ * умеет в любую точку карты, но за её край не выезжает — иначе половина
+ * экрана уходила бы в пустоту.
+ */
+export function clampTvPoint(point: GameTvPoint): GameTvPoint {
+  const halfW = GAME_TV_RECT.w / 2;
+  const halfH = GAME_TV_RECT.h / 2;
+  const x = Math.min(GAME_WORLD.maxX - halfW, Math.max(GAME_WORLD.minX + halfW, point.x));
+  const y = Math.min(GAME_WORLD.maxY - halfH, Math.max(GAME_WORLD.minY + halfH, point.y));
+  return { x, y };
+}
+/**
+ * Где корпус на самом деле сейчас. Между «откуда» и «куда» он едет
+ * `GAME_TV_MOVE_MS` с мягким входом и выходом, поэтому перелёт видят все
+ * одинаково и он не зависит от частоты кадров (и от того, успел ли клиент
+ * получить кадр вовремя). Считают этим же кодом и сервер, и рендерер — иначе
+ * повторный клик посреди полёта дёрнул бы корпус назад.
+ */
+export function tvPointAt(
+  at: GameTvPoint,
+  move: GameTvMove | null | undefined,
+  now: number
+): GameTvPoint {
+  if (!move) return { x: at.x, y: at.y };
+  const raw = (now - move.at) / GAME_TV_MOVE_MS;
+  if (!(raw > 0)) return { x: move.fromX, y: move.fromY };
+  if (raw >= 1) return { x: at.x, y: at.y };
+  // easeInOutCubic: трогается мягко, тормозит у цели.
+  const k = raw < 0.5 ? 4 * raw * raw * raw : 1 - Math.pow(-2 * raw + 2, 3) / 2;
+  return {
+    x: move.fromX + (at.x - move.fromX) * k,
+    y: move.fromY + (at.y - move.fromY) * k,
+  };
+}
 /** Сколько длится пробуждение и засыпание (мс). */
 export const GAME_TV_WAKE_MS = 900;
 export const GAME_TV_SLEEP_MS = 700;

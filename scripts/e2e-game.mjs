@@ -563,6 +563,64 @@ if (cDm) {
     .catch(() => null);
   check('взгляд сохраняется в снапшоте', Boolean(lookSnapshot));
 
+  /* Перелёт корпуса: мастер указывает точку карты, а не клетку. Позицию
+     хранит сервер, а плавный ход клиент считает по «откуда + когда». */
+  dm.send({ type: 'tv-move', payload: { x: 4.37, y: 2.61 } });
+  const moved = await dm
+    .waitFor((m) => (m.type === 'players' ? Math.abs(m.payload.tv?.at?.x - 4.37) < 0.001 : false), 4000)
+    .catch(() => null);
+  check('мастер уводит телевизор в точку карты', Boolean(moved), moved?.payload?.tv?.at);
+  check(
+    'точка не округляется до клетки',
+    Math.abs(moved?.payload?.tv?.at?.y - 2.61) < 0.001,
+    moved?.payload?.tv?.at
+  );
+  check(
+    'перелёт отдан как «откуда и когда»',
+    typeof moved?.payload?.tv?.move?.fromX === 'number' &&
+      typeof moved?.payload?.tv?.move?.at === 'number' &&
+      moved.payload.tv.move.at > 0,
+    moved?.payload?.tv?.move
+  );
+  check('полёт длится ровно две секунды', map.GAME_TV_MOVE_MS === 2000, map.GAME_TV_MOVE_MS);
+
+  // За край карты корпус не уезжает: точка подрезается по границе мира.
+  // Сначала уводим его в середину — проверка не должна зависеть от прошлых
+  // запусков, где корпус уже мог остаться у самого края.
+  dm.send({ type: 'tv-move', payload: { x: 4.5, y: 2 } });
+  await dm
+    .waitFor((m) => (m.type === 'players' ? Math.abs(m.payload.tv?.at?.x - 4.5) < 0.001 : false), 4000)
+    .catch(() => null);
+  const edgeX = map.GAME_WORLD.maxX - map.GAME_TV_RECT.w / 2;
+  dm.send({ type: 'tv-move', payload: { x: 999, y: 999 } });
+  const clampedMove = await dm
+    .waitFor((m) => (m.type === 'players' ? Math.abs(m.payload.tv?.at?.x - edgeX) < 0.001 : false), 4000)
+    .catch(() => null);
+  check('за край карты корпус не уезжает', Boolean(clampedMove), clampedMove?.payload?.tv?.at);
+  // Подрезка точки — чистая функция на общем модуле: проверяем её напрямую,
+  // чтобы правило не зависело от того, куда корпус уехал в прошлый раз.
+  const clamped = map.clampTvPoint({ x: 999, y: -999 });
+  check(
+    'точка подрезается по границам мира',
+    Math.abs(clamped.x - edgeX) < 1e-9 &&
+      Math.abs(clamped.y - (map.GAME_WORLD.minY + map.GAME_TV_RECT.h / 2)) < 1e-9,
+    clamped
+  );
+
+  // Мусор в координатах и чужой клик отклоняются.
+  dm.send({ type: 'tv-move', payload: { x: 'туда', y: 1 } });
+  const badMove = await dm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('нечисловая точка отклоняется', badMove?.payload?.reason === 'bad-message', badMove?.payload);
+  c1again.send({ type: 'tv-move', payload: { x: 1, y: 1 } });
+  const playerMove = await c1again.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('игроку телевизор не подвинуть', playerMove?.payload?.reason === 'spectator', playerMove?.payload);
+
+  // Позиция не сбрасывается ни засыпанием, ни переподключением.
+  dm.send({ type: 'tv-move', payload: { x: 5.5, y: 1.25 } });
+  await dm
+    .waitFor((m) => (m.type === 'players' ? Math.abs(m.payload.tv?.at?.x - 5.5) < 0.001 : false), 4000)
+    .catch(() => null);
+
   // Эмоция: панель мастера. Сначала уводим с текущей — сервер не рассылает
   // снапшот, если эмоция не изменилась.
   if (awake?.payload?.tv?.emotion === 'angry') {
@@ -648,6 +706,19 @@ if (cDm) {
     .waitFor((m) => (m.type === 'sync' ? m.payload.tv?.phase === 'off' : false), 5000)
     .catch(() => null);
   check('после засыпания — белый шум', Boolean(offline), offline?.payload?.tv);
+  dm.send({ type: 'hello' });
+  const savedPos = await dm
+    .waitFor(
+      (m) => (m.type === 'sync' ? Math.abs(m.payload.tv?.at?.x - 5.5) < 0.001 : false),
+      4000
+    )
+    .catch(() => null);
+  check(
+    'позиция корпуса переживает засыпание',
+    Boolean(savedPos) && Math.abs(savedPos.payload.tv.at.y - 1.25) < 0.001,
+    savedPos?.payload?.tv?.at ??
+      dm.log.slice(-4).map((m) => [m.type, m.payload?.tv?.at ?? m.payload?.tv?.phase])
+  );
 
   // Мастер ушёл с вкладки — телевизор остаётся без хозяина и засыпает сам.
   dm.send({ type: 'tv-claim' });

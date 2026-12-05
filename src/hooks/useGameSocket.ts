@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { GAME_TV_CENTER } from '../lib/gameMap';
 import type { GameCell, GameCubeId, GameDir } from '../lib/gameMap';
 import { reportPerf } from '../lib/perf';
 import type {
@@ -130,6 +131,9 @@ export function useGameSocket(enabled: boolean) {
             look: prev?.look ?? { x: 0, y: 0 },
             message,
             transitionMs: prev?.transitionMs ?? 0,
+            // Положение корпуса приходит снапшотом: в `tv-say` его нет.
+            at: prev?.at ?? { x: GAME_TV_CENTER.x, y: GAME_TV_CENTER.y },
+            move: prev?.move ?? null,
           }));
           break;
         }
@@ -336,6 +340,13 @@ export function useGameSocket(enabled: boolean) {
     socket.send(JSON.stringify({ type: 'tv-say', payload: { runs } }));
   }, []);
 
+  /** Мастер уводит телевизор в точку карты: корпус летит туда две секунды. */
+  const sendTvMove = useCallback((x: number, y: number) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'tv-move', payload: { x, y } }));
+  }, []);
+
   const sendTvLook = useCallback((x: number, y: number) => {
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
@@ -369,6 +380,7 @@ export function useGameSocket(enabled: boolean) {
     sendTvEmote,
     sendTvSay,
     sendTvLook,
+    sendTvMove,
     sendSay,
   };
 }

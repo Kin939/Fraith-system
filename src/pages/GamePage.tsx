@@ -179,6 +179,7 @@ export const GamePage: React.FC = () => {
     sendTvEmote,
     sendTvSay,
     sendTvLook,
+    sendTvMove,
     sendSay,
   } = useGameSocket(true);
 
@@ -202,6 +203,8 @@ export const GamePage: React.FC = () => {
   sendTvLookRef.current = sendTvLook;
   const sendTvSayRef = useRef(sendTvSay);
   sendTvSayRef.current = sendTvSay;
+  const sendTvMoveRef = useRef(sendTvMove);
+  sendTvMoveRef.current = sendTvMove;
   const sendSayRef = useRef(sendSay);
   sendSayRef.current = sendSay;
   const sendDmTeleportRef = useRef(sendDmTeleport);
@@ -229,6 +232,14 @@ export const GamePage: React.FC = () => {
     setTeleportMode(false);
     setSelectedCube(null);
   }, []);
+
+  /*
+   * Перелёт телевизора: мастер жмёт «Движение» и указывает точку на карте —
+   * не клетку. Корпус летит туда две секунды, позицию хранит сервер.
+   */
+  const [tvMoveMode, setTvMoveMode] = useState(false);
+  const tvMoveModeRef = useRef(false);
+  tvMoveModeRef.current = tvMoveMode;
 
   const [inputMode, setInputMode] = useState<'off' | 'tv' | 'player'>('off');
   const [draft, setDraft] = useState('');
@@ -379,6 +390,16 @@ export const GamePage: React.FC = () => {
     rendererRef.current?.setTeleportMode(teleportMode);
   }, [teleportMode]);
 
+  // Прицел перелёта живёт на канвасе: пунктир, призрак корпуса и перекрестие.
+  useEffect(() => {
+    rendererRef.current?.setTvMoveMode(tvMoveMode);
+  }, [tvMoveMode]);
+
+  // Контроль отпущен — прицел убираем: выбирать точку уже не для чего.
+  useEffect(() => {
+    if (tvMoveMode && !tvControlled) setTvMoveMode(false);
+  }, [tvMoveMode, tvControlled]);
+
   // Сервер подтвердил перенос: кубик летит маленькой кометой на новую клетку,
   // а панель закрывается — действие сделано.
   useEffect(() => {
@@ -466,6 +487,13 @@ export const GamePage: React.FC = () => {
       },
       // Клик мимо (или Esc) — из режима телепорта выходим, куб остаётся выбран.
       onTeleportCancel: () => setTeleportMode(false),
+      // Клик по точке карты в режиме перелёта — телевизор летит туда.
+      onTvMoveTarget: (point: { x: number; y: number }) => {
+        setTvMoveMode(false);
+        sendTvMoveRef.current(point.x, point.y);
+      },
+      // Клик за краем карты — отмена, корпус остаётся на месте.
+      onTvMoveCancel: () => setTvMoveMode(false),
       onTvLook: (x: number, y: number) => sendTvLookRef.current(x, y),
       // Писк голоса на каждой напечатанной букве: его слышат все, кто видит экран.
       onTvBeep: (index: number, emotion: GameTvEmotion) => audioRef.current?.playTvBeep(emotion, index),
@@ -585,6 +613,10 @@ export const GamePage: React.FC = () => {
       // и только потом уводит из комнаты — чтобы не вылетать случайно.
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (tvMoveModeRef.current) {
+          setTvMoveMode(false);
+          return;
+        }
         if (teleportModeRef.current) {
           setTeleportMode(false);
           return;
@@ -780,6 +812,35 @@ export const GamePage: React.FC = () => {
                 <path d="M5 5 L15 15 M15 5 L5 15" />
               </svg>
             </button>
+
+            {/* Движение: после крестика. Мастер указывает точку на карте —
+                корпус летит туда ровно две секунды. */}
+            <button
+              type="button"
+              onClick={() => {
+                closeInput();
+                setTeleportMode(false);
+                setTvMoveMode((active) => !active);
+              }}
+              title="Движение — клик по любой точке карты"
+              aria-label="Движение телевизора"
+              aria-pressed={tvMoveMode}
+              className={`flex h-11 w-11 items-center justify-center border transition-all duration-200 ${
+                tvMoveMode
+                  ? 'border-white bg-white text-black'
+                  : 'border-white/20 text-white/55 hover:border-white/60 hover:text-white'
+              }`}
+            >
+              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round">
+                <path d="M10 3.2v13.6M3.2 10h13.6" />
+                <path d="M7.8 5.4 10 3.2l2.2 2.2M7.8 14.6 10 16.8l2.2-2.2M5.4 7.8 3.2 10l2.2 2.2M14.6 7.8 16.8 10l-2.2 2.2" />
+              </svg>
+            </button>
+          </div>
+
+          {/* Подсказка под панелью: куда жать и как отменить. */}
+          <div className="mt-1.5 text-center text-[8px] uppercase tracking-[0.2em] text-white/30">
+            {tvMoveMode ? 'точка на карте · Esc — отмена' : 'движение — в любую точку карты'}
           </div>
         </div>
       )}
