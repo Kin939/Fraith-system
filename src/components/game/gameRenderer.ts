@@ -765,13 +765,18 @@ export class GameRenderer {
   /**
    * Клик по кубику игрока: попадание считаем по экранному радиусу куба с
    * небольшим запасом. Возвращает кубик, по которому попали, если он есть.
+   *
+   * Погасший кубик тоже цель: игрок может быть не в сети или свернуть вкладку,
+   * а перенос и разряд мастеру всё равно доступны — иначе по «спящему» кубу
+   * нельзя было бы кликнуть вообще.
    */
-  private cubeHitTest(px: number, py: number): GameCubeId | null {
-    const radius = this.cell * this.zoom * 0.5;
+  private cubeHitTest(px: number, py: number, radiusFactor = 0.36): GameCubeId | null {
+    // 0.36 — чуть больше половины тела куба (0.333): попадание по самому кубу
+    // не должно уезжать в шаг по стрелке, которая стоит в полклетки от центра.
+    const radius = this.cell * this.zoom * radiusFactor;
     let best: GameCubeId | null = null;
     let bestDist = Infinity;
     for (const view of this.views.values()) {
-      if (!view.online || !view.present) continue;
       const dist = Math.hypot(this.screenX(view.x) - px, this.screenY(view.y) - py);
       if (dist <= radius && dist < bestDist) {
         best = view.playerId;
@@ -1092,19 +1097,25 @@ export class GameRenderer {
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
 
-    // Стрелка важнее камеры: у мастера клик по ней двигает кубик, а не тащит вид.
-    for (const hit of this.arrowHits) {
-      if (Math.hypot(hit.x - x, hit.y - y) <= hit.radius) {
-        if (this.isDm && !this.acceptDmStep(hit.playerId)) return;
-        this.onMove(hit.dir, this.isDm ? hit.playerId : undefined);
-        return;
+    // Игроку всё просто: стрелка важнее камеры, остальное — не его дело.
+    if (!this.isDm) {
+      for (const hit of this.arrowHits) {
+        if (Math.hypot(hit.x - x, hit.y - y) <= hit.radius) {
+          this.onMove(hit.dir);
+          return;
+        }
       }
+      return;
     }
 
-    if (!this.isDm) return;
-
-    // Режим телепорта важнее всего остального: мастер уже выбрал кубик и
-    // целится клеткой, поэтому ни телевизор, ни камера тут не мешают.
+    // Мастер. Порядок такой:
+    //  1. режим телепорта — он уже выбран и ждёт клетку;
+    //  2. тело кубика — это выбор кубика (панель действий);
+    //  3. стрелка — шаг за этот кубик;
+    //  4. корпус телевизора — взять под контроль;
+    //  5. всё остальное — камера.
+    // Кубик раньше стрелки намеренно: стрелка стоит в полклетки от центра, и
+    // без этого «клик по кубу» у самого края уезжал в шаг вместо панели.
     if (this.teleportMode) {
       const cell = this.cellAt(x, y);
       const allowed =
@@ -1114,16 +1125,22 @@ export class GameRenderer {
       return;
     }
 
-    // Корпус телевизора: мастер берёт его под контроль. Камеру не тащим.
-    if (this.tvHitTest(x, y)) {
-      this.onTvClick?.();
-      return;
-    }
-
-    // Кубик игрока: мастер выбирает его и получает панель действий.
     const cube = this.cubeHitTest(x, y);
     if (cube !== null) {
       this.onCubeClick?.(cube);
+      return;
+    }
+
+    for (const hit of this.arrowHits) {
+      if (Math.hypot(hit.x - x, hit.y - y) <= hit.radius) {
+        if (!this.acceptDmStep(hit.playerId)) return;
+        this.onMove(hit.dir, hit.playerId);
+        return;
+      }
+    }
+
+    if (this.tvHitTest(x, y)) {
+      this.onTvClick?.();
       return;
     }
 

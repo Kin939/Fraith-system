@@ -386,11 +386,12 @@ export const GamePage: React.FC = () => {
     clearCubeSelection();
   }, [teleport, clearCubeSelection]);
 
-  // Кубик ушёл (или игрока нет) — панель закрываем, чтобы не жать в пустоту.
+  // Кубик исчез из комнаты — панель закрываем, чтобы не жать в пустоту.
+  // Погасший куб (игрок не в сети или свернул вкладку) остаётся доступен:
+  // перенос и разряд мастеру это не мешает.
   useEffect(() => {
     if (selectedCube === null) return;
-    const view = players.find((player) => player.playerId === selectedCube);
-    if (!view || !view.online || view.present === false) clearCubeSelection();
+    if (!players.some((player) => player.playerId === selectedCube)) clearCubeSelection();
   }, [players, selectedCube, clearCubeSelection]);
 
   useEffect(() => {

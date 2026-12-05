@@ -24,6 +24,7 @@
     "test:recovery": "node scripts/test-frontend-recovery.mjs",
     "perf:render": "node scripts/perf-render.mjs",
     "test:possession": "node scripts/test-possession.mjs",
+    "test:dm-panel": "node scripts/test-dm-panel.mjs",
     "perf:render:effect": "node scripts/perf-render.mjs --effect"
   },
   "dependencies": {
