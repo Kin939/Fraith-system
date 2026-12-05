@@ -36,8 +36,12 @@ function makeCtx() {
         if (typeof key === 'symbol') return undefined;
         const name = String(key);
         if (name.startsWith('create') && name.endsWith('Gradient')) {
+          // Линейные градиенты — это тела кубов и панели; радиальные — ореолы,
+          // искры и вспышки. Разделяем, иначе эффект «засвечивает» счётчик.
+          const kind = name === 'createLinearGradient' ? 'gradients-linear' : 'gradients-radial';
           return () => {
             bump('gradients');
+            bump(kind);
             return { addColorStop() {} };
           };
         }
@@ -242,12 +246,13 @@ try {
       { key: 'p2', playerId: 2, cell: { x: 1, y: 3 }, color: '#fca5a5', online: true, present: true, readyAt: 0 },
       { key: 'p3', playerId: 3, cell: { x: 4, y: 4 }, color: '#a7f3d0', online: true, present: true, readyAt: 0 },
     ]);
-    // Пока комета в полёте, тело кубика не рисуется: ореол-«arc» на куб
+    // Пока комета в полёте, тело кубика не рисуется: линейный градиент корпуса
     // появляется только после приземления, поэтому кадров с кометой на один
-    // ореол меньше.
+    // «корпус» меньше. Считаем именно линейные градиенты — искры и вспышки
+    // пользуются радиальными и счётчик не засоряют.
     counters.clear();
     renderer.render(3.0, 5000);
-    const arcsInFlight = counters.get('arc') ?? 0;
+    const bodiesInFlight = counters.get('gradients-linear') ?? 0;
     check('пока летит комета, тело куба не рисуется', renderer.flightFor('p1')?.landed === false, renderer.flights[0]);
     flight.startedAt = performance.now() - 900;
     renderer.update(1 / 60, 5100);
@@ -259,11 +264,11 @@ try {
     );
     counters.clear();
     renderer.render(3.2, 5300);
-    const arcsLanded = counters.get('arc') ?? 0;
+    const bodiesLanded = counters.get('gradients-linear') ?? 0;
     check(
       'после приземления куб снова в кадре',
-      arcsLanded === arcsInFlight + 1,
-      `в полёте ${arcsInFlight}, после ${arcsLanded}`
+      bodiesLanded === bodiesInFlight + 1,
+      `в полёте ${bodiesInFlight}, после ${bodiesLanded}`
     );
   }
 
