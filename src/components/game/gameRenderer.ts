@@ -276,10 +276,10 @@ interface ArrowHit {
 }
 
 /**
- * «?» над мебелью — не стрелка, а кнопка. Живёт прямо на корпусе радио или на
- * панели замка, а не на линии между клетками: так знак не обрезается краем
- * клетки и его не закрашивает сама мебель. Клик по нему открывает интерфейс,
- * кубик при этом стоит на месте.
+ * «?» у мебели — не стрелка, а кнопка, ровно как «?» вместо стрелки у барьера.
+ * Стоит на линии между клетками: сбоку от радио (кубик в той же строке) или
+ * сверху над кубиком (под радио и при подходе наискосок); у панели замка —
+ * только сверху. Клик по нему открывает интерфейс, кубик остаётся на месте.
  */
 interface FurnitureMark {
   what: 'radio' | 'lock';
@@ -312,6 +312,10 @@ const FLIGHT_MS = 620;
 const LIGHTNING_MS = 460;
 /** Сколько луч сущности догорает после того, как широкая волна дошла. */
 const LASER_AFTERGLOW_MS = 620;
+/** Сколько полое кольцо волны сжимается в кубик, прежде чем исчезнуть в нём. */
+const LASER_IMPLODE_MS = 360;
+/** Радиус полого кольца у самого кубика, в долях клетки. */
+const WAVE_RING_START = 0.3;
 
 /**
  * Момент, когда кубик исчезает: у барьера он доезжает до стекла за
@@ -455,6 +459,9 @@ export class GameRenderer {
   private arrowHits: ArrowHit[] = [];
   /** «?» поверх мебели: рисуются последними и ловят клик раньше стрелок. */
   private furnitureMarks: FurnitureMark[] = [];
+  /** У кого сейчас есть кнопка взаимодействия сверху: у этой мебели «?» молчит. */
+  private hintCube: GameCubeId | null = null;
+  private hintWhat: 'radio' | 'lock' | null = null;
   private pointerDown: { x: number; y: number; cameraX: number; cameraY: number } | null = null;
   private dragging = false;
 
@@ -724,6 +731,16 @@ export class GameRenderer {
     if (!state || !state.active || state.startedAt !== this.radioBeeped.session) {
       this.radioBeeped = { session: state?.startedAt ?? 0, count: 0 };
     }
+  }
+
+  /**
+   * У какого кубика сверху уже висит кнопка взаимодействия и с чем именно.
+   * Тогда знак «?» на карте у этой же мебели не рисуется: два приглашения к
+   * одному действию — лишний шум.
+   */
+  setInteractionHint(cube: GameCubeId | null, what: 'radio' | 'lock' | null): void {
+    this.hintCube = cube;
+    this.hintWhat = what;
   }
 
   /** Кодовый замок: решён ли код и что уже нажал игрок. */
@@ -3864,30 +3881,43 @@ export class GameRenderer {
     const tipY = ey + (ty - ey) * k;
     // Тонкий след — он остаётся на месте, пока волна не накрыла цель.
     this.drawLaserBeam(ex, ey, tx, ty, power * 0.45, cell);
-    // Передний край: толстый луч до кончика и горячее кольцо на нём.
+    // Передний край: толстый луч до кончика.
     this.drawLaserBeam(ex, ey, tipX, tipY, power, cell, wave);
-    this.drawWaveFront(tipX, tipY, power, cell, wave);
-    if (k >= 1) this.drawLaserFlare(tx, ty, power, cell);
+
+    if (since < struck) {
+      // Пока волна летит — полое кольцо идёт вместе с её кончиком.
+      this.drawWaveFront(tipX, tipY, power, cell * WAVE_RING_START * (1 + k * 0.6));
+      return;
+    }
+
+    // Волна дошла — и кольцо СЖИМАЕТСЯ В кубик: радиус падает до нуля, свет
+    // исчезает внутри цели. Так казнь читается как «втянуло», а не «хлопнуло».
+    this.drawLaserFlare(tx, ty, power, cell);
+    const t = clamp01((since - struck) / LASER_IMPLODE_MS);
+    this.drawWaveFront(tx, ty, power * (1 - t * 0.9), cell * WAVE_RING_START * 1.6 * (1 - t));
   }
 
-  /** Передний край волны: светящееся кольцо, которое и добивает кубик. */
-  private drawWaveFront(x: number, y: number, power: number, cell: number, wave: number): void {
+  /**
+   * Полое кольцо волны: только обод и мягкое свечение вокруг него, без заливки.
+   * Кольцо — это и есть передний край света; дойдя до кубика, оно сжимается в
+   * него до нуля (`LASER_IMPLODE_MS`).
+   */
+  private drawWaveFront(x: number, y: number, power: number, radius: number): void {
+    if (power <= 0.02 || radius <= 0.6) return;
     const ctx = this.ctx;
-    const radius = cell * 0.1 * wave;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    const halo = ctx.createRadialGradient(x, y, 0, x, y, radius * 2.2);
-    halo.addColorStop(0, `rgba(255, 255, 255, ${0.9 * power})`);
-    halo.addColorStop(0.35, `rgba(255, 96, 88, ${0.5 * power})`);
-    halo.addColorStop(1, 'rgba(255, 60, 60, 0)');
-    ctx.fillStyle = halo;
+    // Мягкое свечение вокруг обода — сам круг остаётся полым.
+    ctx.strokeStyle = `rgba(255, 84, 76, ${0.3 * power})`;
+    ctx.lineWidth = Math.max(3, radius * 0.42);
     ctx.beginPath();
-    ctx.arc(x, y, radius * 2.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = `rgba(255, 236, 230, ${0.75 * power})`;
-    ctx.lineWidth = Math.max(1.2, cell * 0.02);
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    // Сам обод: тонкая горячая линия.
+    ctx.strokeStyle = `rgba(255, 242, 238, ${0.85 * power})`;
+    ctx.lineWidth = Math.max(1.2, radius * 0.13);
     ctx.beginPath();
-    ctx.arc(x, y, radius * 1.5, 0, Math.PI * 2);
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -5946,12 +5976,17 @@ export class GameRenderer {
   }
 
   /**
-   * «?» поверх мебели.
+   * «?» у мебели — на линии между клетками, как у барьера.
    *
-   * Раньше знак стоял на линии между клетками и наполовину уезжал под корпус
-   * радио или за край экрана. Теперь он висит прямо на мебели — на корпусе
-   * радио и на панели замка, — поэтому всегда целый и всегда на виду. Это не
-   * шаг: клик по нему открывает интерфейс, а кубик остаётся на месте.
+   * Барьер прячет стрелку шага и ставит на её место «?»; у мебели то же самое:
+   * знак встаёт **на границу** клеток, а не висит на корпусе и не уезжает
+   * наискосок. Вариантов ровно два — **сбоку** (кубик в той же строке, что и
+   * радио) и **сверху** (кубик под радио или подошёл наискосок). У панели
+   * замка знак только сверху: она висит над туннелем, и подойти к ней можно
+   * лишь по его клеткам.
+   *
+   * Это не шаг: клик по знаку открывает интерфейс, а кубик остаётся на месте.
+   * Рисуется знак последним слоем кадра — поверх корпуса, тумана и барьера.
    */
   private drawFurnitureMarks(time: number): void {
     this.furnitureMarks = [];
@@ -5966,9 +6001,10 @@ export class GameRenderer {
 
     const cellPx = this.cell * this.zoom;
     const breathe = 0.82 + 0.18 * Math.sin(time * 3.4);
-    const radius = Math.max(13, cellPx * 0.16);
-    // Кегль — как у барьерного «?»: знак не должен быть мельче стрелок.
-    const fontPx = Math.max(16, cellPx * 0.26);
+    // Поле клика — как у барьерного «?»: палец должен попадать без прицела.
+    const radius = Math.max(24, cellPx * 0.22);
+    // И кегль тот же, что у барьера: один знак на всю карту.
+    const fontPx = Math.max(13, cellPx * 0.23);
     // Мебель держит один кубик: знак видит только первый подошедший.
     const radioHolder = this.radio?.nearBy ?? null;
     const lockHolder = this.lock?.nearBy ?? null;
@@ -5978,44 +6014,30 @@ export class GameRenderer {
       const death = this.deaths.get(view.key);
       if (death && performance.now() - death.startedAt < deathTotal(death)) continue;
 
+      // Свет: знак стоит на границе своей клетки, а своя клетка освещена всегда.
+      const lit = this.cellAlpha(view.cell.x, view.cell.y) > 0.05;
       const marks: Array<{ what: 'radio' | 'lock'; x: number; y: number; lit: boolean }> = [];
 
       if ((radioHolder === null || radioHolder === view.playerId) && isNearRadio(view.cell)) {
-        // Радио — часть комнаты: берём свет и у соседей, как при его отрисовке.
-        const lit =
-          Math.max(
-            this.cellAlpha(GAME_RADIO_CELL.x, GAME_RADIO_CELL.y),
-            this.cellAlpha(GAME_RADIO_CELL.x - 1, GAME_RADIO_CELL.y),
-            this.cellAlpha(GAME_RADIO_CELL.x, GAME_RADIO_CELL.y + 1),
-            this.cellAlpha(GAME_RADIO_CELL.x - 1, GAME_RADIO_CELL.y + 1)
-          ) > 0.05;
-        // Знак висит на динамике внизу слева: шкала с красной линией и
-        // экранчик остаются видны — знак не закрывает то, зачем сюда пришли.
-        marks.push({
-          what: 'radio',
-          x: this.screenX(GAME_RADIO_CELL.x) + cellPx * 0.27,
-          y: this.screenY(GAME_RADIO_CELL.y) + cellPx * 0.76,
-          lit,
-        });
+        // Сверху уже есть кнопка взаимодействия — второй знак на карте лишний.
+        const buttonHere = this.hintCube === view.playerId && this.hintWhat === 'radio';
+        if (!buttonHere) {
+          const at = this.radioMarkPoint(view.cell);
+          marks.push({ what: 'radio', x: at.x, y: at.y, lit });
+        }
       }
 
       if ((lockHolder === null || lockHolder === view.playerId) && isNearLockPad(view.cell)) {
-        const rect = this.lockPadRect();
-        const lit =
-          Math.max(
-            this.cellAlpha(GAME_LOCK_PAD_CELL.x, GAME_LOCK_PAD_CELL.y),
-            this.cellAlpha(GAME_LOCK_PAD_CELL.x - 1, GAME_LOCK_PAD_CELL.y)
-          ) > 0.05;
+        // Панель висит над туннелем — знак только сверху, по её нижней кромке.
         marks.push({
           what: 'lock',
-          x: rect.x + rect.w / 2,
-          y: rect.y + rect.h / 2,
+          x: this.screenX(GAME_LOCK_PAD_CELL.x + 0.5),
+          y: this.screenY(GAME_LOCK_PAD_CELL.y),
           lit,
         });
       }
 
       for (const mark of marks) {
-        // В темноте знак не светится вместе с мебелью — незачем подсказывать.
         if (!mark.lit) continue;
         if (mark.x + radius < 0 || mark.y + radius < 0) continue;
         if (mark.x - radius > this.width || mark.y - radius > this.height) continue;
@@ -6029,10 +6051,35 @@ export class GameRenderer {
           playerId: view.playerId,
           x: mark.x,
           y: mark.y,
-          radius: radius * 1.15,
+          radius,
         });
       }
     }
+  }
+
+  /**
+   * Точка знака у радио. Кубик в той же строке — знак **сбоку**, у края корпуса
+   * (там, где стояла бы стрелка шага). Кубик под радио или наискосок — знак
+   * **сверху**: по нижней кромке корпуса, ровно над кубиком. Наискосок знак не
+   * ставится никогда.
+   */
+  private radioMarkPoint(cell: GameCell): { x: number; y: number } {
+    const dx = GAME_RADIO_CELL.x - cell.x;
+    const dy = GAME_RADIO_CELL.y - cell.y;
+    // Наискосок не бывает: из двух осей берём ту, где кубик ближе к корпусу
+    // (при равенстве — боковую), и ставим знак на кромку по этой оси.
+    const sideways = dy === 0 ? dx !== 0 : Math.abs(dx) > Math.abs(dy);
+    if (sideways) {
+      return {
+        x: this.screenX(GAME_RADIO_CELL.x + (dx > 0 ? 0 : 1)),
+        y: this.screenY(GAME_RADIO_CELL.y + 0.5),
+      };
+    }
+    // Кубик ниже корпуса — знак на нижней кромке; выше — на верхней.
+    return {
+      x: this.screenX(GAME_RADIO_CELL.x + 0.5),
+      y: this.screenY(GAME_RADIO_CELL.y + (dy < 0 ? 1 : 0)),
+    };
   }
 
   /**
