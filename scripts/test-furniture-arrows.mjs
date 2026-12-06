@@ -131,8 +131,8 @@ try {
 
   /**
    * Кадр с одним кубиком (и, если надо, соседями); возвращает знаки, стрелки и
-   * нарисованные тексты. Держателей мебели можно задать явно — так проверяется
-   * правило «один знак на объект».
+   * нарисованные тексты. Мебель никого не «держит»: знак у неё видит каждый,
+   * кто подошёл, — это и проверяем.
    */
   function frame({
     cell,
@@ -140,8 +140,6 @@ try {
     playerId = 1,
     dim = 0,
     online = true,
-    radioNearBy,
-    lockNearBy,
     others = [],
   }) {
     const actions = { moves: [], interacts: [] };
@@ -155,20 +153,6 @@ try {
     // Полотно в тесте есть, но размер ему никто не сообщал: без этого знак
     // считается уехавшим за кадр и не рисуется.
     renderer.resize?.();
-    if (radioNearBy !== undefined) {
-      renderer.setRadio({
-        active: false,
-        startedAt: 0,
-        untilAt: 0,
-        by: null,
-        channel: 0,
-        epoch: 0,
-        nearBy: radioNearBy,
-      });
-    }
-    if (lockNearBy !== undefined) {
-      renderer.setLock({ nearBy: lockNearBy, solved: false, owner: null, entry: [], length: 10 });
-    }
     renderer.setPlayers([
       {
         key: `p${playerId}`,
@@ -326,59 +310,24 @@ try {
   }
 
   {
-    // Кубик подошёл наискосок: знак не встаёт в угол между клетками, а уходит
-    // на кромку корпуса — туда же, куда он встал бы у кубика снизу.
+    // Кубик подошёл наискосок: на его оси место занято стрелкой шага, поэтому
+    // знака нет вовсе — шаг остаётся шагом. В радио всё равно можно попасть
+    // кликом по самому корпусу.
     const diagonal = { x: radio.x - 1, y: radio.y + 1 };
-    const { renderer, marks } = frame({ cell: diagonal });
+    const { renderer, actions, marks, arrows } = frame({ cell: diagonal });
     const mark = marks.find((entry) => entry.what === 'radio');
-    const lineX = renderer.screenX(radio.x + 0.5);
-    const lineY = renderer.screenY(radio.y + 1);
-    const cornerX = renderer.screenX(radio.x);
-    const cornerY = renderer.screenY(radio.y + 1);
-    check(
-      'наискосок знака нет: он на кромке корпуса, а не в углу клеток',
-      mark &&
-        Math.abs(mark.x - lineX) < 1 &&
-        Math.abs(mark.y - lineY) < 1 &&
-        Math.hypot(mark.x - cornerX, mark.y - cornerY) > 4,
-      mark && `${mark.x.toFixed(1)};${mark.y.toFixed(1)} вместо ${lineX.toFixed(1)};${lineY.toFixed(1)}`
-    );
-  }
-
-  /* ------------------------------ кнопка сверху прячет знак у радио */
-
-  {
-    const { renderer, marks } = frame({ cell: radioSpot });
-    check('без кнопки знак у радио есть', marks.some((mark) => mark.what === 'radio'), JSON.stringify(marks));
-    renderer.setInteractionHint(1, 'radio');
-    renderer.update?.(1 / 60, 4000);
-    renderer.render(4000, 4000);
-    check(
-      'кнопка взаимодействия уже висит — знака у радио нет',
-      !renderer.furnitureMarks.some((mark) => mark.what === 'radio'),
-      JSON.stringify(renderer.furnitureMarks)
-    );
-    renderer.setInteractionHint(null, null);
-    renderer.update?.(1 / 60, 4100);
-    renderer.render(4100, 4100);
-    check(
-      'кнопка пропала — знак вернулся',
-      renderer.furnitureMarks.some((mark) => mark.what === 'radio'),
-      JSON.stringify(renderer.furnitureMarks)
-    );
-  }
-
-  {
-    // Кнопка «замка» знак у радио не прячет: это про другую мебель.
-    const { renderer } = frame({ cell: radioSpot });
-    renderer.setInteractionHint(1, 'lock');
-    renderer.update?.(1 / 60, 4200);
-    renderer.render(4200, 4200);
-    check(
-      'кнопка у другой мебели знак у радио не гасит',
-      renderer.furnitureMarks.some((mark) => mark.what === 'radio'),
-      JSON.stringify(renderer.furnitureMarks)
-    );
+    // Сбоку от этого кубика стоит стрелка шага на восток — знак её не занимает.
+    const east = arrows.find((hit) => hit.dir === 'e');
+    check('наискосок знака у радио нет', !mark, JSON.stringify(marks));
+    check('…а стрелка шага на её месте', Boolean(east), arrows.map((hit) => hit.dir).join(' '));
+    if (east) {
+      click(renderer, east);
+      check(
+        'наискосок шаг по-прежнему работает',
+        actions.moves.length === 1 && actions.moves[0][0] === 'e' && actions.interacts.length === 0,
+        JSON.stringify(actions)
+      );
+    }
   }
 
   /* --------------------------------- знак тот же, что перед барьером */
@@ -395,62 +344,31 @@ try {
     check('у мебели тот же знак, что у барьера', Boolean(radioFont) && radioFont === barrierFont, `${radioFont} / ${barrierFont}`);
   }
 
-  /* -------------------------------------------- один знак на объект */
+  /* ------------------------------------ мебель никого не держит */
 
   {
-    // Кубик 1 стоит у радио, но радио держит кубик 2 — знака у первого нет.
-    const { marks } = frame({ cell: radioSpot, radioNearBy: 2 });
-    check('у второго подошедшего знака нет', !marks.some((mark) => mark.what === 'radio'), JSON.stringify(marks));
+    // Оба кубика у радио: знак видит каждый. Кто первый нажал — тот и в эфире,
+    // у второго нажатие просто ничего не делает (это уже забота страницы).
+    const others = [{ playerId: 2, cell: { x: radio.x, y: radio.y + 1 } }];
+    const me = frame({ cell: radioSpot, others });
+    check('знак у радио есть у первого', me.marks.some((mark) => mark.what === 'radio' && mark.playerId === 1), JSON.stringify(me.marks));
+
+    const dm = frame({ cell: radioSpot, isDm: true, others });
+    const marks = dm.marks.filter((mark) => mark.what === 'radio').map((mark) => mark.playerId).sort();
+    check('мастер видит «?» у обоих подошедших', JSON.stringify(marks) === JSON.stringify([1, 2]), JSON.stringify(dm.marks));
   }
 
   {
-    // Смотрит мастер: знак «?» видит только держатель, и он на карте один.
-    const { marks } = frame({
-      cell: radioSpot,
-      isDm: true,
-      radioNearBy: 2,
-      others: [{ playerId: 2, cell: { x: radio.x, y: radio.y + 1 } }],
-    });
-    check(
-      'знак висит у того, кто держит радио',
-      marks.some((mark) => mark.what === 'radio' && mark.playerId === 2),
-      JSON.stringify(marks)
-    );
-    check(
-      'на объект ровно один «?»',
-      marks.filter((mark) => mark.what === 'radio').length === 1,
-      JSON.stringify(marks)
-    );
-  }
-
-  {
-    // Держатель отошёл: сервер отдаёт знак соседу — и тот видит «?» сразу.
-    const { marks } = frame({ cell: radioSpot, radioNearBy: 1 });
-    check(
-      'знак достаётся тому, кто остался рядом',
-      marks.some((mark) => mark.what === 'radio' && mark.playerId === 1),
-      JSON.stringify(marks)
-    );
-  }
-
-  {
-    // Игрок у панели, а держит её сосед: у этого кубика знака нет.
-    const { marks } = frame({ cell: padUnder, lockNearBy: 2 });
-    check('у панели знак тоже только у держателя', !marks.some((mark) => mark.what === 'lock'), JSON.stringify(marks));
-  }
-
-  {
-    // Мастер видит знак только у держателя: второй кубик у той же мебели — без «?».
+    // То же у панели: второй подошедший тоже видит знак и может нажать.
+    const padNeighbor = { x: pad.x + 1, y: pad.y };
     const { marks } = frame({
       cell: padUnder,
       isDm: true,
-      lockNearBy: 2,
-      others: [{ playerId: 2, cell: padUnder }, { playerId: 3, cell: padUnder }],
+      others: [{ playerId: 2, cell: padNeighbor }],
     });
     check(
-      'мастер видит «?» только у держателя',
-      marks.filter((mark) => mark.what === 'lock').length === 1 &&
-        marks.find((mark) => mark.what === 'lock')?.playerId === 2,
+      'у панели «?» тоже у каждого, кто подошёл',
+      marks.filter((mark) => mark.what === 'lock').length === 2,
       JSON.stringify(marks)
     );
   }
