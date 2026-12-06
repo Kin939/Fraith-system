@@ -1067,6 +1067,22 @@ if (dm.ok && cDm) {
     .catch(() => null);
   check('мастер без имени кубика действует тем, кто у радио', Boolean(dmAuto), dmAuto?.payload?.radio);
 
+  // Радио держит первый подошедший: у второго знака «?» нет и радио молчит.
+  check('у радио держатель — первый подошедший', lastSnapshot(cDm)?.payload?.radio?.nearBy === 1, lastSnapshot(cDm)?.payload?.radio);
+  // Клетка в первой комнате: не спавн (те «зарезервированы») и далеко от радио.
+  const awayCell = { x: 2, y: 2 };
+  check('кубик 1 отошёл от радио', await put(c1again, 1, awayCell));
+  const handedOver = await cDm
+    .waitFor((m) => (m.type === 'players' ? m.payload.radio?.nearBy === 2 : false), 4000)
+    .catch(() => null);
+  check('знак сразу переходит к тому, кто стоит рядом', Boolean(handedOver), handedOver?.payload?.radio);
+  check('кубик 1 вернулся к радио', await put(c1again, 1, nearRadio));
+  check(
+    'вернувшийся знак не отбирает — он у того, кто держит',
+    lastSnapshot(cDm)?.payload?.radio?.nearBy === 2,
+    lastSnapshot(cDm)?.payload?.radio
+  );
+
   // Освобождаем радио перед сценарием с замком.
   cDm.send({ type: 'radio-close' });
   await sleep(200);
@@ -1225,6 +1241,7 @@ if (dm.ok && cDm) {
   const frozen = await c2.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
   check('взгляд держит кубик: уйти с моста нельзя', frozen?.payload?.reason === 'frozen', frozen?.payload);
 
+  const beamMark = c2.log.length;
   const beam = await c2
     .waitFor((m) => (m.type === 'players' ? Boolean(m.payload.entity?.shot) : false), 9000)
     .catch(() => null);
@@ -1236,10 +1253,25 @@ if (dm.ok && cDm) {
     beam?.payload?.entity?.shot
   );
 
+  // Кубик не гибнет от самого выстрела: пока узкий луч дошёл и по нему бежит
+  // широкая волна, он ещё стоит на мосту — иначе анимацию не увидеть.
+  const beamSeenAt = beam?.receivedAt ?? Date.now();
+  await sleep(map.GAME_ENTITY_BEAM_MS + 120);
+  const earlyDeath = c2.log
+    .slice(beamMark)
+    .find((m) => m.type === 'shatter' && m.payload.playerId === 2);
+  check('от выстрела кубик ещё жив — его добивает вторая волна', !earlyDeath, earlyDeath?.payload);
+
   const eyeDeath = await c2
     .waitFor((m) => m.type === 'shatter' && m.payload.playerId === 2, 4000)
     .catch(() => null);
   check('луч убивает кубик', Boolean(eyeDeath), eyeDeath?.payload);
+  const strikeDelay = (eyeDeath?.receivedAt ?? 0) - beamSeenAt;
+  check(
+    'смерть наступает в конце второй волны, а не на выстреле',
+    strikeDelay >= map.GAME_ENTITY_BEAM_MS + map.GAME_ENTITY_WAVE_MS - 120,
+    `${strikeDelay} мс`
+  );
   check('смерть помечена глазом', eyeDeath?.payload?.kind === 'eye', eyeDeath?.payload);
   check(
     'до белого шума кубик не доходит — возврат на спавн',

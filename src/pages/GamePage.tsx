@@ -292,10 +292,19 @@ export const GamePage: React.FC = () => {
    * нужно помнить про выбор. Игрок действует только своим кубиком.
    */
   const cubeNear = useCallback(
-    (predicate: (cell: { x: number; y: number }) => boolean): GameCubeId | null => {
+    (
+      predicate: (cell: { x: number; y: number }) => boolean,
+      /** Держать мебель может только один кубик — у мастера он и главный. */
+      holder?: GameCubeId | null
+    ): GameCubeId | null => {
       const near = players.filter((player) => predicate(player.cell));
       if (near.length === 0) return null;
       if (isDm) {
+        // Мастер действует за того, кого мебель слушается: второй подошедший
+        // ей не отвечает, поэтому по умолчанию берём держателя.
+        if (holder !== null && holder !== undefined && near.some((p) => p.playerId === holder)) {
+          return holder;
+        }
         if (selectedCube !== null && near.some((player) => player.playerId === selectedCube)) {
           return selectedCube;
         }
@@ -307,7 +316,9 @@ export const GamePage: React.FC = () => {
     [players, isDm, selectedCube, selfPlayerId]
   );
 
-  const radioActor = useMemo(() => cubeNear(isNearRadio), [cubeNear]);
+  /** Кто держит мебель по серверу: знак «?» и сессия — только у него. */
+  const radioHolder = radio?.nearBy ?? null;
+  const radioActor = useMemo(() => cubeNear(isNearRadio, radioHolder), [cubeNear, radioHolder]);
   /** Кто сидит за радио прямо сейчас (по серверу). */
   const radioBy = radio?.by ?? null;
   const [dmRadioOpen, setDmRadioOpen] = useState(false);
@@ -324,9 +335,17 @@ export const GamePage: React.FC = () => {
     ? radioBy !== null && radioBy === radioActor
     : radioBy !== null && radioBy === selfPlayerId;
   const radioReadOnly = !radioOwned;
-  const lockActor = useMemo(() => cubeNear(isNearLockPad), [cubeNear]);
-  const nearRadio = radioActor !== null;
-  const nearLock = lockActor !== null;
+  const lockHolder = lock?.nearBy ?? null;
+  const lockActor = useMemo(() => cubeNear(isNearLockPad, lockHolder), [cubeNear, lockHolder]);
+  /**
+   * Мебель держит первый подошедший: знак «?» и кнопку взаимодействия видит
+   * только он. Второй игрок у того же радио знака не видит и кнопки не
+   * получает, а когда первый отходит, знак тут же достаётся тому, кто рядом.
+   */
+  const holdsRadio = radioActor !== null && (radioHolder === null || radioActor === radioHolder);
+  const holdsLock = lockActor !== null && (lockHolder === null || lockActor === lockHolder);
+  const nearRadio = holdsRadio;
+  const nearLock = holdsLock;
 
   /*
    * Время тикает раз в полсекунды: по нему считаются и остаток передачи, и
@@ -362,14 +381,16 @@ export const GamePage: React.FC = () => {
     (forCube?: GameCubeId) => {
       // Кубик можно назвать прямо: по «?» на карте мастер действует именно им.
       const actor = forCube ?? lockActor;
-      setPinSeed((seed) => seed + 1);
+      // Панель слушается только держателя: у второго кубика сессии не будет.
+      const mine = actor !== null && (lockHolder === null || actor === lockHolder);
       if (isDm) setDmPinOpen(true);
+      if (mine) setPinSeed((seed) => seed + 1);
       // Мастеру без кубика у панели открывать на сервере нечего — он смотрит.
-      if (actor === null) return;
+      if (!mine) return;
       // Имя кубика нужно мастеру: у игрока сервер и так знает, кто стучится.
       sendPinOpen(isDm ? actor : undefined);
     },
-    [isDm, lockActor, sendPinOpen]
+    [isDm, lockActor, lockHolder, sendPinOpen]
   );
 
   /** Мастер смотрит панель и без сессии: тогда нажатия никуда не идут. */
@@ -394,11 +415,12 @@ export const GamePage: React.FC = () => {
       }
       setTuneChannel(radio?.channel ?? 0);
       if (isDm) setDmRadioOpen(true);
-      // Без кубика рядом сессии не будет: мастер просто смотрит на корпус.
-      if (actor === null) return;
+      // Радио слушается только держателя: у второго кубика сессии не будет.
+      const mine = actor !== null && (radioHolder === null || actor === radioHolder);
+      if (!mine) return;
       sendRadioUse(isDm ? actor : undefined);
     },
-    [radioActor, radioBy, radio?.channel, isDm, sendRadioUse]
+    [radioActor, radioBy, radio?.channel, radioHolder, isDm, sendRadioUse]
   );
 
   /** Выйти из радио — оно гаснет и замолкает. */
@@ -426,10 +448,11 @@ export const GamePage: React.FC = () => {
    */
   const interact = useCallback(
     (what: 'radio' | 'lock' | 'auto' = 'auto', forCube?: GameCubeId) => {
-      // Мастеру мебель открывается и без кубика рядом: он смотрит интерфейс себе.
-      const lockReach = lockActor !== null || (isDm && what === 'lock');
+      // Мебель отвечает только держателю. Мастеру она открывается и без кубика
+      // рядом — он смотрит интерфейс себе, ничего не нажимая.
+      const lockReach = holdsLock || (isDm && what === 'lock');
       // Мастеру чужой сеанс не помеха: он откроет интерфейс себе и посмотрит.
-      const radioReach = radioActor !== null || (isDm && what === 'radio');
+      const radioReach = holdsRadio || (isDm && what === 'radio');
       if (what !== 'radio' && lockReach && !lockSolved) {
         openPin(forCube);
         return;
@@ -438,7 +461,7 @@ export const GamePage: React.FC = () => {
         openRadio(forCube);
       }
     },
-    [isDm, lockActor, lockSolved, radioActor, openPin, openRadio]
+    [holdsLock, holdsRadio, isDm, lockSolved, openPin, openRadio]
   );
   const interactRef = useRef(interact);
   interactRef.current = interact;
@@ -1227,9 +1250,7 @@ export const GamePage: React.FC = () => {
                 ? 'Замок открыт'
                 : 'Взаимодействовать · замок'
               : radioBusy
-                ? isDm
-                  ? 'Посмотреть · радио'
-                  : 'Радио занято'
+                ? 'Радио занято'
                 : 'Взаимодействовать · радио'}
             {isDm && (nearLock ? lockActor : radioActor) !== null && (
               <span className="text-white/30">· кубик {nearLock ? lockActor : radioActor}</span>
