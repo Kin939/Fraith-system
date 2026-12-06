@@ -140,6 +140,7 @@ try {
     playerId = 1,
     dim = 0,
     online = true,
+    readyAt = 0,
     others = [],
   }) {
     const actions = { moves: [], interacts: [] };
@@ -161,7 +162,7 @@ try {
         color: '#67e8f9',
         online,
         present: online,
-        readyAt: 0,
+        readyAt,
         dim,
       },
       ...others.map((other, index) => ({
@@ -249,6 +250,79 @@ try {
       click(renderer, arrow);
       check('обычная стрелка рядом по-прежнему шагает', actions.moves.length === 1 && actions.moves[0][0] === arrow.dir);
     }
+  }
+
+  /* ------------------------------------ кд шага: как у барьера */
+
+  {
+    // Личный кд шага общий для стрелок и для знака «?»: пока кубик не готов,
+    // у мебели нет ни знака, ни стрелок — совсем как у «?» перед барьером.
+    const { renderer, marks } = frame({ cell: radioSpot, readyAt: Date.now() + 60_000 });
+    check('в кд шага знака у радио нет', !marks.some((mark) => mark.what === 'radio'), JSON.stringify(marks));
+    check('…и стрелок тоже нет — кд один на всё', renderer.arrowHits.length === 0, renderer.arrowHits.length);
+
+    // Кубик готов — знак на месте.
+    const ready = frame({ cell: radioSpot, readyAt: Date.now() - 1_000 });
+    check(
+      'кд кончился — знак вернулся',
+      ready.marks.some((mark) => mark.what === 'radio'),
+      JSON.stringify(ready.marks)
+    );
+
+    // У панели замка то же правило.
+    const padCooling = frame({ cell: padUnder, readyAt: Date.now() + 60_000 });
+    check(
+      'в кд шага знака у пин-кода нет',
+      !padCooling.marks.some((mark) => mark.what === 'lock'),
+      JSON.stringify(padCooling.marks)
+    );
+  }
+
+  /* ------------------------------- клавиша в сторону «?» — та же кнопка */
+
+  {
+    // Знак стоит с той стороны куба, где мебель, и стрелки туда нет (клетка
+    // радио не пол). Значит, нажатие клавишей в эту сторону — не шаг, а
+    // нажатие: клавиатура работает как полноценная кнопка взаимодействия.
+    const { renderer, actions, marks } = frame({ cell: radioSpot });
+    const mark = marks.find((entry) => entry.what === 'radio');
+    check('знак у радио смотрит в сторону мебели', mark?.dir === 'e', mark?.dir);
+    check(
+      'стрелки в сторону радио нет — там мебель',
+      !renderer.arrowHits.some((hit) => hit.dir === 'e'),
+      renderer.arrowHits.map((hit) => hit.dir)
+    );
+
+    renderer.press('e');
+    check(
+      'клавиша в сторону знака открывает радио',
+      actions.interacts.at(-1)?.[0] === 'radio',
+      actions.interacts
+    );
+    check('…и кубик при этом не шагает', actions.moves.length === 0, actions.moves);
+
+    // А в сторону, где лежит стрелка, клавиша по-прежнему шагает.
+    const stepDir = renderer.arrowHits[0]?.dir;
+    renderer.press(stepDir);
+    check('в сторону стрелки клавиша по-прежнему шагает', actions.moves.length === 1, actions.moves);
+
+    // Кубик не готов — знака нет, и клавиша молчит.
+    const cooling = frame({ cell: radioSpot, readyAt: Date.now() + 60_000 });
+    cooling.renderer.press('e');
+    check('в кд шага клавиша в сторону мебели молчит', cooling.actions.interacts.length === 0, cooling.actions.interacts);
+  }
+
+  {
+    // Панель замка висит сверху: знак над кубиком, клавиша — вверх.
+    const { renderer, actions, marks } = frame({ cell: padUnder });
+    const mark = marks.find((entry) => entry.what === 'lock');
+    check('знак у панели смотрит вверх', mark?.dir === 'n', mark?.dir);
+    renderer.press('n');
+    check(
+      'клавиша вверх у панели открывает пин-код',
+      actions.interacts.at(-1)?.[0] === 'lock',
+      actions.interacts
+    );
   }
 
   /* ------------------------------------- знак едет вместе с кубом */
