@@ -946,13 +946,12 @@ if (dm.ok && cDm) {
   const radioReach = await c2.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
   check('издалека радио не слушается', radioReach?.payload?.reason === 'reach', radioReach?.payload);
 
-  // Радио могло остаться говорящим с прошлого запуска: передача живёт в
-  // хранилище объекта, поэтому ждём её конца, а не притворяемся, что она кончилась.
+  // Радио могло остаться открытым с прошлого запуска — закрываем и идём дальше.
   const radioSnap = lastSnapshot(cDm)?.payload?.radio;
   if (radioSnap?.active) {
-    const waitMs = Math.max(0, radioSnap.untilAt - (Date.now() + serverOffset(cDm))) + 300;
-    console.log(`  note  радио ещё говорит с прошлого запуска — жду ${(waitMs / 1000).toFixed(1)} с`);
-    await sleep(waitMs);
+    console.log('  note  радио открыто с прошлого запуска — закрываю');
+    cDm.send({ type: 'radio-close' });
+    await sleep(300);
   }
 
   const nearRadio = { x: 11, y: 1 };
@@ -962,45 +961,96 @@ if (dm.ok && cDm) {
   const radioOn = await c1again
     .waitFor((m) => (m.type === 'players' ? m.payload.radio?.active === true : false), 4000)
     .catch(() => null);
-  check('взаимодействие включает радио', Boolean(radioOn), radioOn?.payload?.radio);
+  check('взаимодействие открывает радио', Boolean(radioOn), radioOn?.payload?.radio);
   check(
-    'передача длится ровно столько, сколько считает модуль морзянки',
-    radioOn !== null &&
-      Math.abs(radioOn.payload.radio.untilAt - radioOn.payload.radio.startedAt - morse.radioTransmissionMs()) < 5,
-    radioOn && radioOn.payload.radio.untilAt - radioOn.payload.radio.startedAt
+    'сессия радио не кончается сама — её закрывает игрок',
+    radioOn !== null && radioOn.payload.radio.untilAt === 0,
+    radioOn?.payload?.radio
   );
-  check('радио помнит, кто его включил', radioOn?.payload?.radio?.by === 1, radioOn?.payload?.radio);
+  check('радио помнит, кто за ним сидит', radioOn?.payload?.radio?.by === 1, radioOn?.payload?.radio);
+  check(
+    'поиск волны стартует вместе с сессией',
+    radioOn !== null && Math.abs(radioOn.payload.radio.epoch - radioOn.payload.radio.startedAt) < 5,
+    radioOn?.payload?.radio
+  );
+
+  // Шкала: игрок крутит её из интерфейса, канал тут же виден всем.
+  c1again.send({ type: 'radio-tune', payload: { channel: 4 } });
+  const tuned = await c1again
+    .waitFor((m) => (m.type === 'players' ? m.payload.radio?.channel === 4 : false), 4000)
+    .catch(() => null);
+  check('игрок настраивает канал, и его видно всем', Boolean(tuned), tuned?.payload?.radio);
 
   c1again.mark = c1again.log.length;
+  c1again.send({ type: 'radio-tune', payload: { channel: 40 } });
+  const badChannel = await c1again.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('канала вне шкалы не существует', badChannel?.payload?.reason === 'bad-message', badChannel?.payload);
+
+  // За радио сидит кубик 1: второму туда нельзя, даже если он подошёл.
+  check('кубик 2 тоже подошёл к радио', await put(c2, 2, { x: 11, y: 0 }));
+  c2.mark = c2.log.length;
+  c2.send({ type: 'radio-use' });
+  const radioBusy = await c2.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('пока один сидит за радио, второй ждёт', radioBusy?.payload?.reason === 'busy', radioBusy?.payload);
+
+  c2.mark = c2.log.length;
+  c2.send({ type: 'radio-tune', payload: { channel: 2 } });
+  const tuneStranger = await c2.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('чужой не крутит шкалу', tuneStranger?.payload?.reason === 'spectator', tuneStranger?.payload);
+
+  // Вышел — радио гаснет и замолкает.
+  c1again.mark = c1again.log.length;
+  c1again.send({ type: 'radio-close' });
+  const radioOff = await c1again
+    .waitFor((m) => (m.type === 'players' ? m.payload.radio?.active === false : false), 4000)
+    .catch(() => null);
+  check('выход из интерфейса гасит радио', Boolean(radioOff), radioOff?.payload?.radio);
+  check('за радио снова никто не сидит', radioOff?.payload?.radio?.by === null, radioOff?.payload?.radio);
+
+  // И снова включаем: дальше по сценарию радио должно быть открыто.
   c1again.send({ type: 'radio-use' });
-  const radioBusy = await c1again.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
-  check('пока идёт передача, радио не трогают', radioBusy?.payload?.reason === 'busy', radioBusy?.payload);
+  await c1again
+    .waitFor((m) => (m.type === 'players' ? m.payload.radio?.active === true : false), 4000)
+    .catch(() => null);
 
   // Мастер своего кубика не имеет: он называет, чей кубик действует. Так же
   // работает кнопка взаимодействия у него в интерфейсе.
+  // Далёкая клетка — любой свободный спавн: позиции кубиков живут между прогонами.
+  const busyCells = (lastSnapshot(cDm)?.payload?.players ?? []).map((p) => `${p.cell.x}:${p.cell.y}`);
+  const farCell = [0, 1, 2, 3, 4]
+    .flatMap((y) => [0, 1, 2, 3, 4].map((x) => ({ x, y })))
+    .find((cell) => !busyCells.includes(`${cell.x}:${cell.y}`));
+  check('кубик 3 стоит далеко от радио', farCell ? await put(c3, 3, farCell) : true);
   cDm.mark = cDm.log.length;
-  cDm.send({ type: 'radio-use', payload: { playerId: 2 } });
+  cDm.send({ type: 'radio-use', payload: { playerId: 3 } });
   const dmFar = await cDm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
   check('мастер за далёкий кубик радио не включает', dmFar?.payload?.reason === 'reach', dmFar?.payload);
 
+  // За радио уже сидит кубик 1 — мастер за него просто продолжает сессию.
   cDm.mark = cDm.log.length;
   cDm.send({ type: 'radio-use', payload: { playerId: 1 } });
-  const dmBusy = await cDm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
-  check(
-    'мастер действует тем кубиком, который назвал',
-    dmBusy?.payload?.reason === 'busy',
-    dmBusy?.payload
-  );
+  const dmSame = await cDm
+    .waitFor((m) => (m.type === 'players' ? m.payload.radio?.by === 1 : false), 3000)
+    .catch(() => null);
+  check('мастер действует тем кубиком, который назвал', Boolean(dmSame), dmSame?.payload?.radio);
+
+  cDm.send({ type: 'radio-tune', payload: { channel: 7 } });
+  const dmTune = await cDm
+    .waitFor((m) => (m.type === 'players' ? m.payload.radio?.channel === 7 : false), 3000)
+    .catch(() => null);
+  check('мастер крутит шкалу за того, кто за радио', Boolean(dmTune), dmTune?.payload?.radio);
 
   // Клик по радио на карте: мастер ничего не выбирал, но у радио стоит кубик 1.
   cDm.mark = cDm.log.length;
   cDm.send({ type: 'radio-use' });
-  const dmAuto = await cDm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
-  check(
-    'мастер без имени кубика действует тем, кто у радио',
-    dmAuto?.payload?.reason === 'busy',
-    dmAuto?.payload
-  );
+  const dmAuto = await cDm
+    .waitFor((m) => (m.type === 'players' ? m.payload.radio?.by === 1 : false), 3000)
+    .catch(() => null);
+  check('мастер без имени кубика действует тем, кто у радио', Boolean(dmAuto), dmAuto?.payload?.radio);
+
+  // Освобождаем радио перед сценарием с замком.
+  cDm.send({ type: 'radio-close' });
+  await sleep(200);
 
   /* ----------------------------------------------------------- кодовый замок */
 
@@ -1452,7 +1502,7 @@ check(
 );
 check(
   'сущность висит по другую сторону моста',
-  map.GAME_ENTITY_CENTER.x - 0.9 > map.GAME_BRIDGE_X + 0.5 && map.GAME_ENTITY_CENTER.x > map.GAME_BRIDGE_X + 1
+  map.GAME_ENTITY_CENTER.x - 0.9 > map.GAME_BRIDGE_X + 0.5 && map.GAME_ENTITY_CENTER.x >= map.GAME_BRIDGE_X + 2
 );
 check(
   'реплика печатается вдвое быстрее, а казнь идёт вдвое медленнее',
@@ -1495,6 +1545,35 @@ check(
 check(
   'мир вырос до третьей комнаты и белого шума',
   map.GAME_WORLD.maxX >= 19 && map.GAME_WORLD.minY <= -5
+);
+check(
+  'панель замка трогают только из туннеля',
+  !map.isNearLockPad({ x: 12, y: 2 }) &&
+    !map.isNearLockPad({ x: 12, y: 1 }) &&
+    map.isTunnelCell({ x: 13, y: 2 }) &&
+    map.isNearLockPad({ x: 13, y: 2 }) &&
+    map.isNearLockPad({ x: 14, y: 2 }) &&
+    !map.isNearLockPad({ x: 11, y: 2 })
+);
+check(
+  'поиск волны: сигнал детерминирован и живёт в шкале',
+  (() => {
+    const a = morse.radioSignalAt(1_700_000_000_000, 1_700_000_003_000);
+    const b = morse.radioSignalAt(1_700_000_000_000, 1_700_000_003_000);
+    const c = morse.radioSignalAt(1_700_000_000_000, 1_700_000_013_000);
+    const inside = (s) =>
+      Number.isInteger(s.channel) && s.channel >= 0 && s.channel < morse.GAME_RADIO_CHANNELS &&
+      Number.isInteger(s.value) && s.value >= 1 && s.value <= 99;
+    return (
+      a.channel === b.channel &&
+      a.value === b.value &&
+      inside(a) &&
+      inside(c) &&
+      c.index === a.index + 1 &&
+      c.untilAt - a.untilAt === morse.GAME_RADIO_SIGNAL_MS &&
+      (a.channel !== c.channel || a.value !== c.value)
+    );
+  })()
 );
 check(
   'код замка — ровно тот, что просил мастер',

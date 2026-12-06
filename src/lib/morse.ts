@@ -196,3 +196,45 @@ export function morseSignalIndexAt(elapsed: number): number {
   }
   return count;
 }
+
+/* ------------------------------------------------------------- поиск волны */
+
+/** Сколько каналов на шкале радио: десять невидимых отрезков. */
+export const GAME_RADIO_CHANNELS = 10;
+
+/** Через сколько сигнал перескакивает на другой канал, мс. */
+export const GAME_RADIO_SIGNAL_MS = 10_000;
+
+/**
+ * Где сейчас «живая» частота и какое число она показывает.
+ *
+ * Считается из опорного времени (`epoch` — момент, когда кто-то сел за радио)
+ * и текущих часов, поэтому и сервер, и все клиенты получают одно и то же без
+ * единого таймера: сигнал сам перескакивает каждые десять секунд. Число на
+ * канале — приманка, отвлекающая от морзянки, поэтому оно случайное от 1 до 99.
+ */
+export function radioSignalAt(
+  epoch: number,
+  now: number
+): { index: number; channel: number; value: number; untilAt: number } {
+  const period = GAME_RADIO_SIGNAL_MS;
+  const index = epoch > 0 ? Math.max(0, Math.floor((now - epoch) / period)) : 0;
+  const untilAt = epoch > 0 ? epoch + (index + 1) * period : 0;
+  return {
+    index,
+    channel: hashUnit(epoch, index * 2 + 1) % GAME_RADIO_CHANNELS,
+    value: 1 + (hashUnit(epoch, index * 2 + 2) % 99),
+    untilAt,
+  };
+}
+
+/**
+ * Детерминированное «случайное» число из двух целых: одна и та же пара всегда
+ * даёт одно и то же, поэтому сигнал не «дёргается» при перерисовке.
+ */
+function hashUnit(a: number, b: number): number {
+  let h = (Math.floor(a) ^ 0x9e3779b9) >>> 0;
+  h = (Math.imul(h ^ Math.floor(b), 0x85ebca6b) >>> 0) ^ (h >>> 13);
+  h = Math.imul(h ^ (h >>> 16), 0xc2b2ae35) >>> 0;
+  return h >>> 0;
+}

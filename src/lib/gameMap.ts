@@ -115,12 +115,12 @@ export const GAME_NOISE_CELL: GameCell = { x: GAME_BRIDGE_X, y: -5 };
  */
 export const GAME_ENTITY_TRIGGER_CELL: GameCell = { x: GAME_BRIDGE_X, y: -1 };
 /**
- * Сущность — красный сгусток в пустоте справа от моста. Отодвинута так, чтобы
- * даже вращающиеся осколки не залезали на настил: настил кончается на 17.5,
- * а сгусток с осколками доходит влево только до 17.6. Она не стоит на клетке:
+ * Сущность — красный сгусток в пустоте справа от моста. Отодвинута от настила
+ * на полторы клетки (мастер просил ещё правее): сгусток с осколками доходит
+ * влево только до 18.6, а настил кончается на 17.5. Она не стоит на клетке:
  * висит между линиями сетки и чуть покачивается вверх-вниз.
  */
-export const GAME_ENTITY_CENTER: GameTvPoint = { x: 18.46, y: -1.55 };
+export const GAME_ENTITY_CENTER: GameTvPoint = { x: 19.46, y: -1.55 };
 /** Амплитуда покачивания: в пределах одной клетки, как просил мастер. */
 export const GAME_ENTITY_BOB = 0.34;
 /** Период покачивания, мс. Медленно — это висит, а не дёргается. */
@@ -297,11 +297,24 @@ export function isNearRadio(cell: GameCell): boolean {
   );
 }
 
-/** Рядом с кодовым замком: на клетке-подставке или на соседней к ней. */
+/**
+ * Клетки туннеля — второй коридор за комнатой B. Панель замка трогают только
+ * отсюда: из комнаты она видна, но не работает, и подсказки «?» там нет.
+ */
+export function isTunnelCell(cell: GameCell): boolean {
+  if (cell.y !== GAME_GATE_CELL.y) return false;
+  const first = GAME_ROOM_B_X + GAME_ROOM_SIZE; // 13 — первая клетка за комнатой
+  return cell.x >= first && cell.x < first + 3;
+}
+
+/**
+ * Рядом с кодовым замком: только из туннеля. Клетка комнаты у выхода (12,2)
+ * стоит вплотную к панели, но это ещё комната — оттуда замок не открыть.
+ */
 export function isNearLockPad(cell: GameCell): boolean {
-  return (
-    Math.abs(cell.x - GAME_LOCK_PAD_CELL.x) <= 1 && Math.abs(cell.y - GAME_LOCK_PAD_CELL.y) <= 1
-  );
+  if (cell.y !== GAME_LOCK_PAD_CELL.y) return false;
+  if (cell.x < GAME_LOCK_PAD_CELL.x || cell.x > GAME_LOCK_PAD_CELL.x + 1) return false;
+  return isTunnelCell(cell);
 }
 
 /** Плита в этой клетке (null — обычная клетка). */
