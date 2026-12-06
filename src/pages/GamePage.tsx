@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { GameRenderer } from '../components/game/gameRenderer';
 import { useGameSocket } from '../hooks/useGameSocket';
@@ -6,7 +6,10 @@ import { useFpsProbe } from '../lib/perf';
 import { GameAudio, isSingleStep } from '../lib/gameAudio';
 import {
   GAME_CHAT_MAX_CHARS,
+  GAME_LOCK_MAX_VALUE,
   GAME_TV_TEXT_MAX_CHARS,
+  isNearLockPad,
+  isNearRadio,
   type GameCell,
   type GameCubeId,
   type GameDir,
@@ -38,6 +41,9 @@ const DENY_TEXT: Record<GameDenyReason, string> = {
   gate: 'Порог закрыт барьером',
   spectator: 'Вы наблюдаете',
   'bad-message': 'Не понял команду',
+  busy: 'Радио ещё говорит',
+  frozen: 'Взгляд держит вас',
+  reach: 'Ближе подойти надо',
 };
 
 /**
@@ -58,6 +64,35 @@ const EMOTION_LABEL: Record<GameTvEmotion, string> = {
   sus: 'Подозрение',
   maniac: 'Безумие',
 };
+
+/**
+ * Матрица кодового замка: сетка случайных двузначных чисел. Игрок жмёт числа
+ * в нужном порядке, машина молча кивает или молчит — никаких подсказок, ни
+ * галочек, ни красной рамки. Мастер видит те же нажатия в своей панели.
+ */
+const PIN_COLS = 14;
+const PIN_ROWS = 12;
+
+/*
+ * Матрица чисел для пин-кода. Перемешивание — splitmix32: соседние `seed`
+ * (а он растёт на единицу с каждым открытием) дают совсем непохожие полотна,
+ * поэтому запомнить «раскладку» и перенести её на следующий заход нельзя.
+ */
+function buildPinMatrix(seed: number): number[] {
+  let state = (Math.imul(seed, 2654435761) ^ 0x9e3779b9) >>> 0;
+  const next = () => {
+    state = (state + 0x9e3779b9) >>> 0;
+    let z = state;
+    z = Math.imul(z ^ (z >>> 16), 2246822507) >>> 0;
+    z = Math.imul(z ^ (z >>> 13), 3266489909) >>> 0;
+    return ((z ^ (z >>> 16)) >>> 0) / 4294967296;
+  };
+  const cells: number[] = [];
+  for (let index = 0; index < PIN_COLS * PIN_ROWS; index += 1) {
+    cells.push(1 + Math.floor(next() * GAME_LOCK_MAX_VALUE));
+  }
+  return cells;
+}
 
 /**
  * Мини-морда для панели мастера: те же формы, что на экране телевизора,
@@ -166,11 +201,19 @@ export const GamePage: React.FC = () => {
     denied,
     tv,
     tvLook,
+    radio,
+    lock,
+    entity,
     chat,
     sendMove,
     sendDmMove,
     sendDmTeleport,
     sendDmKill,
+    sendRadioUse,
+    sendPinOpen,
+    sendPinPress,
+    sendPinClose,
+    sendLockReset,
     sendTvClaim,
     sendTvRelease,
     sendTvEmote,
@@ -229,6 +272,43 @@ export const GamePage: React.FC = () => {
     setTeleportMode(false);
     setSelectedCube(null);
   }, []);
+
+  /*
+   * Радио и кодовый замок. Кнопка взаимодействия появляется сверху, когда
+   * кубик подошёл: у радио — чтобы включить передачу, у замка — чтобы открыть
+   * матрицу. Матрицу видит только тот, кто её открыл; мастер смотрит журнал
+   * нажатий по клику на панель замка.
+   */
+  const myCell = useMemo(() => {
+    if (selfPlayerId === null) return null;
+    const me = players.find((player) => player.playerId === selfPlayerId);
+    return me ? me.cell : null;
+  }, [players, selfPlayerId]);
+
+  const nearRadio = Boolean(!isDm && myCell && isNearRadio(myCell));
+  const nearLock = Boolean(!isDm && myCell && isNearLockPad(myCell) && !lock?.solved);
+  const radioBusy = Boolean(radio?.active);
+  const pinOwner = lock?.owner != null && lock.owner === selfPlayerId;
+
+  /** Матрица пересобирается при каждом открытии: два раза одна и та же — скучно. */
+  const [pinSeed, setPinSeed] = useState(0);
+  const pinMatrix = useMemo(() => buildPinMatrix(pinSeed + 1), [pinSeed]);
+  const [lockPanelOpen, setLockPanelOpen] = useState(false);
+  const pinOpen = pinOwner && !isDm;
+  const pinOpenRef = useRef(false);
+  pinOpenRef.current = pinOpen;
+  const lockPanelRef = useRef(false);
+  lockPanelRef.current = lockPanelOpen;
+
+  const openPin = useCallback(() => {
+    setPinSeed((seed) => seed + 1);
+    sendPinOpen();
+  }, [sendPinOpen]);
+
+  const closePin = useCallback(() => {
+    sendPinClose();
+  }, [sendPinClose]);
+
 
   /*
    * Перелёт телевизора: мастер жмёт «Движение» и указывает точку на карте —
@@ -378,6 +458,19 @@ export const GamePage: React.FC = () => {
     rendererRef.current?.setTv(tv ?? null);
   }, [tv]);
 
+  // Радио, замок и сущность — такие же источники картинки, как телевизор.
+  useEffect(() => {
+    rendererRef.current?.setRadio(radio ?? null);
+  }, [radio]);
+
+  useEffect(() => {
+    rendererRef.current?.setLock(lock ?? null);
+  }, [lock]);
+
+  useEffect(() => {
+    rendererRef.current?.setEntity(entity ?? null);
+  }, [entity]);
+
   // Выбранный куб и режим телепорта — это состояние движка, не React-рендера.
   useEffect(() => {
     rendererRef.current?.setSelectedCube(selectedCube);
@@ -469,6 +562,12 @@ export const GamePage: React.FC = () => {
       onTvLook: (x: number, y: number) => sendTvLookRef.current(x, y),
       // Писк голоса на каждой напечатанной букве: его слышат все, кто видит экран.
       onTvBeep: (index: number, emotion: GameTvEmotion) => audioRef.current?.playTvBeep(emotion, index),
+      // Морзянка радио: точка звонче, тире ниже — как и мигает лампочка.
+      onRadioSignal: (_index: number, tone: 'dot' | 'dash') => audioRef.current?.playMorse(tone),
+      // Голос сущности: тот же писк, что у телевизора, только грубее.
+      onEntityBeep: (index: number) => audioRef.current?.playEntityBeep(index),
+      // Мастер кликнул по панели замка — журнал ввода с кнопкой сброса.
+      onLockClick: () => setLockPanelOpen((open) => !open),
     });
     rendererRef.current = renderer;
     renderer.start();
@@ -585,6 +684,14 @@ export const GamePage: React.FC = () => {
       // и только потом уводит из комнаты — чтобы не вылетать случайно.
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (pinOpenRef.current) {
+          closePin();
+          return;
+        }
+        if (lockPanelRef.current) {
+          setLockPanelOpen(false);
+          return;
+        }
         if (tvMoveModeRef.current) {
           setTvMoveMode(false);
           return;
@@ -600,6 +707,9 @@ export const GamePage: React.FC = () => {
         setActiveTab(isDm ? 'dm' : 'character');
         return;
       }
+      // Пока открыта матрица кода, экран занят ею: ни шага, ни чата — только
+      // Esc (он обработан выше). Иначе кубик уходил бы от замка вслепую.
+      if (pinOpenRef.current) return;
       if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         openInput();
@@ -621,7 +731,7 @@ export const GamePage: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [isDm, setActiveTab, openInput, closeInput, clearCubeSelection]);
+  }, [isDm, setActiveTab, openInput, closeInput, clearCubeSelection, closePin]);
 
   return (
     <div className="fixed inset-0 z-[120] bg-black select-none overflow-hidden">
@@ -882,6 +992,153 @@ export const GamePage: React.FC = () => {
             <div className="px-1 pt-0.5 text-[8px] leading-relaxed uppercase tracking-[0.16em] text-white/25">
               {teleportMode ? 'выберите клетку' : 'Esc — снять выбор'}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Кнопка взаимодействия: сверху по центру, появляется, когда кубик
+          подошёл к радио или к кодовому замку. Издалека её нет — на карте и
+          так видно, где стоит мебель. */}
+      {!isDm && (nearRadio || nearLock) && (
+        <div className="absolute left-1/2 top-14 z-20 -translate-x-1/2">
+          <button
+            type="button"
+            onClick={() => {
+              if (nearLock) openPin();
+              else sendRadioUse();
+            }}
+            disabled={nearRadio && radioBusy}
+            className={`flex items-center gap-2.5 border bg-black/70 px-4 py-2.5 text-[10px] uppercase tracking-[0.24em] backdrop-blur-sm transition-all duration-200 ${
+              nearRadio && radioBusy
+                ? 'cursor-default border-white/10 text-white/25'
+                : 'border-white/25 text-white/70 hover:border-white/70 hover:text-white'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 ${
+                nearRadio && radioBusy ? 'bg-amber-400/60' : 'bg-white/60'
+              }`}
+            />
+            {nearLock
+              ? 'Взаимодействовать · замок'
+              : radioBusy
+                ? 'Радио говорит…'
+                : 'Взаимодействовать · радио'}
+          </button>
+        </div>
+      )}
+
+      {/* Матрица кодового замка: во весь экран, только у того, кто открыл.
+          Подсказок нет — нажал число и нажал дальше. */}
+      {pinOpen && (
+        <div className="fixed inset-0 z-[140] flex flex-col items-center justify-center gap-5 bg-black/94 px-6 py-8">
+          <div className="flex w-full max-w-[1180px] items-baseline justify-between">
+            <span className="text-[10px] uppercase tracking-[0.34em] text-white/30">
+              код доступа
+            </span>
+            <span className="text-[10px] uppercase tracking-[0.24em] text-white/20">
+              {lock?.entry.length ?? 0} / {lock?.length ?? 10}
+            </span>
+          </div>
+
+          <div
+            className="grid w-full max-w-[1180px] gap-[3px]"
+            style={{ gridTemplateColumns: `repeat(${PIN_COLS}, minmax(0, 1fr))` }}
+          >
+            {pinMatrix.map((value, index) => (
+              <button
+                key={index}
+                type="button"
+                onClick={() => sendPinPress(value)}
+                className="flex aspect-square items-center justify-center border border-white/[0.06] text-[11px] tabular-nums text-white/45 transition-colors duration-100 hover:border-white/40 hover:text-white focus-visible:border-white focus-visible:text-white focus-visible:outline-none"
+              >
+                {value}
+              </button>
+            ))}
+          </div>
+
+          {/* Что уже нажато — теми же числами, без единой подсказки о верности. */}
+          <div className="flex min-h-[18px] w-full max-w-[1180px] items-center gap-1.5">
+            {(lock?.entry ?? []).map((value, index) => (
+              <span
+                key={`${index}-${value}`}
+                className="border border-white/10 px-1.5 py-0.5 text-[10px] tabular-nums text-white/30"
+              >
+                {value}
+              </span>
+            ))}
+            <span className="ml-auto text-[9px] uppercase tracking-[0.26em] text-white/20">
+              Esc — закрыть
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={closePin}
+            className="border border-white/15 px-5 py-2 text-[10px] uppercase tracking-[0.26em] text-white/35 transition-colors duration-200 hover:border-white/50 hover:text-white"
+          >
+            закрыть
+          </button>
+        </div>
+      )}
+
+      {/* Панель мастера у кодового замка: кто вводит, что уже нажал и сброс.
+          Клик по панели на карте открывает и закрывает её. */}
+      {isDm && lockPanelOpen && (
+        <div className="absolute right-6 top-24 z-20 w-[236px] transition-all duration-300">
+          <div className="flex flex-col gap-2 border border-white/15 bg-black/75 p-2.5 backdrop-blur-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-[9px] uppercase tracking-[0.28em] text-white/35">
+                кодовый замок
+              </span>
+              <span
+                className={`h-2 w-2 ${lock?.solved ? 'bg-emerald-400' : 'bg-red-500'}`}
+              />
+            </div>
+
+            <div className="text-[10px] uppercase tracking-[0.18em] text-white/45">
+              {lock?.solved
+                ? 'код решён — барьер открыт'
+                : lock?.owner
+                  ? `вводит: кубик ${lock.owner}`
+                  : 'никто не вводит'}
+            </div>
+
+            <div className="flex min-h-[26px] flex-wrap items-center gap-1 border border-white/10 p-1">
+              {(lock?.entry ?? []).length === 0 ? (
+                <span className="px-1 text-[10px] tracking-[0.2em] text-white/20">—</span>
+              ) : (
+                (lock?.entry ?? []).map((value, index) => (
+                  <span
+                    key={`${index}-${value}`}
+                    className="border border-white/15 px-1 py-0.5 text-[10px] tabular-nums text-white/70"
+                  >
+                    {value}
+                  </span>
+                ))
+              )}
+            </div>
+
+            <div className="text-[9px] uppercase tracking-[0.18em] text-white/25">
+              {lock?.entry?.length ?? 0} из {lock?.length ?? 10}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => sendLockReset()}
+              title="Обнулить код и вернуть барьер"
+              className="flex h-9 items-center justify-center border border-white/20 text-[10px] uppercase tracking-[0.2em] text-white/60 transition-all duration-200 hover:border-white/60 hover:text-white"
+            >
+              Сбросить
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setLockPanelOpen(false)}
+              className="flex h-7 items-center justify-center border border-white/10 text-[9px] uppercase tracking-[0.2em] text-white/30 transition-all duration-200 hover:border-white/40 hover:text-white"
+            >
+              закрыть
+            </button>
           </div>
         </div>
       )}

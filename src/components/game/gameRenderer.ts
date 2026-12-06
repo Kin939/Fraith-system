@@ -1,12 +1,25 @@
 import {
   GAME_BARRIER_X,
+  GAME_BRIDGE_YS,
+  GAME_BRIDGE_X,
   GAME_CHAT_MS,
   GAME_DIRS,
+  GAME_ENTITY_BEAM_MS,
+  GAME_ENTITY_BOB,
+  GAME_ENTITY_BOB_MS,
+  GAME_ENTITY_CENTER,
+  GAME_ENTITY_TRIGGER_CELL,
+  GAME_ENTITY_TYPE_MS,
   GAME_GATE_CELL,
+  GAME_LOCK_BARRIER_X,
+  GAME_LOCK_PAD_CELL,
+  GAME_LOCK_PAD_HEIGHT,
   GAME_PLATE_IDS,
   GAME_PLATES,
   GAME_PLAYER_IDS,
+  GAME_RADIO_CELL,
   GAME_ROOM_B_X,
+  GAME_ROOM_C,
   GAME_ROOM_SIZE,
   GAME_SPAWNS,
   GAME_STEP_COOLDOWN_MS,
@@ -26,6 +39,7 @@ import {
   gameCellKey,
   isCorridorCell,
   isGateOpen,
+  isLockCorridorCell,
   isWalkable,
   makeOccupancyCheck,
   plateAt,
@@ -41,7 +55,10 @@ import {
 } from '../../lib/gameMap';
 import type {
   GameChatEntry,
+  GameEntityState,
+  GameLockState,
   GamePlayerState,
+  GameRadioState,
   GameShatterPayload,
   GameTextRun,
   GameTvEmotion,
@@ -50,6 +67,7 @@ import type {
   GameTvPhase,
   GameTvState,
 } from '../../lib/gameProtocol';
+import { GAME_MORSE_UNIT_MS, morseLampOn, morseSignalIndexAt, type MorseTone } from '../../lib/morse';
 import { drawTelevision, preloadTvFaces } from './tvView';
 import {
   boltTree,
@@ -118,6 +136,12 @@ export interface GameRendererOptions {
   onTvLook?: (x: number, y: number) => void;
   /** Очередная буква голоса телевизора — озвучка у всех, кто видит экран. */
   onTvBeep?: (index: number, emotion: GameTvEmotion) => void;
+  /** Очередной сигнал морзянки на лампочке радио: точка или тире. */
+  onRadioSignal?: (index: number, tone: MorseTone) => void;
+  /** Очередная буква реплики сущности в пустоте — грубый машинный голос. */
+  onEntityBeep?: (index: number) => void;
+  /** Мастер кликнул по кодовому замку на карте: панель с журналом нажатий. */
+  onLockClick?: () => void;
 }
 
 /** Сообщение игрока над головой: живёт на клиенте до `expiresAt`. */
@@ -286,6 +310,9 @@ export class GameRenderer {
   private readonly onTvMoveCancel?: () => void;
   private readonly onTvLook?: (x: number, y: number) => void;
   private readonly onTvBeep?: (index: number, emotion: GameTvEmotion) => void;
+  private readonly onRadioSignal?: (index: number, tone: MorseTone) => void;
+  private readonly onEntityBeep?: (index: number) => void;
+  private readonly onLockClick?: () => void;
 
   private width = 0;
   private height = 0;
@@ -371,10 +398,26 @@ export class GameRenderer {
   private dragging = false;
 
   private barrierCanvas: HTMLCanvasElement | null = null;
+  /** Второй барьер рисуется в свой слой: у каждого своя плоскость и свой фейд. */
+  private barrierCanvas2: HTMLCanvasElement | null = null;
 
   // ----------------------------------------------------------- телевизор и туман
   /** Состояние телевизора с сервера; `null` — игрок не в той комнате. */
   private tv: GameTvState | null = null;
+
+  /** Радио, замок и сущность: приходят снапшотом, как телевизор. */
+  private radio: GameRadioState | null = null;
+  private lock: GameLockState | null = null;
+  private entity: GameEntityState | null = null;
+  /** Второй барьер: 1 — стоит, 0 — открыт кодом. Гаснет плавно, как первый. */
+  private lockFade = 1;
+  /** Сколько сигналов морзянки уже озвучено — чтобы писк шёл ровно по лампочке. */
+  private radioBeeped = { untilAt: 0, count: 0 };
+  /** Сколько букв реплики сущности уже озвучено. */
+  private entityBeeped = { id: -1, count: 0 };
+  /** Панель замка под курсором мастера — подсвечиваем и разрешаем клик. */
+  private lockPadHover = false;
+  private lockPadCanvas: HTMLCanvasElement | null = null;
   /** Взгляд глаз: плавно догоняет серверный, чтобы движение было живым. */
   private tvLook = { x: 0, y: 0 };
   /** 0 — спит (шум), 1 — проснулся. */
@@ -440,6 +483,9 @@ export class GameRenderer {
     this.onTvMoveCancel = options.onTvMoveCancel;
     this.onTvLook = options.onTvLook;
     this.onTvBeep = options.onTvBeep;
+    this.onRadioSignal = options.onRadioSignal;
+    this.onEntityBeep = options.onEntityBeep;
+    this.onLockClick = options.onLockClick;
     this.loadExplored();
   }
 
@@ -583,6 +629,36 @@ export class GameRenderer {
     }
   }
 
+  /** Радио: включено ли и до какого времени. */
+  setRadio(state: GameRadioState | null): void {
+    this.radio = state;
+    if (!state || !state.active || state.untilAt !== this.radioBeeped.untilAt) {
+      this.radioBeeped = { untilAt: state?.untilAt ?? 0, count: 0 };
+    }
+  }
+
+  /** Кодовый замок: решён ли код и что уже нажал игрок. */
+  setLock(state: GameLockState | null): void {
+    this.lock = state;
+  }
+
+  /** Сущность в пустоте: её реплика и луч. */
+  setEntity(state: GameEntityState | null): void {
+    this.entity = state;
+  }
+
+  /** Экранная рамка панели замка — она висит над клеткой-подставкой. */
+  lockPadRect(): { x: number; y: number; w: number; h: number } {
+    const cellPx = this.cell * this.zoom;
+    const inset = cellPx * 0.04;
+    return {
+      x: this.screenX(GAME_LOCK_PAD_CELL.x) + inset,
+      y: this.screenY(GAME_LOCK_PAD_CELL.y - GAME_LOCK_PAD_HEIGHT) + inset,
+      w: cellPx - inset * 2,
+      h: cellPx * GAME_LOCK_PAD_HEIGHT - inset * 2,
+    };
+  }
+
   /** Взгляд пришёл от сервера (сокет) — ведём глаза плавно, без рывков. */
   applyTvLook(x: number, y: number): void {
     if (!this.tv) return;
@@ -646,7 +722,11 @@ export class GameRenderer {
     const me = this.selfView();
     // Открытые ворота открывают и обзор: видно узкий проход, а за ним коридор.
     const gate = this.gateOpen;
-    const key = this.isDm || !me ? 'dm' : `${me.playerId}:${me.cell.x}:${me.cell.y}:${gate ? 1 : 0}`;
+    const lock = Boolean(this.lock?.solved);
+    const key =
+      this.isDm || !me
+        ? 'dm'
+        : `${me.playerId}:${me.cell.x}:${me.cell.y}:${gate ? 1 : 0}:${lock ? 1 : 0}`;
     if (key === this.fogKey) return;
     this.fogKey = key;
 
@@ -656,8 +736,8 @@ export class GameRenderer {
       return;
     }
 
-    this.visibleCells = visionFrom(me.cell, GAME_VISION_RADIUS, gate);
-    this.visionPolygon = visionPolygonFrom(me.cell, GAME_VISION_RADIUS, gate);
+    this.visibleCells = visionFrom(me.cell, GAME_VISION_RADIUS, gate, lock);
+    this.visionPolygon = visionPolygonFrom(me.cell, GAME_VISION_RADIUS, gate, lock);
     this.visionCenter = { x: me.cell.x + 0.5, y: me.cell.y + 0.5 };
     let grown = false;
     for (const cell of this.visibleCells) {
@@ -742,7 +822,7 @@ export class GameRenderer {
     const px = (this.cell * this.zoom) / 4;
     const camX = Math.round(this.camera.x * px * 4) / 4;
     const camY = Math.round(this.camera.y * px * 4) / 4;
-    const signature = `${fw}x${fh}|${camX}|${camY}|${this.zoom.toFixed(3)}|${this.fogKey}|${this.exploredCells.size}|${this.gateOpen ? 1 : 0}|${this.dpr}`;
+    const signature = `${fw}x${fh}|${camX}|${camY}|${this.zoom.toFixed(3)}|${this.fogKey}|${this.exploredCells.size}|${this.gateOpen ? 1 : 0}|${this.lock?.solved ? 1 : 0}|${this.dpr}`;
     if (!this.fogLayerCanvas) this.fogLayerCanvas = document.createElement('canvas');
     const layer = this.fogLayerCanvas;
     const compose = signature !== this.fogSignature || layer.width === 0;
@@ -919,6 +999,13 @@ export class GameRenderer {
     return { x, y };
   }
 
+  /** Попал ли клик по панели кодового замка. */
+  private lockPadHitTest(px: number, py: number): boolean {
+    if (!this.isDm) return false;
+    const rect = this.lockPadRect();
+    return px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
+  }
+
   private tvHitTest(px: number, py: number): boolean {
     if (!this.tv) return false;
     const rect = this.tvRect();
@@ -952,7 +1039,14 @@ export class GameRenderer {
     const key = cubeKeyOf(payload.playerId);
     const view = this.views.get(key);
     const now = performance.now();
-    const kind = payload.kind === 'lightning' ? 'lightning' : 'barrier';
+    // У глаза и у белого шума такт тот же, что у разряда мастера: кубик
+    // вспыхивает там, где стоит. Меняются только цвета и причина.
+    const kind: 'barrier' | 'lightning' =
+      payload.kind === 'lightning' || payload.kind === 'eye' || payload.kind === 'noise'
+        ? 'lightning'
+        : 'barrier';
+    const tint =
+      payload.kind === 'eye' ? '#ff4d4d' : payload.kind === 'noise' ? '#e9f4ff' : payload.color;
 
     const previous = this.deaths.get(key);
     // Кубик умирает, шагнув в барьер из соседней клетки, — это и есть его
@@ -978,7 +1072,7 @@ export class GameRenderer {
 
     this.deaths.set(key, {
       key,
-      color: payload.color || '#ffffff',
+      color: tint || '#ffffff',
       startedAt: now,
       from,
       at: strikeAt,
@@ -1148,7 +1242,14 @@ export class GameRenderer {
     for (let y = minY; y <= maxY; y += 1) {
       for (let x = minX; x <= maxX; x += 1) {
         const target = { x, y };
-        const outcome = evaluateTeleport(view.playerId, view.cell, target, occupied, this.gateOpen);
+        const outcome = evaluateTeleport(
+          view.playerId,
+          view.cell,
+          target,
+          occupied,
+          this.gateOpen,
+          Boolean(this.lock?.solved)
+        );
         if (outcome.kind === 'ok') cells.push(target);
       }
     }
@@ -1370,6 +1471,12 @@ export class GameRenderer {
       }
     }
 
+    // Панель замка: мастер жмёт на неё, чтобы увидеть журнал ввода.
+    if (this.lockPadHitTest(x, y)) {
+      this.onLockClick?.();
+      return;
+    }
+
     if (this.tvHitTest(x, y)) {
       this.onTvClick?.();
       return;
@@ -1391,6 +1498,7 @@ export class GameRenderer {
           this.arrowHits.some((hit) => Math.hypot(hit.x - x, hit.y - y) <= hit.radius) ||
           this.cubeHitTest(x, y) !== null;
         this.tvHover = this.tvHitTest(x, y);
+        this.lockPadHover = this.lockPadHitTest(x, y);
         if (this.tvMoveMode) {
           const point = this.worldAt(x, y);
           this.tvMoveHover = this.inWorld(point) ? clampTvPoint(point) : null;
@@ -1405,7 +1513,7 @@ export class GameRenderer {
             cell !== null && this.teleportCandidates().some((c) => c.x === cell.x && c.y === cell.y);
           this.canvas.style.cursor = allowed ? 'pointer' : 'not-allowed';
         } else {
-          this.canvas.style.cursor = over || this.tvHover ? 'pointer' : 'grab';
+          this.canvas.style.cursor = over || this.tvHover || this.lockPadHover ? 'pointer' : 'grab';
         }
         this.aimTv(x, y);
         return;
@@ -1591,6 +1699,10 @@ export class GameRenderer {
     const gateTarget = this.gateOpen ? 0 : 1;
     this.gateFade += (gateTarget - this.gateFade) * (1 - Math.pow(0.0005, dt));
 
+    // Второй барьер держится на коде: решён — гаснет, сброшен мастером — встаёт.
+    const lockTarget = this.lock?.solved ? 0 : 1;
+    this.lockFade += (lockTarget - this.lockFade) * (1 - Math.pow(0.0005, dt));
+
     for (const id of GAME_PLATE_IDS) {
       const pressed = this.players.some((p) => plateAt(p.cell.x, p.cell.y) === id);
       const level = this.plateLevel[id] ?? 0;
@@ -1615,6 +1727,8 @@ export class GameRenderer {
     this.advanceFlights(performance.now());
     this.updateFog();
     this.updateTv(dt, now);
+    this.updateRadio();
+    this.updateEntityBeeps();
 
     const me = this.selfView();
     if (!this.isDm && me) {
@@ -1653,6 +1767,55 @@ export class GameRenderer {
       shard.rot += shard.vr * dt;
     }
     this.shards = this.shards.filter((shard) => shard.life > 0);
+  }
+
+  /**
+   * Морзянка: у каждого включения лампочки свой короткий писк. Считаем по тем
+   * же часам, что и клиенты сервера, поэтому звук попадает в мигание у всех —
+   * и у того, кто включил радио, и у того, кто просто стоит рядом.
+   */
+  private updateRadio(): void {
+    const radio = this.radio;
+    if (!radio || !radio.active) {
+      this.radioBeeped = { untilAt: radio?.untilAt ?? 0, count: 0 };
+      return;
+    }
+    const elapsed = this.serverNow() - radio.startedAt;
+    if (elapsed <= 0) return;
+    const count = morseSignalIndexAt(elapsed);
+    if (count > this.radioBeeped.count) {
+      const signals = count - this.radioBeeped.count;
+      for (let index = 0; index < Math.min(signals, 4); index += 1) {
+        // Точка звонче, тире ниже: по звуку слышно длину, которую видно глазом.
+        const tone: MorseTone = (count - index) % 2 === 0 ? 'dot' : 'dash';
+        this.onRadioSignal?.(this.radioBeeped.count + index, tone);
+      }
+      this.radioBeeped.count = count;
+    }
+  }
+
+  /**
+   * Голос сущности: по букве на такт, ровно как она печатает. Новый текст
+   * начинается с нуля — короткое «(бесполезно)» не наследует счётчик прошлой
+   * реплики, иначе оно молчало бы целиком.
+   */
+  private updateEntityBeeps(): void {
+    const message = this.entity?.message;
+    if (!message) {
+      this.entityBeeped = { id: -1, count: 0 };
+      return;
+    }
+    if (this.entityBeeped.id !== message.id) this.entityBeeped = { id: message.id, count: 0 };
+
+    const elapsed = this.serverNow() - message.startedAt;
+    if (elapsed <= 0) return;
+    const typed = Math.min(message.text.length, Math.floor(elapsed / GAME_ENTITY_TYPE_MS));
+    if (typed > this.entityBeeped.count) {
+      // Если кадры пропущены, не выстреливаем очередью: три звука за кадр максимум.
+      const from = Math.max(this.entityBeeped.count, typed - 3);
+      for (let index = from; index < typed; index += 1) this.onEntityBeep?.(index);
+      this.entityBeeped.count = typed;
+    }
   }
 
   /**
@@ -1878,6 +2041,9 @@ export class GameRenderer {
     this.drawGrid();
     this.drawSpawnPads();
     this.drawPlates(time);
+    // Мост в пустоту и белый шум на его конце — часть пола, как и всё
+    // остальное: они гаснут под туманом вместе с комнатой.
+    this.drawBridge(time, nowMs);
     this.drawTeleportTargets();
     this.drawComets(nowMs);
     this.drawFlights(nowMs);
@@ -1894,9 +2060,16 @@ export class GameRenderer {
     // Туман — мягкой маской поверх мира: он гасит всё, что игрок не видит,
     // но не трогает ни телевизор, ни надписи, ни реплики.
     this.drawFog();
+    // Радио и панель замка стоят в клетках, куда нельзя ступить: полигон
+    // зрения такие клетки не накрывает, и туман съел бы их целиком. Поэтому
+    // они идут поверх маски — но только там, где рядом есть свет: прозрачность
+    // берётся у соседних клеток, а непройденное так и остаётся чёрным.
+    this.drawRadio(time, nowMs);
+    this.drawLockPad(time, nowMs);
     // Барьер виден всегда — он светится сквозь темноту и сквозь стены, пока
-    // ворота закрыты: это ориентир, а не декорация.
+    // ворота закрыты: это ориентир, а не декорация. Второй барьер — такой же.
     this.drawBarrier(time, nowMs);
+    this.drawBarrier2(time, nowMs);
     this.drawFlash();
     this.drawExposure();
     this.drawDeathLabels(nowMs);
@@ -1907,6 +2080,10 @@ export class GameRenderer {
     this.drawTvMoveTarget(nowMs);
     this.drawTv(time, nowMs);
     this.drawTvMessage(nowMs);
+    // Сущность висит в пустоте над мостом: она светится и потому видна поверх
+    // тумана — как и её реплика.
+    this.drawEntity(time, nowMs);
+    this.drawEntityText(nowMs);
   }
 
   // ------------------------------------------------------------------- pieces
@@ -1916,7 +2093,8 @@ export class GameRenderer {
     const cell = this.cell * this.zoom;
 
     ctx.save();
-    for (let y = 0; y < GAME_WORLD.maxY; y += 1) {
+    // Мир начинается выше нуля: мост и белый шум живут в отрицательных y.
+    for (let y = Math.floor(GAME_WORLD.minY); y < GAME_WORLD.maxY; y += 1) {
       for (let x = GAME_WORLD.minX; x < GAME_WORLD.maxX; x += 1) {
         if (!isWalkable(x, y)) continue;
         const alpha = this.cellAlpha(x, y);
@@ -1927,7 +2105,7 @@ export class GameRenderer {
 
         ctx.globalAlpha = alpha;
 
-        if (isCorridorCell(x, y)) {
+        if (isCorridorCell(x, y) || isLockCorridorCell(x, y)) {
           // Коридор — тот же пол, но плоский.
           ctx.fillStyle = 'rgba(9, 9, 12, 0.95)';
           ctx.fillRect(sx, sy, cell + 0.5, cell + 0.5);
@@ -2713,6 +2891,791 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  // ------------------------------------------------------------- мост и шум
+
+  /**
+   * Мост через пустоту: шесть клеток вверх от третьей комнаты. Пол под ними
+   * рисует общий слой, здесь только то, что делает их мостом — доски, боковые
+   * перила и свечение по кромке. Шестая клетка — белый шум: там перила
+   * обрываются, и доски уходят в свет.
+   */
+  private drawBridge(time: number, nowMs: number): void {
+    const ctx = this.ctx;
+    const cell = this.cell * this.zoom;
+
+    for (const y of GAME_BRIDGE_YS) {
+      const alpha = this.cellAlpha(GAME_BRIDGE_X, y);
+      if (alpha <= 0) continue;
+      const sx = this.screenX(GAME_BRIDGE_X);
+      const sy = this.screenY(y);
+      if (sx + cell < 0 || sy + cell < 0 || sx > this.width || sy > this.height) continue;
+      const noise = y === GAME_BRIDGE_YS[GAME_BRIDGE_YS.length - 1];
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      if (noise) {
+        this.drawNoiseCell(sx, sy, cell, time, alpha);
+        ctx.restore();
+        continue;
+      }
+
+      // Доски: три поперечные линии на клетку, едва заметные.
+      ctx.strokeStyle = 'rgba(190, 210, 240, 0.1)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let plank = 1; plank <= 3; plank += 1) {
+        const py = this.crisp(sy + (cell * plank) / 4);
+        ctx.moveTo(sx + 2, py);
+        ctx.lineTo(sx + cell - 2, py);
+      }
+      ctx.stroke();
+
+      // Перила: две светлые линии по бокам, они и читаются как «мост».
+      const rail = ctx.createLinearGradient(sx, sy, sx, sy + cell);
+      rail.addColorStop(0, 'rgba(214, 232, 255, 0.5)');
+      rail.addColorStop(0.5, 'rgba(186, 208, 240, 0.24)');
+      rail.addColorStop(1, 'rgba(214, 232, 255, 0.5)');
+      ctx.strokeStyle = rail;
+      ctx.lineWidth = Math.max(1, cell * 0.022);
+      ctx.beginPath();
+      ctx.moveTo(this.crisp(sx + cell * 0.06), sy);
+      ctx.lineTo(this.crisp(sx + cell * 0.06), sy + cell);
+      ctx.moveTo(this.crisp(sx + cell * 0.94), sy);
+      ctx.lineTo(this.crisp(sx + cell * 0.94), sy + cell);
+      ctx.stroke();
+
+      // Стойки перил: короткие перекладины наружу.
+      ctx.strokeStyle = 'rgba(205, 226, 255, 0.16)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let post = 0; post < 2; post += 1) {
+        const py = sy + cell * (0.28 + post * 0.44);
+        ctx.moveTo(sx + cell * 0.06, py);
+        ctx.lineTo(sx - cell * 0.06, py);
+        ctx.moveTo(sx + cell * 0.94, py);
+        ctx.lineTo(sx + cell * 1.06, py);
+      }
+      ctx.stroke();
+
+      ctx.restore();
+    }
+  }
+
+  /** Белый шум на конце моста: рябь, свечение и рамка, которая «дышит». */
+  private drawNoiseCell(sx: number, sy: number, cell: number, time: number, alpha: number): void {
+    const ctx = this.ctx;
+    const tile = this.noiseTile(Math.floor(time * 14) % 4);
+
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.9;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(tile, sx + 1, sy + 1, cell - 2, cell - 2);
+
+    // Мягкая вспышка поверх и по краю: шум не растворяется в темноте, а светит.
+    ctx.globalCompositeOperation = 'lighter';
+    const glow = ctx.createRadialGradient(
+      sx + cell / 2,
+      sy + cell / 2,
+      0,
+      sx + cell / 2,
+      sy + cell / 2,
+      cell * 0.85
+    );
+    const breathe = 0.5 + 0.5 * Math.sin(time * 2.1);
+    glow.addColorStop(0, `rgba(236, 246, 255, ${0.3 + 0.12 * breathe})`);
+    glow.addColorStop(0.6, 'rgba(200, 226, 255, 0.08)');
+    glow.addColorStop(1, 'rgba(200, 226, 255, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(sx - cell * 0.3, sy - cell * 0.3, cell * 1.6, cell * 1.6);
+
+    ctx.strokeStyle = `rgba(244, 250, 255, ${0.35 + 0.25 * breathe})`;
+    ctx.lineWidth = Math.max(1, cell * 0.02);
+    ctx.strokeRect(sx + cell * 0.04, sy + cell * 0.04, cell * 0.92, cell * 0.92);
+    ctx.restore();
+  }
+
+  /** Кадры белого шума: четыре канвы под размер клетки, собранные один раз. */
+  private noiseTiles: Array<HTMLCanvasElement | null> = [null, null, null, null];
+  private noiseTileSize = 0;
+
+  private noiseTile(index: number): HTMLCanvasElement {
+    const size = Math.max(16, Math.round(this.cell * this.zoom));
+    if (this.noiseTileSize !== size) {
+      this.noiseTileSize = size;
+      this.noiseTiles = [null, null, null, null];
+    }
+    const cached = this.noiseTiles[index];
+    if (cached) return cached;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const nctx = canvas.getContext('2d');
+    if (nctx) {
+      // Пиксель в пиксель: шум должен быть зерном, а не мозаикой из квадратов.
+      // Канва собирается один раз на размер, поэтому в кадре только `drawImage`.
+      const image = typeof nctx.createImageData === 'function' ? nctx.createImageData(size, size) : null;
+      if (image?.data) {
+        for (let i = 0; i < size * size; i += 1) {
+          const value = Math.floor(hash01(i * 1.7 + index * 97.1) * 255);
+          image.data[i * 4] = value;
+          image.data[i * 4 + 1] = value;
+          image.data[i * 4 + 2] = value;
+          image.data[i * 4 + 3] = 255;
+        }
+        nctx.putImageData(image, 0, 0);
+      } else {
+        // Заглушка без ImageData (тесты рендерера): тот же шум по пикселям.
+        for (let y = 0; y < size; y += 1) {
+          for (let x = 0; x < size; x += 1) {
+            const value = Math.floor(hash01(x * 31.7 + y * 12.3 + index * 97.1) * 255);
+            nctx.fillStyle = `rgb(${value},${value},${value})`;
+            nctx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+    }
+    this.noiseTiles[index] = canvas;
+    return canvas;
+  }
+
+  // ------------------------------------------------------------------ радио
+
+  /**
+   * Старинное радио в углу второй комнаты. Корпус — тёплое дерево, на экранчике
+   * бегут волны, в углу мигает лампочка: она и передаёт Морзе. Пока передача
+   * не началась, радио тёмное.
+   *
+   * Две мелочи, которые мастер просил спрятать: наклейка «A1Z26» — маленькая,
+   * еле заметная, и выцарапанная ножом «IV» в углу корпуса.
+   */
+  private drawRadio(time: number, nowMs: number): void {
+    const ctx = this.ctx;
+    const cell = this.cell * this.zoom;
+    // Радио стоит на клетке-мебели: свет для неё берём у соседей, иначе туман
+    // оставлял бы дыру — по клетке радио не ходят, и в поле зрения её нет.
+    const alpha = Math.max(
+      this.cellAlpha(GAME_RADIO_CELL.x - 1, GAME_RADIO_CELL.y),
+      this.cellAlpha(GAME_RADIO_CELL.x, GAME_RADIO_CELL.y + 1),
+      this.cellAlpha(GAME_RADIO_CELL.x - 1, GAME_RADIO_CELL.y + 1)
+    );
+    if (alpha <= 0) return;
+
+    const sx = this.screenX(GAME_RADIO_CELL.x);
+    const sy = this.screenY(GAME_RADIO_CELL.y);
+    if (sx + cell < 0 || sy + cell < 0 || sx > this.width || sy > this.height) return;
+
+    const radio = this.radio;
+    const serverNow = this.serverNow();
+    const active = Boolean(radio?.active);
+    const elapsed = active && radio ? serverNow - radio.startedAt : 0;
+    const lampOn = active && morseLampOn(elapsed);
+
+    const bx = sx + cell * 0.05;
+    const by = sy + cell * 0.13;
+    const bw = cell * 0.9;
+    const bh = cell * 0.74;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Тень под корпусом: радио стоит, а не парит.
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+    ctx.beginPath();
+    ctx.ellipse(bx + bw / 2, by + bh + bh * 0.06, bw * 0.46, bh * 0.09, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Корпус: тёплое дерево с мягким верхним бликом.
+    const body = ctx.createLinearGradient(bx, by, bx, by + bh);
+    body.addColorStop(0, active ? '#3a2718' : '#241811');
+    body.addColorStop(0.55, active ? '#2a1b11' : '#1a110c');
+    body.addColorStop(1, active ? '#170f0a' : '#100a07');
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, Math.max(2, cell * 0.05));
+    ctx.fill();
+    ctx.strokeStyle = active ? 'rgba(255, 206, 150, 0.28)' : 'rgba(255, 206, 150, 0.12)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Экранчик: верхняя часть корпуса.
+    const screenX = bx + bw * 0.12;
+    const screenY = by + bh * 0.12;
+    const screenW = bw * 0.76;
+    const screenH = bh * 0.46;
+    const screen = ctx.createRadialGradient(
+      screenX + screenW / 2,
+      screenY + screenH / 2,
+      0,
+      screenX + screenW / 2,
+      screenY + screenH / 2,
+      screenW * 0.75
+    );
+    screen.addColorStop(0, active ? '#123328' : '#0a0d0c');
+    screen.addColorStop(1, active ? '#061410' : '#050807');
+    ctx.fillStyle = screen;
+    ctx.beginPath();
+    ctx.roundRect(screenX, screenY, screenW, screenH, Math.max(1, cell * 0.03));
+    ctx.fill();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(screenX, screenY, screenW, screenH, Math.max(1, cell * 0.03));
+    ctx.clip();
+
+    if (active) {
+      // Радиоволны: полукруги, бегущие от передатчика вправо, и несущая линия.
+      const originX = screenX + screenW * 0.16;
+      const originY = screenY + screenH / 2;
+      const phase = (elapsed / 1100) % 1;
+      ctx.strokeStyle = 'rgba(150, 255, 214, 0.75)';
+      for (let wave = 0; wave < 5; wave += 1) {
+        const spread = ((phase + wave / 5) % 1) * screenW * 0.78;
+        const fade = 1 - spread / (screenW * 0.78);
+        ctx.globalAlpha = alpha * 0.16 + alpha * 0.6 * fade;
+        ctx.lineWidth = Math.max(0.8, cell * 0.012);
+        ctx.beginPath();
+        ctx.arc(originX, originY, Math.max(2, spread), -0.85, 0.85);
+        ctx.stroke();
+      }
+      // Несущая: тонкая волна, которая дышит вместе с сигналом.
+      ctx.globalAlpha = alpha * (lampOn ? 0.9 : 0.4);
+      ctx.strokeStyle = lampOn ? '#c9ffe6' : 'rgba(150, 255, 214, 0.45)';
+      ctx.lineWidth = Math.max(1, cell * 0.016);
+      ctx.beginPath();
+      for (let px = 0; px <= screenW; px += 2) {
+        const wave =
+          Math.sin(px * 0.09 + elapsed * 0.012) * (lampOn ? 0.16 : 0.07) * screenH;
+        const py = originY + wave;
+        if (px === 0) ctx.moveTo(screenX + px, py);
+        else ctx.lineTo(screenX + px, py);
+      }
+      ctx.stroke();
+
+      // Точка передатчика.
+      ctx.globalAlpha = alpha * (lampOn ? 1 : 0.6);
+      ctx.fillStyle = '#b6ffe0';
+      ctx.beginPath();
+      ctx.arc(originX, originY, Math.max(1.4, cell * 0.024), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Выключенное радио: только слабый отсвет стекла.
+      const sheen = ctx.createLinearGradient(screenX, screenY, screenX + screenW, screenY + screenH);
+      sheen.addColorStop(0, 'rgba(200, 226, 255, 0.05)');
+      sheen.addColorStop(0.45, 'rgba(200, 226, 255, 0.015)');
+      sheen.addColorStop(1, 'rgba(200, 226, 255, 0)');
+      ctx.fillStyle = sheen;
+      ctx.fillRect(screenX, screenY, screenW, screenH);
+    }
+
+    // Сетка экрана: тонкие горизонтальные линии, как у старых трубок.
+    ctx.globalAlpha = alpha * 0.16;
+    ctx.strokeStyle = 'rgba(190, 255, 226, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let line = 1; line < 4; line += 1) {
+      const ly = this.crisp(screenY + (screenH * line) / 4);
+      ctx.moveTo(screenX, ly);
+      ctx.lineTo(screenX + screenW, ly);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    // Динамик: решётка из вертикальных штрихов внизу слева.
+    ctx.globalAlpha = alpha * 0.5;
+    ctx.strokeStyle = 'rgba(255, 226, 190, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    const grille = { x: bx + bw * 0.1, y: by + bh * 0.66, w: bw * 0.44, h: bh * 0.24 };
+    for (let slat = 0; slat <= 7; slat += 1) {
+      const gx = this.crisp(grille.x + (grille.w * slat) / 7);
+      ctx.moveTo(gx, grille.y);
+      ctx.lineTo(gx, grille.y + grille.h);
+    }
+    ctx.stroke();
+
+    // Ручка настройки справа внизу.
+    ctx.globalAlpha = alpha * 0.65;
+    const knobX = bx + bw * 0.76;
+    const knobY = by + bh * 0.78;
+    const knobR = Math.max(2, cell * 0.05);
+    const knob = ctx.createRadialGradient(knobX - knobR * 0.3, knobY - knobR * 0.3, 0, knobX, knobY, knobR);
+    knob.addColorStop(0, '#6b5238');
+    knob.addColorStop(1, '#221709');
+    ctx.fillStyle = knob;
+    ctx.beginPath();
+    ctx.arc(knobX, knobY, knobR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 226, 190, 0.3)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(knobX, knobY);
+    ctx.lineTo(knobX + Math.cos(time * 0.4) * knobR * 0.7, knobY + Math.sin(time * 0.4) * knobR * 0.7);
+    ctx.stroke();
+
+    // Лампочка в правом верхнем углу корпуса: она и мигает Морзе.
+    const lampX = bx + bw * 0.93;
+    const lampY = by + bh * 0.08;
+    const lampR = Math.max(1.6, cell * 0.028);
+    if (lampOn) {
+      ctx.globalCompositeOperation = 'lighter';
+      const halo = ctx.createRadialGradient(lampX, lampY, 0, lampX, lampY, lampR * 4.2);
+      halo.addColorStop(0, 'rgba(255, 226, 150, 0.95)');
+      halo.addColorStop(0.45, 'rgba(255, 176, 90, 0.35)');
+      halo.addColorStop(1, 'rgba(255, 140, 60, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(lampX, lampY, lampR * 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = '#fff4cf';
+    } else {
+      ctx.fillStyle = active ? 'rgba(122, 62, 32, 0.85)' : 'rgba(74, 40, 24, 0.7)';
+    }
+    ctx.beginPath();
+    ctx.arc(lampX, lampY, lampR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Наклейка «A1Z26»: обрывок бумаги, приклеенный на угол экранчика. Маленькая
+    // и бледная, но буквы читаются — это единственная подсказка о шифре.
+    ctx.globalAlpha = alpha * 0.42;
+    const stickerW = bw * 0.38;
+    const stickerH = bh * 0.13;
+    const stickerX = bx + bw * 0.52;
+    const stickerY = by + bh * 0.47;
+    ctx.save();
+    ctx.translate(stickerX + stickerW / 2, stickerY + stickerH / 2);
+    ctx.rotate(-0.1);
+    ctx.fillStyle = 'rgba(238, 230, 208, 0.8)';
+    ctx.fillRect(-stickerW / 2, -stickerH / 2, stickerW, stickerH);
+    // Потрёпанный край: снизу бумага будто оторвана.
+    ctx.fillStyle = 'rgba(238, 230, 208, 0.45)';
+    ctx.fillRect(-stickerW * 0.44, stickerH * 0.5, stickerW * 0.2, stickerH * 0.22);
+    ctx.fillStyle = 'rgba(28, 22, 16, 0.9)';
+    ctx.font = `700 ${Math.max(3.4, cell * 0.082)}px "Inter", system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('A1Z26', 0, stickerH * 0.06);
+    ctx.restore();
+
+    // «IV», выцарапанная ножом на дереве: между динамиком и ручкой, кривыми
+    // штрихами, будто процарапано наспех чем попало.
+    ctx.globalAlpha = alpha * 0.55;
+    ctx.strokeStyle = 'rgba(226, 214, 196, 0.75)';
+    ctx.lineWidth = Math.max(0.7, cell * 0.012);
+    ctx.beginPath();
+    const carveX = bx + bw * 0.58;
+    const carveY = by + bh * 0.72;
+    const carveH = bh * 0.15;
+    const carveW = bw * 0.03;
+    // I
+    ctx.moveTo(carveX, carveY);
+    ctx.lineTo(carveX + 1, carveY + carveH);
+    // V — двумя ломаными линиями, будто прорезано дважды.
+    ctx.moveTo(carveX + carveW * 1.4, carveY);
+    ctx.lineTo(carveX + carveW * 1.9, carveY + carveH * 0.9);
+    ctx.lineTo(carveX + carveW * 2.6, carveY - carveH * 0.08);
+    ctx.moveTo(carveX + carveW * 1.6, carveY - carveH * 0.05);
+    ctx.lineTo(carveX + carveW * 2.05, carveY + carveH * 1.02);
+    ctx.stroke();
+
+    // Пара царапин вокруг цифры — след ножа.
+    ctx.globalAlpha = alpha * 0.22;
+    ctx.beginPath();
+    ctx.moveTo(carveX - carveW * 0.6, carveY + carveH * 0.3);
+    ctx.lineTo(carveX - carveW * 0.1, carveY + carveH * 0.42);
+    ctx.moveTo(carveX + carveW * 2.4, carveY + carveH * 0.7);
+    ctx.lineTo(carveX + carveW * 3.1, carveY + carveH * 0.55);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------- замок
+
+  /**
+   * Полуклетка с кодовым замком: панель висит в пустоте над клеткой перед
+   * вторым барьером. Она декоративная — ходить по ней нельзя, — но именно на
+   * неё мастер жмёт, чтобы увидеть, что вводит игрок.
+   */
+  private drawLockPad(time: number, nowMs: number): void {
+    const ctx = this.ctx;
+    const rect = this.lockPadRect();
+    if (rect.x + rect.w < 0 || rect.y + rect.h < 0 || rect.x > this.width || rect.y > this.height) {
+      return;
+    }
+    const alpha = Math.max(
+      this.cellAlpha(GAME_LOCK_PAD_CELL.x, GAME_LOCK_PAD_CELL.y),
+      this.cellAlpha(GAME_LOCK_PAD_CELL.x - 1, GAME_LOCK_PAD_CELL.y)
+    );
+    if (alpha <= 0) return;
+
+    const lock = this.lock;
+    const solved = Boolean(lock?.solved);
+    const typing = Boolean(lock?.owner);
+    const cell = this.cell * this.zoom;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Пластина панели: тёмный металл, скруглённые края, тонкая рамка.
+    const plate = ctx.createLinearGradient(rect.x, rect.y, rect.x, rect.y + rect.h);
+    plate.addColorStop(0, '#1b2027');
+    plate.addColorStop(0.5, '#12161b');
+    plate.addColorStop(1, '#0a0d10');
+    ctx.fillStyle = plate;
+    ctx.beginPath();
+    ctx.roundRect(rect.x, rect.y, rect.w, rect.h, Math.max(2, cell * 0.03));
+    ctx.fill();
+    ctx.strokeStyle = solved ? 'rgba(120, 240, 180, 0.45)' : 'rgba(190, 214, 240, 0.26)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Болты по углам.
+    ctx.fillStyle = 'rgba(196, 214, 236, 0.3)';
+    const bolt = Math.max(1, cell * 0.014);
+    for (const [ox, oy] of [
+      [rect.x + cell * 0.05, rect.y + cell * 0.045],
+      [rect.x + rect.w - cell * 0.05, rect.y + cell * 0.045],
+      [rect.x + cell * 0.05, rect.y + rect.h - cell * 0.045],
+      [rect.x + rect.w - cell * 0.05, rect.y + rect.h - cell * 0.045],
+    ] as const) {
+      ctx.beginPath();
+      ctx.arc(ox, oy, bolt, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Матрица клавиш 3×4: декорация, но читается как настоящий замок.
+    const padX = rect.x + rect.w * 0.1;
+    const padY = rect.y + rect.h * 0.2;
+    const padW = rect.w * 0.5;
+    const padH = rect.h * 0.66;
+    ctx.strokeStyle = 'rgba(200, 224, 255, 0.24)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let col = 1; col < 3; col += 1) {
+      const gx = this.crisp(padX + (padW * col) / 3);
+      ctx.moveTo(gx, padY);
+      ctx.lineTo(gx, padY + padH);
+    }
+    for (let row = 1; row < 4; row += 1) {
+      const gy = this.crisp(padY + (padH * row) / 4);
+      ctx.moveTo(padX, gy);
+      ctx.lineTo(padX + padW, gy);
+    }
+    ctx.stroke();
+    ctx.strokeRect(this.crisp(padX), this.crisp(padY), padW, padH);
+
+    // Экранчик замка: четыре точки, пока код не решён.
+    const dispX = rect.x + rect.w * 0.66;
+    const dispY = rect.y + rect.h * 0.24;
+    const dispW = rect.w * 0.26;
+    const dispH = rect.h * 0.5;
+    ctx.fillStyle = 'rgba(6, 12, 10, 0.95)';
+    ctx.fillRect(dispX, dispY, dispW, dispH);
+    ctx.strokeStyle = 'rgba(160, 230, 210, 0.28)';
+    ctx.strokeRect(this.crisp(dispX), this.crisp(dispY), dispW, dispH);
+
+    if (solved) {
+      ctx.fillStyle = 'rgba(120, 250, 190, 0.85)';
+      ctx.fillRect(dispX + dispW * 0.18, dispY + dispH * 0.46, dispW * 0.64, Math.max(1, dispH * 0.12));
+    } else {
+      // Пока вводят — точка мигает, иначе просто ровный тусклый свет.
+      const blink = typing ? (Math.floor(nowMs / 380) % 2 === 0 ? 1 : 0.25) : 0.45;
+      ctx.fillStyle = `rgba(120, 250, 190, ${0.7 * blink})`;
+      const dot = Math.max(1, dispH * 0.16);
+      for (let index = 0; index < 4; index += 1) {
+        ctx.beginPath();
+        ctx.arc(dispX + dispW * (0.22 + index * 0.19), dispY + dispH * 0.5, dot, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Светодиод статуса: красный — заперто, зелёный — открыто.
+    const ledX = rect.x + rect.w * 0.86;
+    const ledY = rect.y + rect.h * 0.84;
+    const ledR = Math.max(1, cell * 0.02);
+    const ledColor = solved ? 'rgba(120, 250, 180, ' : 'rgba(255, 96, 96, ';
+    ctx.globalCompositeOperation = 'lighter';
+    const ledGlow = ctx.createRadialGradient(ledX, ledY, 0, ledX, ledY, ledR * 3.4);
+    ledGlow.addColorStop(0, `${ledColor}0.9)`);
+    ledGlow.addColorStop(1, `${ledColor}0)`);
+    ctx.fillStyle = ledGlow;
+    ctx.beginPath();
+    ctx.arc(ledX, ledY, ledR * 3.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = solved ? '#b6ffd8' : '#ff9a9a';
+    ctx.beginPath();
+    ctx.arc(ledX, ledY, ledR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Мастеру: панель под курсором — пунктиром и подсказкой.
+    if (this.isDm && this.lockPadHover) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 5]);
+      ctx.strokeRect(rect.x - 5, rect.y - 5, rect.w + 10, rect.h + 10);
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.font = `500 ${Math.max(8, cell * 0.13)}px "Inter", system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillText(solved ? 'код решён' : 'журнал ввода', rect.x + rect.w / 2, rect.y - 10);
+    }
+
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- сущность
+
+  /** Центр сущности прямо сейчас: она медленно покачивается в пустоте. */
+  private entityCenter(): GameTvPoint {
+    const bob = Math.sin((performance.now() / GAME_ENTITY_BOB_MS) * Math.PI * 2) * GAME_ENTITY_BOB;
+    return { x: GAME_ENTITY_CENTER.x, y: GAME_ENTITY_CENTER.y + bob };
+  }
+
+  /** Видна ли сущность: мастеру — всегда, игроку — когда она рядом или говорит. */
+  private entityVisible(): boolean {
+    if (this.isDm) return true;
+    if (this.entity?.message || this.entity?.shot) return true;
+    const me = this.selfView();
+    if (!me) return false;
+    const center = this.entityCenter();
+    // Шесть клеток: из третьей комнаты сущность видно, из второй она ещё
+    // спрятана за барьером и расстоянием.
+    return Math.hypot(center.x - me.x, center.y - me.y) <= 5.6;
+  }
+
+  /**
+   * Сущность — красный сгусток: круг в центре, вокруг него вращаются
+   * треугольники, внутри горит глаз. Она висит в пустоте, поэтому рисуется
+   * поверх тумана: свет от неё виден раньше, чем стены.
+   */
+  private drawEntity(time: number, nowMs: number): void {
+    if (!this.entityVisible()) return;
+    const ctx = this.ctx;
+    const cell = this.cell * this.zoom;
+    const center = this.entityCenter();
+    const cx = this.screenX(center.x);
+    const cy = this.screenY(center.y);
+    if (cx < -cell * 3 || cy < -cell * 3 || cx > this.width + cell * 3 || cy > this.height + cell * 3) {
+      return;
+    }
+
+    const speaking = Boolean(this.entity?.message);
+    // Тряска: сущность и сама мелко дрожит, а когда говорит — сильнее.
+    const tremor = speaking ? 1 : 0.4;
+    const jitterX = Math.sin(nowMs / 31) * cell * 0.012 * tremor + Math.sin(nowMs / 7.3) * cell * 0.004;
+    const jitterY = Math.cos(nowMs / 27) * cell * 0.014 * tremor + Math.cos(nowMs / 9.1) * cell * 0.004;
+    const px = cx + jitterX;
+    const py = cy + jitterY;
+
+    ctx.save();
+
+    // Ореол: красный свет, который она разливает вокруг.
+    ctx.globalCompositeOperation = 'lighter';
+    const halo = ctx.createRadialGradient(px, py, 0, px, py, cell * 1.7);
+    const beat = 0.5 + 0.5 * Math.sin(time * 2.4);
+    halo.addColorStop(0, `rgba(255, 60, 60, ${0.22 + 0.1 * beat})`);
+    halo.addColorStop(0.35, `rgba(190, 30, 40, ${0.1 + 0.05 * beat})`);
+    halo.addColorStop(1, 'rgba(120, 10, 16, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(px - cell * 1.7, py - cell * 1.7, cell * 3.4, cell * 3.4);
+    ctx.globalCompositeOperation = 'source-over';
+
+    // Треугольники: вращаются вокруг ядра, каждый со своей фазой и размером.
+    const count = 15;
+    for (let index = 0; index < count; index += 1) {
+      const phase = index * 2.399 + time * (0.5 + (index % 3) * 0.13);
+      const radius = cell * (0.52 + 0.16 * Math.sin(time * 1.7 + index * 1.1));
+      const angle = phase;
+      const tx = px + Math.cos(angle) * radius;
+      const ty = py + Math.sin(angle) * radius;
+      const size = cell * (0.1 + 0.05 * Math.abs(Math.sin(index * 2.1 + time * 1.3)));
+      const spin = angle + Math.PI / 2 + Math.sin(time * 2 + index) * 0.35;
+      const alpha = 0.35 + 0.45 * Math.abs(Math.sin(time * 1.9 + index * 0.7));
+
+      ctx.save();
+      ctx.translate(tx, ty);
+      ctx.rotate(spin);
+      ctx.fillStyle = `rgba(255, ${44 + (index % 4) * 16}, ${52 + (index % 3) * 10}, ${alpha})`;
+      ctx.beginPath();
+      ctx.moveTo(0, -size);
+      ctx.lineTo(size * 0.72, size * 0.62);
+      ctx.lineTo(-size * 0.72, size * 0.62);
+      ctx.closePath();
+      ctx.fill();
+      // Внутренняя тёмная прожилка: треугольник читается как осколок, а не как флажок.
+      ctx.strokeStyle = `rgba(90, 6, 12, ${alpha * 0.7})`;
+      ctx.lineWidth = Math.max(0.6, cell * 0.008);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Ядро: круг, налитый кровью.
+    const coreR = cell * 0.44;
+    const core = ctx.createRadialGradient(px - coreR * 0.3, py - coreR * 0.3, 0, px, py, coreR);
+    core.addColorStop(0, 'rgba(255, 128, 118, 0.95)');
+    core.addColorStop(0.45, 'rgba(190, 26, 34, 0.92)');
+    core.addColorStop(1, 'rgba(64, 4, 10, 0.96)');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(px, py, coreR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 150, 140, 0.35)';
+    ctx.lineWidth = Math.max(0.8, cell * 0.012);
+    ctx.stroke();
+
+    // Глаз: куда он смотрит — туда и придёт луч.
+    const target = this.entity?.shot?.at ?? null;
+    let lookX = 0;
+    let lookY = 0;
+    if (target) {
+      const dx = this.screenX(target.x) - cx;
+      const dy = this.screenY(target.y) - cy;
+      const len = Math.hypot(dx, dy) || 1;
+      lookX = dx / len;
+      lookY = dy / len;
+    }
+    const eyeR = cell * 0.14;
+    const eyeX = px + lookX * coreR * 0.36;
+    const eyeY = py + lookY * coreR * 0.36;
+    const blink = Math.abs(Math.sin(time * 0.9)) > 0.985 ? 0.15 : 1;
+
+    ctx.fillStyle = `rgba(10, 0, 2, 0.9)`;
+    ctx.beginPath();
+    ctx.ellipse(eyeX, eyeY, eyeR * 1.7, eyeR * blink, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = `rgba(255, 236, 230, ${0.9 * blink})`;
+    ctx.beginPath();
+    ctx.ellipse(eyeX, eyeY, eyeR * 0.95, eyeR * 0.72 * blink, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(190, 10, 20, 0.95)';
+    ctx.beginPath();
+    ctx.arc(eyeX + lookX * eyeR * 0.25, eyeY + lookY * eyeR * 0.25, eyeR * 0.34 * blink, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Луч: от глаза до точки попадания, с ярким ядром и красным ореолом.
+    const shot = this.entity?.shot;
+    const since = shot ? this.serverNow() - shot.shotAt : Infinity;
+    if (shot && since >= 0 && since < GAME_ENTITY_BEAM_MS + 380) {
+      const tx = this.screenX(shot.at.x);
+      const ty = this.screenY(shot.at.y);
+      const power = clamp01(1 - since / (GAME_ENTITY_BEAM_MS + 380));
+      const beam = ctx.createLinearGradient(eyeX, eyeY, tx, ty);
+      beam.addColorStop(0, `rgba(255, 90, 90, ${0.85 * power})`);
+      beam.addColorStop(1, `rgba(255, 240, 236, ${0.95 * power})`);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = beam;
+      ctx.lineCap = 'round';
+      ctx.lineWidth = Math.max(2, cell * 0.05) * power + 1;
+      ctx.beginPath();
+      ctx.moveTo(eyeX, eyeY);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.lineWidth = Math.max(1, cell * 0.016) * power + 0.6;
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.9 * power})`;
+      ctx.stroke();
+
+      // Вспышка в точке попадания.
+      const flare = ctx.createRadialGradient(tx, ty, 0, tx, ty, cell * 0.5 * power + 4);
+      flare.addColorStop(0, `rgba(255, 230, 226, ${0.9 * power})`);
+      flare.addColorStop(0.4, `rgba(255, 80, 80, ${0.5 * power})`);
+      flare.addColorStop(1, 'rgba(255, 60, 60, 0)');
+      ctx.fillStyle = flare;
+      ctx.beginPath();
+      ctx.arc(tx, ty, cell * 0.5 * power + 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Реплика сущности: красные буквы сбоку от неё, рвано дрожащие. Печать идёт
+   * по букве и звучит грубым машинным голосом — тем же писком, что у
+   * телевизора, только ниже и жёстче.
+   */
+  private drawEntityText(nowMs: number): void {
+    const message = this.entity?.message;
+    if (!message) return;
+
+    const serverNow = this.serverNow();
+    const left = message.expiresAt - serverNow;
+    if (left <= 0) return;
+
+    const cell = this.cell * this.zoom;
+    const center = this.entityCenter();
+    const cx = this.screenX(center.x);
+    const cy = this.screenY(center.y);
+    const size = clamp(Math.min(this.width, this.height) * 0.024, 13, 22);
+    const lineHeight = size * 1.5;
+
+    const typed = clamp(Math.floor((serverNow - message.startedAt) / GAME_ENTITY_TYPE_MS), 0, message.text.length);
+    if (typed <= 0) return;
+
+    // Блок уходит влево от сущности: мост справа, и текст не должен его залеплять.
+    const margin = clamp(this.width * 0.04, 14, 44);
+    const gap = cell * 0.9;
+    const blockRight = cx - gap;
+    const blockWidth = Math.max(90, Math.min(cell * 3.6, blockRight - margin));
+    if (blockWidth < 40) return;
+
+    const ctx = this.ctx;
+    const alpha = Math.min(
+      clamp((serverNow - message.startedAt) / 140, 0, 1),
+      clamp(left / 420, 0, 1)
+    );
+    if (alpha <= 0.01) return;
+
+    ctx.save();
+    ctx.font = `800 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+    // Рисуем слева направо, а блок прижимаем к правому краю: так буквы идут в
+    // естественном порядке, а сам текст стоит сбоку от сущности.
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+
+    const lines = this.wrapPlain(message.text.slice(0, typed), blockWidth);
+    const total = lines.length * lineHeight;
+    const top = clamp(
+      cy - total / 2 + size * 0.8,
+      margin + size,
+      Math.max(margin + size, this.height - margin - total)
+    );
+
+    // Буквы дрожат каждая по-своему: общая волна + мелкая рвань.
+    const shakeAmp = size * 0.1;
+    let charsBefore = 0;
+
+    lines.forEach((line, index) => {
+      // Ширина строки заранее: без неё блок не прижать к правому краю.
+      let lineWidth = 0;
+      for (const char of line) lineWidth += ctx.measureText(char).width;
+      let x = blockRight - lineWidth;
+      const lineY = top + index * lineHeight;
+      for (const char of line) {
+        const age = serverNow - (message.startedAt + (charsBefore + 1) * GAME_ENTITY_TYPE_MS);
+        charsBefore += 1;
+        const pop = clamp01(age / 110);
+        const wobble = Math.sin(nowMs / 43 + charsBefore * 1.7) * shakeAmp;
+        const wobbleY = Math.cos(nowMs / 37 + charsBefore * 2.3) * shakeAmp * 0.8;
+        const width = ctx.measureText(char).width;
+
+        ctx.globalAlpha = alpha * (0.35 + 0.65 * pop);
+        ctx.fillStyle = '#ff4a4a';
+        ctx.shadowColor = 'rgba(255, 40, 40, 0.75)';
+        ctx.shadowBlur = size * 0.65;
+        ctx.fillText(char, x + wobble, lineY + wobbleY - (1 - pop) * size * 0.4);
+        x += width;
+      }
+    });
+
+    ctx.restore();
+  }
+
   // ------------------------------------------------------------------ barrier
 
   /** Насколько стекло «налилось» красным после удара: плавный вход, медленный выход. */
@@ -2730,12 +3693,24 @@ export class GameRenderer {
     return k * k;
   }
 
-  private drawBarrier(time: number, now: number): void {
+  /** Второй барьер — та же плоскость, только дальше и на кодовом замке. */
+  private drawBarrier2(time: number, now: number): void {
+    this.drawBarrier(time, now, GAME_LOCK_BARRIER_X, this.lockFade, true);
+  }
+
+  private drawBarrier(
+    time: number,
+    now: number,
+    barrierX: number = GAME_BARRIER_X,
+    fadeValue: number = this.gateFade,
+    second = false
+  ): void {
     const ctx = this.ctx;
-    // Барьер существует, только пока его держат плиты: открытый гаснет целиком.
-    const fade = clamp(this.gateFade, 0, 1);
+    // Барьер существует, только пока его держат плиты (второй — пока не решён
+    // код): открытый гаснет целиком.
+    const fade = clamp(fadeValue, 0, 1);
     if (fade <= 0.01) return;
-    const bx = this.screenX(GAME_BARRIER_X);
+    const bx = this.screenX(barrierX);
     const zone = BARRIER_ZONE * this.zoom;
     if (bx + zone < 0 || bx - zone > this.width) return;
 
@@ -2746,18 +3721,20 @@ export class GameRenderer {
     const bandW = Math.max(2, right - left);
     const bandH = this.height;
 
-    if (!this.barrierCanvas) this.barrierCanvas = document.createElement('canvas');
+    const canvas = second
+      ? (this.barrierCanvas2 ??= document.createElement('canvas'))
+      : (this.barrierCanvas ??= document.createElement('canvas'));
     // Стекло — сплошное свечение и шум: на пониженном разрешении разницы не
     // видно, а растеризуется оно втрое дешевле (тени и разряды — на всех
     // пикселях полосы, каждый кадр).
     const barrierScale = Math.min(this.dpr, 1.25);
     const scaledW = Math.max(1, Math.round(bandW * barrierScale));
     const scaledH = Math.max(1, Math.round(bandH * barrierScale));
-    if (this.barrierCanvas.width !== scaledW || this.barrierCanvas.height !== scaledH) {
-      this.barrierCanvas.width = scaledW;
-      this.barrierCanvas.height = scaledH;
+    if (canvas.width !== scaledW || canvas.height !== scaledH) {
+      canvas.width = scaledW;
+      canvas.height = scaledH;
     }
-    const bctx = this.barrierCanvas.getContext('2d');
+    const bctx = canvas.getContext('2d');
     if (!bctx) return;
 
     bctx.setTransform(barrierScale, 0, 0, barrierScale, 0, 0);
@@ -2771,8 +3748,9 @@ export class GameRenderer {
     const zoom = this.zoom;
 
     // След разряда: сколько красного в стекле и насколько оно ещё дрожит.
-    const heat = this.barrierHeat(now);
-    const shake = this.barrierShake(now);
+    // Второй барьер разрядов от ударов не получает — он гаснет только по коду.
+    const heat = second ? 0 : this.barrierHeat(now);
+    const shake = second ? 0 : this.barrierShake(now);
     const shockY = this.screenY(this.barrierTouchY);
     const cellPx = this.cell * zoom;
     // Смещение ядра: вибрация сильнее всего у точки касания и гаснет вдали.
@@ -2988,7 +3966,7 @@ export class GameRenderer {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = fade;
-    ctx.drawImage(this.barrierCanvas, left, 0, bandW, bandH);
+    ctx.drawImage(canvas, left, 0, bandW, bandH);
     ctx.restore();
   }
 
@@ -4418,7 +5396,14 @@ export class GameRenderer {
       const cy = this.screenY(view.y);
 
       for (const { dir, dx, dy } of GAME_DIRS) {
-        const outcome = evaluateStep(view.cell, dir, view.playerId, selfOccupied, this.gateOpen);
+        const outcome = evaluateStep(
+          view.cell,
+          dir,
+          view.playerId,
+          selfOccupied,
+          this.gateOpen,
+          Boolean(this.lock?.solved)
+        );
         if (outcome.kind === 'blocked') continue;
 
         // Точка ровно на границе клеток: половина клетки от центра куба.

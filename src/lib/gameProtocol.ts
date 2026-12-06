@@ -108,6 +108,60 @@ export interface GameChatEntry {
   expiresAt: number;
 }
 
+/**
+ * Радио во второй комнате. Пока передача идёт, радио горит: на экранчике
+ * волны, в углу мигает лампочка кодом Морзе. Когда передача закончилась, оно
+ * гаснет до следующего взаимодействия.
+ */
+export interface GameRadioState {
+  /** Идёт ли передача прямо сейчас. */
+  active: boolean;
+  /** Серверное время начала передачи. */
+  startedAt: number;
+  /** Серверное время, когда передача закончится (и радио погаснет). */
+  untilAt: number;
+  /** Кто включил — для панели мастера. */
+  by: GameCubeId | null;
+}
+
+/**
+ * Кодовый замок над вторым коридором.
+ *
+ * `solved` — дверь открыта: второй барьер не возвращается сам, его закрывает
+ * только мастер. `owner` — кто сейчас вводит код (интерфейс видит только он),
+ * `entry` — последние нажатые числа; их же в реальном времени смотрит мастер.
+ */
+export interface GameLockState {
+  solved: boolean;
+  owner: GameCubeId | null;
+  entry: number[];
+  /** Сколько чисел всего нужно ввести — для отображения без подсказок. */
+  length: number;
+}
+
+/** Реплика сущности в пустоте: печать, время жизни и «капс» на третий раз. */
+export interface GameEntityMessage {
+  id: number;
+  text: string;
+  startedAt: number;
+  expiresAt: number;
+  /** 1 — первая реплика, 2 — «(бесполезно)», 3 — «(БЕСПОЛЕЗНО)». */
+  stage: 1 | 2 | 3;
+}
+
+/** Луч из глаза сущности: рисуется коротко, сразу после того, как реплика допечаталась. */
+export interface GameEntityShot {
+  playerId: GameCubeId;
+  /** Мировая точка, куда бьёт луч (центр клетки кубика). */
+  at: { x: number; y: number };
+  shotAt: number;
+}
+
+export interface GameEntityState {
+  message: GameEntityMessage | null;
+  shot: GameEntityShot | null;
+}
+
 export interface GameSnapshotPayload {
   players: GamePlayerState[];
   /** Серверное время (мс) — клиент считает смещение часов. */
@@ -119,6 +173,12 @@ export interface GameSnapshotPayload {
    * экран, и текст видны каждому игроку — где бы ни стоял его кубик.
    */
   tv: GameTvState;
+  /** Радио: включено ли, кем и до какого времени. */
+  radio: GameRadioState;
+  /** Кодовый замок: решён ли, кто вводит и что уже нажато. */
+  lock: GameLockState;
+  /** Сущность в пустоте: её реплика и луч. */
+  entity: GameEntityState;
 }
 
 export interface GameShatterPayload {
@@ -133,9 +193,11 @@ export interface GameShatterPayload {
   respawn: GameCell;
   /**
    * `barrier` — кубик въезжает в стекло и рассыпается (умолчание),
-   * `lightning` — мастер убивает кубик разрядом на месте.
+   * `lightning` — мастер убивает кубик разрядом на месте,
+   * `eye` — сущность в пустоте бьёт лучом из глаза,
+   * `noise` — кубик растворяется в белом шуме на конце моста.
    */
-  kind?: 'barrier' | 'lightning';
+  kind?: 'barrier' | 'lightning' | 'eye' | 'noise';
   serverNow: number;
 }
 
@@ -155,7 +217,13 @@ export type GameDenyReason =
   | 'reserved'
   | 'gate'
   | 'spectator'
-  | 'bad-message';
+  | 'bad-message'
+  /** Радио уже говорит: пока передача не кончилась, его не трогают. */
+  | 'busy'
+  /** Взгляд сущности держит кубик на мосту: шаг не получится, пока она говорит. */
+  | 'frozen'
+  /** Слишком далеко: до радио и до замка нужно дойти, издалека они не слушаются. */
+  | 'reach';
 
 export type GameClientMessage =
   | { type: 'hello' }
@@ -185,7 +253,17 @@ export type GameClientMessage =
    */
   | { type: 'tv-move'; payload: { x: number; y: number } }
   /** Игрок говорит: текст над головой на три секунды. */
-  | { type: 'say'; payload: { text: string } };
+  | { type: 'say'; payload: { text: string } }
+  /** Игрок включил радио: загорается экранчик и лампочка бьёт Морзе. */
+  | { type: 'radio-use' }
+  /** Игрок подошёл к замку и открыл пин-код (видит его только он). */
+  | { type: 'pin-open' }
+  /** Игрок нажал число в матрице. Проверяет сервер, подсказок нет. */
+  | { type: 'pin-press'; payload: { value: number } }
+  /** Игрок закрыл пин-код. */
+  | { type: 'pin-close' }
+  /** Мастер сбросил головоломку: код обнулён, барьер вернулся. */
+  | { type: 'lock-reset' };
 
 export type GameServerMessage =
   | { type: 'sync'; payload: GameSnapshotPayload }

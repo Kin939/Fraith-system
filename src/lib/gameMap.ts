@@ -5,25 +5,39 @@
  * поэтому правила движения описаны в одном месте: клиент рисует стрелки только
  * там, где сервер действительно разрешит шаг.
  *
- * Карта: две комнаты 5×5, соединённые коротким коридором, посередине которого
- * стоит барьер. Вторая комната — зеркальная копия первой, только без спавнов.
+ * Карта выросла в цепочку: две комнаты 5×5 с барьером на плитах, за второй
+ * комнатой — коридор с кодовым замком и второй барьер, за ним комната 3×3, а
+ * из неё мост через пустоту на шесть клеток вверх, в белый шум.
  *
- *   y=0  ┌───┬───┬───┬───┬─▣─┐           ┌───┬───┬───┬───┬───┐
- *   y=1  │ ● │   │   │   │   │           │   │   │   │   │   │
- *   y=2  │ ● │   │   │   │   ├───│─┊─│───┤   │   │   │   │   │
- *   y=3  │ ● │   │   │   │   │           │   │   │   │   │   │
- *   y=4  └───┴───┴───┴───┴─▣─┘           └─▣─┴───┴───┴───┴───┘
- *         0   1   2   3   4   5   6   7   8   9   10  11  12
+ *   y=-5                                            ▓  (белый шум)
+ *   y=-4                                            │
+ *   y=-3                                     ✷      │  (сущность в пустоте)
+ *   y=-2                                            │
+ *   y=-1                                            │
+ *   y=0  ┌───┬───┬───┬───┬─▣─┐           ┌───┬───┬───┬─▤─┐           ┌───┬───┬───┐
+ *   y=1  │ ● │   │   │   │   │           │   │   │   │   │           │   │   │   │
+ *   y=2  │ ● │   │   │   │   ├───│─┊─│───┤   │   │   │   ├───│─┊─│───┤   │   │   │───┐
+ *   y=3  │ ● │   │   │   │   │           │   │   │   │   │           │   │   │   │
+ *   y=4  └───┴───┴───┴───┴─▣─┘           └─▣─┴───┴───┴───┘           └───┴───┴───┘
+ *         0   1   2   3   4   5   6   7   8   9   10  11  12  13  14  15  16  17  18
  *
  *   ●  — точки возрождения трёх игроков (левая колонка, центральные три клетки);
  *   5–7 — коридор шириной в одну клетку; 6 — порог, в центре которого стоит
  *        плоскость барьера (x = 6.5) на весь экран;
  *   ▣  — нажимные плиты: две в первой комнате перед туннелем (верхняя и нижняя)
- *        и одна во второй комнате в нижней левой клетке.
+ *        и одна во второй комнате в нижней левой клетке;
+ *   ▤  — радио: правый верхний угол второй комнаты. На его клетку не встать —
+ *        это мебель, а не пол;
+ *   13–15 — второй коридор по центру второй комнаты; 14 — порог второго
+ *        барьера (x = 14.5), он открывается кодовым замком, а не плитами;
+ *   16…18 × 1…3 — третья комната; 17 — мост вверх через пустоту, его шестая
+ *        клетка (y = −5) — белый шум, за которым уже ничего нет.
  *
- * Барьер закрыт всегда, пока его не откроют плиты: две плиты первой комнаты
- * вместе или одна плита второй. Пока барьер закрыт, шаг в клетку порога —
- * смерть; если он закрывается, когда игрок уже стоит на пороге, игрок умирает.
+ * Первый барьер закрыт всегда, пока его не откроют плиты: две плиты первой
+ * комнаты вместе или одна плита второй. Пока барьер закрыт, шаг в клетку
+ * порога — смерть; если он закрывается, когда игрок уже стоит на пороге, игрок
+ * умирает. Второй барьер держится, пока не решён код, и не возвращается сам:
+ * его закрывает только мастер.
  */
 
 export type GameDir = 'n' | 'e' | 's' | 'w';
@@ -64,6 +78,76 @@ export const GAME_CORRIDOR_XS = [5, 6, 7] as const;
 export const GAME_GATE_CELL: GameCell = { x: 6, y: 2 };
 /** Вертикальная плоскость барьера — через центр клетки порога, на весь экран. */
 export const GAME_BARRIER_X = 6.5;
+
+/**
+ * Радио. Стоит в правом верхнем углу второй комнаты — на клетке, а не на полу:
+ * это мебель, и встать на неё нельзя. Взаимодействовать можно с соседней
+ * клетки, поэтому рядом с ним всегда есть где стоять.
+ */
+export const GAME_RADIO_CELL: GameCell = { x: GAME_ROOM_B_X + GAME_ROOM_SIZE - 1, y: 0 };
+
+/** Второй коридор — по центру второй комнаты: 13 — до замка, 14 — порог, 15 — за ним. */
+export const GAME_LOCK_CORRIDOR_XS = [13, 14, 15] as const;
+/** Порог второго барьера: клетка, в центре которой стоит его плоскость. */
+export const GAME_LOCK_GATE_CELL: GameCell = { x: 14, y: 2 };
+/** Плоскость второго барьера — та же геометрия, что у первого, только дальше. */
+export const GAME_LOCK_BARRIER_X = 14.5;
+/**
+ * Клетка перед вторым барьером. Над ней, в пустоте, висит полуклетка с
+ * кодовым замком: это не пол и не стена, а панель — её видно, но по ней нельзя
+ * ходить.
+ */
+export const GAME_LOCK_PAD_CELL: GameCell = { x: 13, y: 2 };
+/** Высота панели замка: полклетки над клеткой-подставкой. */
+export const GAME_LOCK_PAD_HEIGHT = 0.5;
+
+/** Третья комната 3×3 за вторым барьером. */
+export const GAME_ROOM_C = { x: 16, y: 1, w: 3, h: 3 } as const;
+/** Колонка моста: он идёт от третьей комнаты вверх, в пустоту. */
+export const GAME_BRIDGE_X = 17;
+/** Мост длиной в шесть клеток: y = 0…−5. */
+export const GAME_BRIDGE_YS = [0, -1, -2, -3, -4, -5] as const;
+/** Шестая клетка моста — белый шум. Дальше пути нет. */
+export const GAME_NOISE_CELL: GameCell = { x: GAME_BRIDGE_X, y: -5 };
+/**
+ * Вторая клетка моста: сюда доходит кубик, и отсюда его уже не отпускают.
+ * Раньше белого шума, но так, чтобы текст сущности успел прочитаться.
+ */
+export const GAME_ENTITY_TRIGGER_CELL: GameCell = { x: GAME_BRIDGE_X, y: -1 };
+/**
+ * Сущность — красный сгусток в пустоте слева от моста. Она не стоит на
+ * клетке: висит между линиями сетки и чуть покачивается вверх-вниз.
+ */
+export const GAME_ENTITY_CENTER: GameTvPoint = { x: 16.02, y: -1.55 };
+/** Амплитуда покачивания: в пределах одной клетки, как просил мастер. */
+export const GAME_ENTITY_BOB = 0.34;
+/** Период покачивания, мс. Медленно — это висит, а не дёргается. */
+export const GAME_ENTITY_BOB_MS = 5_600;
+
+/**
+ * Что говорит сущность. Первая реплика — при первом приближении; если кто-то
+ * умирает, пока она ещё висит, текст резко меняется, и на третий раз — капсом.
+ * Спам не должен превращаться в очередь одинаковых сообщений.
+ */
+export const GAME_ENTITY_TEXTS = [
+  'Сгиньте смертные, я не чувствую в вас божественности',
+  '(бесполезно)',
+  '(БЕСПОЛЕЗНО)',
+] as const;
+/** Печать сущности: медленнее телевизора и грубее — по букве в 92 мс. */
+export const GAME_ENTITY_TYPE_MS = 92;
+/** Сколько реплика висит после того, как допечаталась, мс. */
+export const GAME_ENTITY_HOLD_MS = 7_000;
+/** Сколько летит луч из глаза: за это время кубик вспыхивает и рассыпается. */
+export const GAME_ENTITY_BEAM_MS = 260;
+
+/**
+ * Кодовый замок: код из десяти чисел, которые вводятся строго по порядку.
+ * Подсказок нет — ни галочек, ни крестиков: либо дверь открылась, либо нет.
+ */
+export const GAME_LOCK_CODE = [13, 12, 4, 30, 9, 17, 6, 15, 16, 30] as const;
+/** Наибольшее число в матрице: всё двузначное, как просил мастер. */
+export const GAME_LOCK_MAX_VALUE = 30;
 
 /** Нажимные плиты. Две в первой комнате (верхняя и нижняя перед туннелем) и одна во второй. */
 export type GamePlateId = 'a1' | 'a2' | 'b1';
@@ -117,14 +201,74 @@ export function isCorridorCell(x: number, y: number): boolean {
   return y === GAME_CORRIDOR_Y && (GAME_CORRIDOR_XS as readonly number[]).includes(x);
 }
 
-/** Проходимые клетки: обе комнаты и три клетки коридора. */
+/** Второй коридор — от второй комнаты ко второму барьеру. */
+export function isLockCorridorCell(x: number, y: number): boolean {
+  return y === GAME_LOCK_GATE_CELL.y && (GAME_LOCK_CORRIDOR_XS as readonly number[]).includes(x);
+}
+
+/** Третья комната 3×3 за вторым барьером. */
+export function isRoomCCell(x: number, y: number): boolean {
+  return (
+    x >= GAME_ROOM_C.x &&
+    x < GAME_ROOM_C.x + GAME_ROOM_C.w &&
+    y >= GAME_ROOM_C.y &&
+    y < GAME_ROOM_C.y + GAME_ROOM_C.h
+  );
+}
+
+/** Мост в пустоту: колонка из шести клеток над третьей комнатой. */
+export function isBridgeCell(x: number, y: number): boolean {
+  return x === GAME_BRIDGE_X && (GAME_BRIDGE_YS as readonly number[]).includes(y);
+}
+
+/** Белый шум — последняя клетка моста. Живым оттуда не выходят. */
+export function isNoiseCell(x: number, y: number): boolean {
+  return x === GAME_NOISE_CELL.x && y === GAME_NOISE_CELL.y;
+}
+
+/** Клетка радио: мебель, а не пол. */
+export function isRadioCell(x: number, y: number): boolean {
+  return x === GAME_RADIO_CELL.x && y === GAME_RADIO_CELL.y;
+}
+
+/** Проходимые клетки: комнаты, оба коридора и мост — всё, кроме мебели. */
 export function isWalkable(x: number, y: number): boolean {
-  return isRoomCell(x, y) || isRoomBCell(x, y) || isCorridorCell(x, y);
+  if (isRadioCell(x, y)) return false;
+  return (
+    isRoomCell(x, y) ||
+    isRoomBCell(x, y) ||
+    isCorridorCell(x, y) ||
+    isLockCorridorCell(x, y) ||
+    isRoomCCell(x, y) ||
+    isBridgeCell(x, y)
+  );
 }
 
 /** Клетка порога: проходима только с открытым барьером. */
 export function isGateCell(x: number, y: number): boolean {
   return x === GAME_GATE_CELL.x && y === GAME_GATE_CELL.y;
+}
+
+/** Порог второго барьера: проходим, только пока решён код. */
+export function isLockGateCell(x: number, y: number): boolean {
+  return x === GAME_LOCK_GATE_CELL.x && y === GAME_LOCK_GATE_CELL.y;
+}
+
+/**
+ * Рядом с радио — на соседней клетке, по любой оси: по диагонали тоже
+ * считается, встать на клетку радио всё равно нельзя.
+ */
+export function isNearRadio(cell: GameCell): boolean {
+  return (
+    Math.abs(cell.x - GAME_RADIO_CELL.x) <= 1 && Math.abs(cell.y - GAME_RADIO_CELL.y) <= 1
+  );
+}
+
+/** Рядом с кодовым замком: на клетке-подставке или на соседней к ней. */
+export function isNearLockPad(cell: GameCell): boolean {
+  return (
+    Math.abs(cell.x - GAME_LOCK_PAD_CELL.x) <= 1 && Math.abs(cell.y - GAME_LOCK_PAD_CELL.y) <= 1
+  );
 }
 
 /** Плита в этой клетке (null — обычная клетка). */
@@ -146,6 +290,19 @@ export function crushedByGate(
 ): GameCubeId | null {
   if (isGateOpen(players)) return null;
   const victim = players.find((player) => isGateCell(player.cell.x, player.cell.y));
+  return victim ? victim.playerId : null;
+}
+
+/**
+ * Кого убивает второй барьер, когда мастер сбрасывает код: тот, кто стоит на
+ * его пороге. Пока код решён, барьера нет и убивать некого.
+ */
+export function crushedByLock(
+  players: Array<{ playerId: GameCubeId; cell: GameCell }>,
+  lockOpen: boolean
+): GameCubeId | null {
+  if (lockOpen) return null;
+  const victim = players.find((player) => isLockGateCell(player.cell.x, player.cell.y));
   return victim ? victim.playerId : null;
 }
 
@@ -213,7 +370,8 @@ export function evaluateTeleport(
   from: GameCell,
   target: GameCell,
   isOccupied: (cell: GameCell) => boolean,
-  gateOpen = false
+  gateOpen = false,
+  lockOpen = false
 ): GameTeleportOutcome {
   if (!Number.isInteger(target.x) || !Number.isInteger(target.y)) {
     return { kind: 'blocked', reason: 'wall' };
@@ -221,6 +379,7 @@ export function evaluateTeleport(
   if (!isWalkable(target.x, target.y)) return { kind: 'blocked', reason: 'wall' };
   if (isReservedForOther(target.x, target.y, playerId)) return { kind: 'blocked', reason: 'reserved' };
   if (isGateCell(target.x, target.y) && !gateOpen) return { kind: 'blocked', reason: 'gate' };
+  if (isLockGateCell(target.x, target.y) && !lockOpen) return { kind: 'blocked', reason: 'gate' };
   if (isOccupied(target)) return { kind: 'blocked', reason: 'occupied' };
   if (sameCell(from, target)) return { kind: 'blocked', reason: 'occupied' };
   return { kind: 'ok', cell: target };
@@ -241,7 +400,8 @@ export function evaluateStep(
   dir: GameDir,
   playerId: GameCubeId,
   isOccupied: (cell: GameCell) => boolean,
-  gateOpen = false
+  gateOpen = false,
+  lockOpen = false
 ): GameStepOutcome {
   const target = stepFrom(cell, dir);
   if (!target) return { kind: 'blocked', reason: 'wall' };
@@ -252,6 +412,15 @@ export function evaluateStep(
       return { kind: 'cross', cell: target, at: { x: GAME_BARRIER_X, y: target.y + 0.5 } };
     }
     // Открытый: порог проходим как обычная клетка.
+    if (isOccupied(target)) return { kind: 'blocked', reason: 'occupied' };
+    return { kind: 'move', cell: target };
+  }
+
+  if (isLockGateCell(target.x, target.y)) {
+    // Второй барьер держится на коде, а не на плитах: та же смерть на пороге.
+    if (!lockOpen) {
+      return { kind: 'cross', cell: target, at: { x: GAME_LOCK_BARRIER_X, y: target.y + 0.5 } };
+    }
     if (isOccupied(target)) return { kind: 'blocked', reason: 'occupied' };
     return { kind: 'move', cell: target };
   }
@@ -412,7 +581,8 @@ function castRay(
   from: { x: number; y: number },
   angle: number,
   radius: number,
-  gateOpen: boolean
+  gateOpen: boolean,
+  lockOpen: boolean
 ): { x: number; y: number } {
   const dx = Math.cos(angle);
   const dy = Math.sin(angle);
@@ -424,8 +594,9 @@ function castRay(
     const y = from.y + dy * distance;
     if (distance > radius) break;
     if (!isWalkable(Math.floor(x), Math.floor(y))) break;
-    // Плоскость барьера: свет её не проходит, пока ворота закрыты.
+    // Плоскости барьеров: свет их не проходит, пока ворота закрыты.
     if (!gateOpen && (last.x < GAME_BARRIER_X) !== (x < GAME_BARRIER_X)) break;
+    if (!lockOpen && (last.x < GAME_LOCK_BARRIER_X) !== (x < GAME_LOCK_BARRIER_X)) break;
     last = { x, y };
   }
   return last;
@@ -439,14 +610,15 @@ function castRay(
 export function visionPolygonFrom(
   cell: GameCell,
   radius = GAME_VISION_RADIUS,
-  gateOpen = false
+  gateOpen = false,
+  lockOpen = false
 ): Array<{ x: number; y: number }> {
   const origin = cellCenter(cell);
   if (!isWalkable(cell.x, cell.y)) return [origin];
   const points: Array<{ x: number; y: number }> = [];
   const rays = 240;
   for (let i = 0; i < rays; i += 1) {
-    points.push(castRay(origin, (i / rays) * Math.PI * 2, radius, gateOpen));
+    points.push(castRay(origin, (i / rays) * Math.PI * 2, radius, gateOpen, lockOpen));
   }
   return points;
 }
@@ -458,7 +630,8 @@ export function visionPolygonFrom(
 function hasLineOfSight(
   from: { x: number; y: number },
   to: { x: number; y: number },
-  gateOpen: boolean
+  gateOpen: boolean,
+  lockOpen: boolean
 ): boolean {
   const distance = Math.hypot(to.x - from.x, to.y - from.y);
   if (distance < 1e-6) return true;
@@ -470,6 +643,7 @@ function hasLineOfSight(
     const y = from.y + (to.y - from.y) * t;
     if (!isWalkable(Math.floor(x), Math.floor(y))) return false;
     if (!gateOpen && (prevX < GAME_BARRIER_X) !== (x < GAME_BARRIER_X)) return false;
+    if (!lockOpen && (prevX < GAME_LOCK_BARRIER_X) !== (x < GAME_LOCK_BARRIER_X)) return false;
     prevX = x;
   }
   return true;
@@ -483,7 +657,8 @@ function hasLineOfSight(
 export function visionFrom(
   cell: GameCell,
   radius = GAME_VISION_RADIUS,
-  gateOpen = false
+  gateOpen = false,
+  lockOpen = false
 ): Set<string> {
   const seen = new Set<string>();
   if (!isWalkable(cell.x, cell.y)) {
@@ -498,7 +673,7 @@ export function visionFrom(
       if (!isWalkable(x, y)) continue;
       const target = cellCenter({ x, y });
       if (Math.hypot(target.x - origin.x, target.y - origin.y) > radius) continue;
-      if (!hasLineOfSight(origin, target, gateOpen)) continue;
+      if (!hasLineOfSight(origin, target, gateOpen, lockOpen)) continue;
       seen.add(gameCellKey(x, y));
     }
   }
@@ -509,8 +684,8 @@ export function visionFrom(
 /** Границы карты в мировых координатах (для камеры мастера). */
 export const GAME_WORLD = {
   minX: GAME_ROOM_A_X,
-  // Сверху есть полоса пустоты: там висит телевизор, и мастер должен до него дотянуться.
-  minY: -1.4,
-  maxX: GAME_ROOM_B_X + GAME_ROOM_SIZE,
+  // Сверху — целая пустота: там висит телевизор, мост с белым шумом и сущность.
+  minY: -6.4,
+  maxX: GAME_ROOM_C.x + GAME_ROOM_C.w,
   maxY: GAME_ROOM_SIZE,
 };
