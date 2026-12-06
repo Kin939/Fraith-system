@@ -345,6 +345,12 @@ export const GamePage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, []);
   const serverNow = clockNow + clockOffset;
+  // Свежие значения для горячих клавиш: таймер тикает раз в полсекунды, а
+  // нажатие должно видеть готовность кубика в это же мгновение.
+  const playersRef = useRef(players);
+  playersRef.current = players;
+  const clockOffsetRef = useRef(clockOffset);
+  clockOffsetRef.current = clockOffset;
   const lockSolved = Boolean(lock?.solved);
   const pinOwner = lock?.owner != null && lock.owner === selfPlayerId;
 
@@ -429,8 +435,20 @@ export const GamePage: React.FC = () => {
   );
 
   /**
-   * Взаимодействие с тем, что рядом. По клику в саму мебель цель известна, по
-   * кнопке и по E — замок важнее радио.
+   * Готов ли свой кубик к действию прямо сейчас. Это тот же личный таймер,
+   * что у шага: знак «?» у мебели появляется вместе с ним, а клавиша
+   * взаимодействия в кд молчит — совсем как «?» у барьера.
+   */
+  const moveReadyNow = useCallback((): boolean => {
+    if (selfPlayerId === null) return true;
+    const me = playersRef.current.find((player) => player.playerId === selfPlayerId);
+    return !me || me.readyAt <= Date.now() + clockOffsetRef.current;
+  }, [selfPlayerId]);
+
+  /**
+   * Взаимодействие с тем, что рядом: знак «?» на карте и клавиша — больше
+   * ничего. Живёт по тому же личному кд, что и шаг: пока кубик не готов,
+   * кнопки нет и нажатие ничего не делает — совсем как «?» у барьера.
    */
   const interact = useCallback(
     (what: 'radio' | 'lock' | 'auto' = 'auto', forCube?: GameCubeId) => {
@@ -438,6 +456,8 @@ export const GamePage: React.FC = () => {
       // открывается и без кубика рядом — он смотрит интерфейс себе.
       const lockReach = nearLock || (isDm && what === 'lock');
       const radioReach = nearRadio || (isDm && what === 'radio');
+      // Игрок в кд шага не взаимодействует: кнопки в этот момент на карте нет.
+      if (!isDm && !moveReadyNow()) return;
       if (what !== 'radio' && lockReach && !lockSolved) {
         openPin(forCube);
         return;
@@ -446,7 +466,7 @@ export const GamePage: React.FC = () => {
         openRadio(forCube);
       }
     },
-    [isDm, lockSolved, nearLock, nearRadio, openPin, openRadio]
+    [isDm, lockSolved, moveReadyNow, nearLock, nearRadio, openPin, openRadio]
   );
   const interactRef = useRef(interact);
   interactRef.current = interact;
@@ -738,15 +758,17 @@ export const GamePage: React.FC = () => {
       },
       // Голос сущности: тот же писк, что у телевизора, только грубее.
       onEntityBeep: (index: number) => audioRef.current?.playEntityBeep(index),
-      // Клик по панели замка открывает интерфейс: игроку — за свой кубик,
-      // мастеру — за себя, если рядом никого нет (и вдобавок журнал справа).
+      // Клик по панели замка у мастера — журнал ввода справа, не взаимодействие:
+      // матрицу он открывает знаком «?» у кубика. У игрока панель — только
+      // корпус на карте, нажимается знак.
       onLockClick: () => {
         if (isDm) setLockPanelOpen((open) => !open);
-        if (!isDm && lockActorRef.current === null) return;
-        interactRef.current('lock');
       },
-      // Клик по корпусу радио — открыть интерфейс за того, кто стоит рядом.
-      onRadioClick: () => interactRef.current('radio'),
+      // Клик по корпусу радио у мастера — только посмотреть: корпус, шкала,
+      // экранчик. Взаимодействие — знак «?» на карте или клавиша.
+      onRadioClick: () => {
+        if (isDm) setDmRadioOpen((open) => !open);
+      },
       // «?» на месте стрелки у мебели: интерфейс открывается, кубик стоит.
       onInteract: (what, playerId) => interactRef.current(what, playerId),
     });
@@ -907,8 +929,10 @@ export const GamePage: React.FC = () => {
         }
         return;
       }
-      // E (и русская У) — то же, что кнопка взаимодействия: у мебели это
-      // всегда работает, даже если кнопку не заметили.
+      // E (и русская У) — та же кнопка взаимодействия, что и знак «?»: у
+      // мебели работает всегда, даже если кнопку не заметили, и так же
+      // подчиняется личному кд шага. Шаг в сторону знака делает то же самое
+      // в рендерере: там, где стоит «?», стрелки нет.
       if (!event.ctrlKey && !event.metaKey && !event.altKey) {
         const key = event.key.toLowerCase();
         if (key === 'e' || key === 'у') {

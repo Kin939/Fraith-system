@@ -1453,7 +1453,7 @@ check(
   'диагонали отсутствуют',
   map.GAME_DIRS.every((d) => Math.abs(d.dx) + Math.abs(d.dy) === 1) && map.GAME_DIRS.length === 4
 );
-check('пауза между шагами — 1.5 секунды', map.GAME_STEP_COOLDOWN_MS === 1_500);
+check('пауза между шагами — одна секунда', map.GAME_STEP_COOLDOWN_MS === 1_000);
 const CD = map.GAME_STEP_COOLDOWN_MS;
 check('таймер шага — личный, от момента хода', map.moveReadyAt(1_000) === 1_000 + CD);
 check('кубик, который ещё не ходил, готов сразу', map.moveReadyAt(0) === 0);

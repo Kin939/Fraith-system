@@ -248,6 +248,8 @@ try {
       'drawPlates',
       'drawRadio',
       'drawLockPad',
+      'shadeFurniture',
+      'drawFurnitureMarks',
       'drawComets',
       'drawTv',
       'drawTvMessage',
@@ -279,6 +281,16 @@ try {
     check(
       'плиты — наоборот, под обзором: их видно только в круге зрения',
       at('drawPlates') >= 0 && at('drawPlates') < at('drawFog'),
+      order.join(' → ')
+    );
+    check(
+      'мебель снова уходит в тьму обзора — виден только её видимый кусок',
+      at('shadeFurniture') > at('drawRadio') && at('shadeFurniture') > at('drawLockPad'),
+      order.join(' → ')
+    );
+    check(
+      '…а знак «?» остаётся поверх тьмы',
+      at('drawFurnitureMarks') > at('shadeFurniture'),
       order.join(' → ')
     );
   }

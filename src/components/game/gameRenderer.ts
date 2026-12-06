@@ -158,9 +158,9 @@ export interface GameRendererOptions {
   onRadioSignal?: (index: number, tone: MorseTone) => void;
   /** Очередная буква реплики сущности в пустоте — грубый машинный голос. */
   onEntityBeep?: (index: number) => void;
-  /** Мастер кликнул по кодовому замку на карте: панель с журналом нажатий. */
+  /** Мастер кликнул по панели замка на карте: журнал нажатий справа. */
   onLockClick?: () => void;
-  /** Клик по корпусу радио: открыть интерфейс за того, кто стоит рядом. */
+  /** Мастер кликнул по корпусу радио на карте: только посмотреть, за себя. */
   onRadioClick?: () => void;
   /** Клик по «?» у мебели: открыть интерфейс без шага, за конкретный кубик. */
   onInteract?: (what: 'radio' | 'lock', playerId: GameCubeId) => void;
@@ -285,6 +285,8 @@ interface ArrowHit {
 interface FurnitureMark {
   what: 'radio' | 'lock';
   playerId: GameCubeId;
+  /** С какой стороны куба знак: в эту сторону шага нет, а нажатие — нажимает. */
+  dir: GameDir;
   x: number;
   y: number;
   radius: number;
@@ -364,6 +366,7 @@ export class GameRenderer {
   private readonly onTvBeep?: (index: number, emotion: GameTvEmotion) => void;
   private readonly onRadioSignal?: (index: number, tone: MorseTone) => void;
   private readonly onEntityBeep?: (index: number) => void;
+  // Оба — только мастеру и только на просмотр: корпус мебели не кнопка.
   private readonly onLockClick?: () => void;
 
   private readonly onRadioClick?: () => void;
@@ -1532,16 +1535,8 @@ export class GameRenderer {
           return;
         }
       }
-      // Клик по самому радио или по панели замка — это и есть взаимодействие:
-      // кнопку сверху искать не обязательно.
-      if (this.radioHitTest(x, y)) {
-        this.onRadioClick?.();
-        return;
-      }
-      if (this.lockPadHitTest(x, y)) {
-        this.onLockClick?.();
-        return;
-      }
+      // Клик по корпусу мебели ничего не делает: взаимодействие — только знак
+      // «?» на карте и клавиша взаимодействия. Так у мебели ровно одна кнопка.
       return;
     }
 
@@ -1598,13 +1593,14 @@ export class GameRenderer {
       }
     }
 
-    // Корпус радио: клик по нему включает передачу за того, кто стоит рядом.
+    // Корпус радио у мастера — только просмотр: интерфейс открывается ему
+    // самому, сессии за кубик не создаётся (взаимодействие — по знаку «?»).
     if (this.radioHitTest(x, y)) {
       this.onRadioClick?.();
       return;
     }
 
-    // Панель замка: мастер жмёт на неё, чтобы увидеть журнал ввода.
+    // Панель замка у мастера — журнал ввода справа, а не ввод за кубика.
     if (this.lockPadHitTest(x, y)) {
       this.onLockClick?.();
       return;
@@ -1773,7 +1769,14 @@ export class GameRenderer {
    */
   press(dir: GameDir): void {
     const hits = this.arrowHits.filter((entry) => entry.dir === dir);
-    if (hits.length === 0) return;
+    // Стрелки в эту сторону нет, а «?» есть: это и есть кнопка взаимодействия
+    // на клавиатуре. Знак стоит с той стороны куба, где мебель, — туда шагнуть
+    // нельзя (клетка мебели не пол), поэтому нажатие нажимает, как клик по знаку.
+    if (hits.length === 0) {
+      const mark = this.furnitureMarks.find((entry) => entry.dir === dir);
+      if (mark && !this.isDm) this.onInteract?.(mark.what, mark.playerId);
+      return;
+    }
     if (!this.isDm) {
       this.onMove(dir);
       return;
@@ -2247,6 +2250,9 @@ export class GameRenderer {
     // берётся у соседних клеток, а невидимое так и остаётся чёрным.
     this.drawRadio(time, nowMs);
     this.drawLockPad(time, nowMs);
+    // Мебель — не декорация на чёрном поле: обратно кладём на неё ту же тьму
+    // обзора, чтобы видно было ровно тот кусок, который попадает в круг зрения.
+    this.shadeFurniture();
     // Барьер виден всегда — он светится сквозь темноту и сквозь стены, пока
     // ворота закрыты: это ориентир, а не декорация. Второй барьер — такой же.
     this.drawBarrier(time, nowMs);
@@ -5920,14 +5926,25 @@ export class GameRenderer {
     // И кегль тот же, что у барьера: один знак на всю карту.
     const fontPx = Math.max(13, cellPx * 0.23);
 
+    const now = this.serverNow();
     for (const view of targets) {
       // Пока куб рассыпается или летит на возрождение, знаков у него нет.
       const death = this.deaths.get(view.key);
       if (death && performance.now() - death.startedAt < deathTotal(death)) continue;
+      // Кнопка взаимодействия живёт по тому же личному кд, что и шаг: пока
+      // кубик не готов, знака нет вовсе — совсем как «?» у барьера, который
+      // появляется вместе со стрелками и вместе с ними и гаснет.
+      if (!this.isDm && view.readyAt > now) continue;
 
       // Свет: своя клетка освещена всегда, иначе знака не видно вовсе.
       const lit = this.cellAlpha(view.cell.x, view.cell.y) > 0.05;
-      const marks: Array<{ what: 'radio' | 'lock'; x: number; y: number; lit: boolean }> = [];
+      const marks: Array<{
+        what: 'radio' | 'lock';
+        dir: GameDir;
+        x: number;
+        y: number;
+        lit: boolean;
+      }> = [];
 
       // Живой центр куба: знак стоит на полклетки от него, как стрелка шага.
       const cx = this.screenX(view.x);
@@ -5937,16 +5954,18 @@ export class GameRenderer {
         const dx = GAME_RADIO_CELL.x - view.cell.x;
         const dy = GAME_RADIO_CELL.y - view.cell.y;
         if (dy === 0 && dx !== 0) {
-          marks.push({ what: 'radio', x: cx + Math.sign(dx) * cellPx * 0.5, y: cy, lit });
+          const dir: GameDir = dx > 0 ? 'e' : 'w';
+          marks.push({ what: 'radio', dir, x: cx + Math.sign(dx) * cellPx * 0.5, y: cy, lit });
         } else if (dx === 0 && dy !== 0) {
-          marks.push({ what: 'radio', x: cx, y: cy + Math.sign(dy) * cellPx * 0.5, lit });
+          const dir: GameDir = dy > 0 ? 's' : 'n';
+          marks.push({ what: 'radio', dir, x: cx, y: cy + Math.sign(dy) * cellPx * 0.5, lit });
         }
         // Наискосок — знака нет: там стоит стрелка шага.
       }
 
       if (isNearLockPad(view.cell)) {
         // Панель висит над туннелем: знак только сверху, над кубиком.
-        marks.push({ what: 'lock', x: cx, y: cy - cellPx * 0.5, lit });
+        marks.push({ what: 'lock', dir: 'n', x: cx, y: cy - cellPx * 0.5, lit });
       }
 
       for (const mark of marks) {
@@ -5961,12 +5980,57 @@ export class GameRenderer {
         this.furnitureMarks.push({
           what: mark.what,
           playerId: view.playerId,
+          dir: mark.dir,
           x: mark.x,
           y: mark.y,
           radius,
         });
       }
     }
+  }
+
+  /**
+   * Тьма обзора обратно на мебель.
+   *
+   * Радио и панель замка рисуются **после** маски обзора — иначе их клетки,
+   * куда нельзя ступить, полигон зрения не накрывает и корпус пропадал бы
+   * совсем. Из-за этого мебель вылезала целиком на чёрном поле: комната
+   * тёмная, а ящик радио стоит целый. Здесь по их прямоугольникам ещё раз
+   * кладётся тот же готовый слой тьмы (он уже посчитан для кадра), поэтому
+   * виден ровно тот кусок мебели, который попал в обзор — срез по стене,
+   * тени и краю радиуса, а не целый корпус в темноте.
+   */
+  private shadeFurniture(): void {
+    if (this.isDm || this.selfPlayerId === null) return;
+    const layer = this.fogLayerCanvas;
+    if (!layer || layer.width === 0) return;
+
+    const cellPx = this.cell * this.zoom;
+    const rects = [
+      {
+        x: this.screenX(GAME_RADIO_CELL.x),
+        y: this.screenY(GAME_RADIO_CELL.y),
+        w: cellPx,
+        h: cellPx,
+      },
+      this.lockPadRect(),
+    ];
+
+    const kx = layer.width / this.width;
+    const ky = layer.height / this.height;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'medium';
+    for (const rect of rects) {
+      const x0 = Math.max(0, Math.floor(rect.x));
+      const y0 = Math.max(0, Math.floor(rect.y));
+      const x1 = Math.min(this.width, Math.ceil(rect.x + rect.w));
+      const y1 = Math.min(this.height, Math.ceil(rect.y + rect.h));
+      if (x1 <= x0 || y1 <= y0) continue;
+      ctx.drawImage(layer, x0 * kx, y0 * ky, (x1 - x0) * kx, (y1 - y0) * ky, x0, y0, x1 - x0, y1 - y0);
+    }
+    ctx.restore();
   }
 
   /**
