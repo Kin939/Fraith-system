@@ -129,6 +129,11 @@ export interface GameRadioState {
   channel: number;
   /** Опорное время поиска волны: сигнал перескакивает каждые 10 секунд. */
   epoch: number;
+  /**
+   * Кто держит радио — первый подошедший кубик. Знак «?» видит только он; пока
+   * он рядом, другому радио не отвечает. Отошёл — знак сразу у следующего.
+   */
+  nearBy: GameCubeId | null;
 }
 
 /**
@@ -139,6 +144,8 @@ export interface GameRadioState {
  * `entry` — последние нажатые числа; их же в реальном времени смотрит мастер.
  */
 export interface GameLockState {
+  /** Кто держит панель: та же очередь, что у радио. */
+  nearBy: GameCubeId | null;
   solved: boolean;
   owner: GameCubeId | null;
   entry: number[];

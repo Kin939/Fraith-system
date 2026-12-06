@@ -11,6 +11,7 @@ import {
   GAME_ENTITY_TEXTS,
   GAME_ENTITY_TRIGGER_CELL,
   GAME_ENTITY_TYPE_MS,
+  GAME_ENTITY_WAVE_MS,
   GAME_GATE_CELL,
   GAME_LOCK_BARRIER_X,
   GAME_LOCK_MAX_VALUE,
@@ -130,6 +131,12 @@ interface StoredRadio {
   channel: number;
   /** Опорное время поиска волны. */
   epoch: number;
+  /**
+   * Кто сейчас «держит» радио: первый подошедший кубик. Пока он рядом, знак
+   * «?» видит только он, а другим радио не отвечает вовсе. Отошёл — знак тут
+   * же достаётся тому, кто стоит рядом.
+   */
+  nearBy: GameCubeId | null;
 }
 
 /** Кодовый замок: решён ли, кто вводит и что уже нажато. */
@@ -137,6 +144,8 @@ interface StoredLock {
   solved: boolean;
   owner: GameCubeId | null;
   entry: number[];
+  /** Кто держит панель: ровно та же история, что у радио. */
+  nearBy: GameCubeId | null;
 }
 
 /** Казнь, которую сущность уже назначила: кому, когда и был ли уже луч. */
@@ -182,8 +191,15 @@ const TV_DEFAULT: StoredTv = {
   moveAt: 0,
 };
 
-const RADIO_OFF: StoredRadio = { startedAt: 0, untilAt: 0, by: null, channel: 0, epoch: 0 };
-const LOCK_DEFAULT: StoredLock = { solved: false, owner: null, entry: [] };
+const RADIO_OFF: StoredRadio = {
+  startedAt: 0,
+  untilAt: 0,
+  by: null,
+  channel: 0,
+  epoch: 0,
+  nearBy: null,
+};
+const LOCK_DEFAULT: StoredLock = { solved: false, owner: null, entry: [], nearBy: null };
 const ENTITY_DEFAULT: StoredEntity = { seq: 0, message: null, shot: null, pending: [] };
 
 const TV_EMOTIONS: GameTvEmotion[] = GAME_TV_EMOTIONS;
@@ -369,6 +385,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     server.serializeAttachment(attachment);
 
     const now = Date.now();
+    this.refreshFurnitureNear();
     safeSend(server, {
       type: 'sync',
       payload: {
@@ -764,16 +781,41 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   private actorCube(
     attachment: GameAttachment,
     requested: unknown,
-    near?: (cell: GameCell) => boolean
+    near?: (cell: GameCell) => boolean,
+    holder?: GameCubeId | null
   ): GameCubeId | null {
     if (attachment.role === 'dm') {
       const id = Number(requested);
       if (id === 1 || id === 2 || id === 3) return id as GameCubeId;
       // Мастер не назвал кубик (потерял выбор, кликнул по мебели на карте) —
-      // действуем за того, кто уже стоит у этой мебели.
+      // действуем за того, кто держит мебель, а если такого нет, за первого
+      // стоящего рядом.
+      if (holder) return holder;
       return near ? this.cubeNear(near) : null;
     }
     return (attachment.playerId ?? null) as GameCubeId | null;
+  }
+
+  /**
+   * Кто «держит» мебель. Подошёл первый — знак «?» его, и другим радио или
+   * панель не отвечает: второй игрок просто не увидит подсказки. Первый отошёл
+   * (или погиб и уехал на спавн) — знак тут же достаётся тому, кто рядом.
+   */
+  private refreshFurnitureNear(): void {
+    const pick = (
+      current: GameCubeId | null,
+      near: (cell: GameCell) => boolean
+    ): GameCubeId | null => {
+      if (current !== null) {
+        const holder = this.players[current];
+        if (holder && near({ x: holder.x, y: holder.y })) return current;
+      }
+      return this.cubeNear(near);
+    };
+    const radio = pick(this.radio.nearBy, isNearRadio);
+    const lock = pick(this.lock.nearBy, isNearLockPad);
+    if (radio !== this.radio.nearBy) this.radio = { ...this.radio, nearBy: radio };
+    if (lock !== this.lock.nearBy) this.lock = { ...this.lock, nearBy: lock };
   }
 
   /** Первый кубик, который стоит там, где нужно: за него мастер и действует. */
@@ -796,7 +838,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     attachment: GameAttachment,
     requested: unknown
   ): Promise<void> {
-    const playerId = this.actorCube(attachment, requested, isNearRadio);
+    this.refreshFurnitureNear();
+    const holder = this.radio.nearBy;
+    const playerId = this.actorCube(attachment, requested, isNearRadio, holder);
     if (!playerId) {
       this.deny(ws, 'spectator');
       return;
@@ -808,6 +852,11 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const me = this.players[playerId];
     if (!isNearRadio({ x: me.x, y: me.y })) {
       this.deny(ws, 'reach');
+      return;
+    }
+    // Радио держит первый подошедший: пока он рядом, второму оно не отвечает.
+    if (holder !== null && holder !== playerId) {
+      this.deny(ws, 'busy');
       return;
     }
     // За радио сидит кто-то другой — он и крутит шкалу.
@@ -828,6 +877,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       by: playerId,
       channel: this.radio.channel,
       epoch: now,
+      nearBy: holder,
     };
     await this.persist();
     this.broadcastPlayers();
@@ -878,7 +928,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     attachment: GameAttachment,
     requested: unknown
   ): Promise<void> {
-    const playerId = this.actorCube(attachment, requested, isNearLockPad);
+    this.refreshFurnitureNear();
+    const holder = this.lock.nearBy;
+    const playerId = this.actorCube(attachment, requested, isNearLockPad, holder);
     if (!playerId) {
       this.deny(ws, 'spectator');
       return;
@@ -891,6 +943,11 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const me = this.players[playerId];
     if (!isNearLockPad({ x: me.x, y: me.y })) {
       this.deny(ws, 'reach');
+      return;
+    }
+    // Панель держит первый подошедший: второму она не отвечает.
+    if (holder !== null && holder !== playerId) {
+      this.deny(ws, 'busy');
       return;
     }
 
@@ -932,7 +989,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const solved =
       entry.length === GAME_LOCK_CODE.length && entry.every((item, index) => item === GAME_LOCK_CODE[index]);
 
-    this.lock = { solved, owner: solved ? null : playerId, entry: solved ? [] : entry };
+    this.lock = { ...this.lock, solved, owner: solved ? null : playerId, entry: solved ? [] : entry };
     await this.persist();
     this.broadcastPlayers();
   }
@@ -956,7 +1013,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       this.deny(ws, 'spectator');
       return;
     }
-    this.lock = { solved: false, owner: null, entry: [] };
+    this.lock = { ...this.lock, solved: false, owner: null, entry: [] };
     await this.persist();
     this.broadcastPlayers();
     await this.settleLockGate();
@@ -1047,10 +1104,14 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
     if (!head.firedAt) {
       head.firedAt = now;
+      // Смерть не в выстреле, а в его конце: сначала узкий луч доползает до
+      // кубика, потом по нему бежит широкая волна. Кубик гибнет ровно тогда,
+      // когда волна дошла, — иначе игрок не успевает увидеть анимацию.
+      head.killAt = now + GAME_ENTITY_BEAM_MS + GAME_ENTITY_WAVE_MS;
       this.entity.shot = { playerId: head.playerId, at, shotAt: now };
       await this.persist();
       this.broadcastPlayers();
-      this.scheduleEntity(GAME_ENTITY_BEAM_MS + 20);
+      this.scheduleEntity(GAME_ENTITY_BEAM_MS + GAME_ENTITY_WAVE_MS + 20);
       return;
     }
 
@@ -1194,6 +1255,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       by: active ? this.radio.by : null,
       channel: this.radio.channel,
       epoch: active ? this.radio.epoch : 0,
+      nearBy: this.radio.nearBy,
     };
   }
 
@@ -1203,6 +1265,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       owner: this.lock.owner,
       entry: this.lock.entry,
       length: GAME_LOCK_CODE.length,
+      nearBy: this.lock.nearBy,
     };
   }
 
@@ -1213,7 +1276,8 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   private entityState(now: number): GameEntityState {
     const message = this.entity.message && this.entity.message.expiresAt > now ? this.entity.message : null;
     const shot =
-      this.entity.shot && now - this.entity.shot.shotAt < GAME_ENTITY_BEAM_MS + 620
+      this.entity.shot &&
+      now - this.entity.shot.shotAt < GAME_ENTITY_BEAM_MS + GAME_ENTITY_WAVE_MS + 700
         ? this.entity.shot
         : null;
     return { message, shot };
@@ -1262,6 +1326,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   }
 
   private broadcastPlayers(): void {
+    // Перед каждой рассылкой: держатель мебели мог отойти — знак «?» переходит
+    // к тому, кто стоит рядом, сразу, а не после следующего хода.
+    this.refreshFurnitureNear();
     const now = Date.now();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as GameAttachment | null;

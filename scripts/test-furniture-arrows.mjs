@@ -126,8 +126,21 @@ try {
   check('клетка под панелью — туннель', map.isNearLockPad(padUnder), JSON.stringify(padUnder));
   check('из комнаты панель не достать', !map.isNearLockPad(roomSpot), JSON.stringify(roomSpot));
 
-  /** Кадр с одним кубиком; возвращает знаки, стрелки и нарисованные тексты. */
-  function frame({ cell, isDm = false, playerId = 1, dim = 0, online = true }) {
+  /**
+   * Кадр с одним кубиком (и, если надо, соседями); возвращает знаки, стрелки и
+   * нарисованные тексты. Держателей мебели можно задать явно — так проверяется
+   * правило «один знак на объект».
+   */
+  function frame({
+    cell,
+    isDm = false,
+    playerId = 1,
+    dim = 0,
+    online = true,
+    radioNearBy,
+    lockNearBy,
+    others = [],
+  }) {
     const actions = { moves: [], interacts: [] };
     const renderer = new GameRenderer({
       canvas: canvasObj,
@@ -139,6 +152,20 @@ try {
     // Полотно в тесте есть, но размер ему никто не сообщал: без этого знак
     // считается уехавшим за кадр и не рисуется.
     renderer.resize?.();
+    if (radioNearBy !== undefined) {
+      renderer.setRadio({
+        active: false,
+        startedAt: 0,
+        untilAt: 0,
+        by: null,
+        channel: 0,
+        epoch: 0,
+        nearBy: radioNearBy,
+      });
+    }
+    if (lockNearBy !== undefined) {
+      renderer.setLock({ nearBy: lockNearBy, solved: false, owner: null, entry: [], length: 10 });
+    }
     renderer.setPlayers([
       {
         key: `p${playerId}`,
@@ -150,6 +177,16 @@ try {
         readyAt: 0,
         dim,
       },
+      ...others.map((other, index) => ({
+        key: `p${other.playerId}`,
+        playerId: other.playerId,
+        cell: other.cell,
+        color: ['#f9a8d4', '#fbbf24', '#a3e635'][index % 3],
+        online: true,
+        present: true,
+        readyAt: 0,
+        dim: 0,
+      })),
     ]);
     let drawn = [];
     for (let i = 0; i < 120; i += 1) {
@@ -164,7 +201,8 @@ try {
       renderer,
       actions,
       drawn,
-      marks: renderer.furnitureMarks.filter((mark) => mark.playerId === playerId),
+      marks: renderer.furnitureMarks,
+      own: renderer.furnitureMarks.filter((mark) => mark.playerId === playerId),
       arrows: renderer.arrowHits.filter((hit) => hit.playerId === playerId),
     };
   }
@@ -257,6 +295,66 @@ try {
     check('из комнаты у выхода «?» у пин-кода нет', !marks.some((entry) => entry.what === 'lock'), JSON.stringify(marks));
   }
 
+  /* -------------------------------------------- один знак на объект */
+
+  {
+    // Кубик 1 стоит у радио, но радио держит кубик 2 — знака у первого нет.
+    const { marks } = frame({ cell: radioSpot, radioNearBy: 2 });
+    check('у второго подошедшего знака нет', !marks.some((mark) => mark.what === 'radio'), JSON.stringify(marks));
+  }
+
+  {
+    // Смотрит мастер: знак «?» видит только держатель, и он на карте один.
+    const { marks } = frame({
+      cell: radioSpot,
+      isDm: true,
+      radioNearBy: 2,
+      others: [{ playerId: 2, cell: { x: radio.x, y: radio.y + 1 } }],
+    });
+    check(
+      'знак висит у того, кто держит радио',
+      marks.some((mark) => mark.what === 'radio' && mark.playerId === 2),
+      JSON.stringify(marks)
+    );
+    check(
+      'на объект ровно один «?»',
+      marks.filter((mark) => mark.what === 'radio').length === 1,
+      JSON.stringify(marks)
+    );
+  }
+
+  {
+    // Держатель отошёл: сервер отдаёт знак соседу — и тот видит «?» сразу.
+    const { marks } = frame({ cell: radioSpot, radioNearBy: 1 });
+    check(
+      'знак достаётся тому, кто остался рядом',
+      marks.some((mark) => mark.what === 'radio' && mark.playerId === 1),
+      JSON.stringify(marks)
+    );
+  }
+
+  {
+    // Игрок у панели, а держит её сосед: у этого кубика знака нет.
+    const { marks } = frame({ cell: padUnder, lockNearBy: 2 });
+    check('у панели знак тоже только у держателя', !marks.some((mark) => mark.what === 'lock'), JSON.stringify(marks));
+  }
+
+  {
+    // Мастер видит знак только у держателя: второй кубик у той же мебели — без «?».
+    const { marks } = frame({
+      cell: padUnder,
+      isDm: true,
+      lockNearBy: 2,
+      others: [{ playerId: 2, cell: padUnder }, { playerId: 3, cell: padUnder }],
+    });
+    check(
+      'мастер видит «?» только у держателя',
+      marks.filter((mark) => mark.what === 'lock').length === 1 &&
+        marks.find((mark) => mark.what === 'lock')?.playerId === 2,
+      JSON.stringify(marks)
+    );
+  }
+
   /* --------------------------------------------------------- мастер и «?» */
 
   {
@@ -286,6 +384,30 @@ try {
     // Мастер стоит далеко: знаков у чужих кубов нет, если те не у мебели.
     const { marks } = frame({ cell: { x: 4, y: 3 }, isDm: true });
     check('в обычной комнате «?» нет', marks.length === 0, JSON.stringify(marks));
+  }
+
+  /* ------------------------------------------------- порядок слоёв: знак сверху */
+
+  {
+    // Мастер видит всё сразу: и реплику сущности, и знак, и разряд. Знак должен
+    // лечь поверх реплики, а разряд — поверх знака: молния бьёт уже по всему.
+    const { renderer } = frame({ cell: padUnder, isDm: true });
+    const order = [];
+    for (const name of ['drawTvMessage', 'drawEntityText', 'drawFurnitureMarks', 'drawLightning']) {
+      const original = renderer[name].bind(renderer);
+      renderer[name] = (...args) => {
+        order.push(name);
+        return original(...args);
+      };
+    }
+    renderer.update?.(1 / 60, 5000);
+    renderer.render(5000, 5000);
+
+    const text = order.indexOf('drawEntityText');
+    const marks = order.indexOf('drawFurnitureMarks');
+    const bolt = order.indexOf('drawLightning');
+    check('«?» рисуется поверх реплики и телевизора', marks > text && text >= 0, order.join(' → '));
+    check('разряд мастера — самый верхний слой', bolt > marks && marks >= 0, order.join(' → '));
   }
 
   /* ------------------------------------------------------- радио: только «?» */

@@ -11,6 +11,7 @@ import {
   GAME_ENTITY_DEATH_SPEED,
   GAME_ENTITY_TRIGGER_CELL,
   GAME_ENTITY_TYPE_MS,
+  GAME_ENTITY_WAVE_MS,
   GAME_GATE_CELL,
   GAME_LOCK_BARRIER_X,
   GAME_LOCK_PAD_CELL,
@@ -309,6 +310,8 @@ const TV_LINE_TILT_MAX = 0.11;
 const FLIGHT_MS = 620;
 /** Разряд молнии мастера живёт столько же, сколько вход кубика в барьер. */
 const LIGHTNING_MS = 460;
+/** Сколько луч сущности догорает после того, как широкая волна дошла. */
+const LASER_AFTERGLOW_MS = 620;
 
 /**
  * Момент, когда кубик исчезает: у барьера он доезжает до стекла за
@@ -316,8 +319,8 @@ const LIGHTNING_MS = 460;
  */
 const deathBurstAt = (death: { kind: 'barrier' | 'lightning' | 'laser' }): number => {
   if (death.kind === 'lightning') return LIGHTNING_MS * 0.45;
-  // Луч идёт от глаза к кубику: вспышка ровно тогда, когда он дополз.
-  if (death.kind === 'laser') return GAME_ENTITY_BEAM_MS * 0.55;
+  // Волна уже дошла до кубика: он вспыхивает сразу, в середине догорания.
+  if (death.kind === 'laser') return LASER_AFTERGLOW_MS * 0.45;
   return DEATH_ENTER_MS;
 };
 /** Длительность смерти со всеми её тактами: у лазера всё вдвое медленнее. */
@@ -2304,7 +2307,6 @@ export class GameRenderer {
     this.drawFlights(nowMs);
     this.drawShards();
     this.drawPlayers(time, nowMs);
-    this.drawLightning(nowMs);
     // Искры и свет удара — поверх кубиков: разряд бьёт по ним, а не под ними.
     drawSparks(this.ctx, this.sparks, (x, y) => ({ x: this.screenX(x), y: this.screenY(y) }), this.cell * this.zoom);
     this.drawBursts(nowMs);
@@ -2321,9 +2323,6 @@ export class GameRenderer {
     // берётся у соседних клеток, а непройденное так и остаётся чёрным.
     this.drawRadio(time, nowMs);
     this.drawLockPad(time, nowMs);
-    // Знак «?» — поверх мебели и поверх тумана: он висит на корпусе, а не на
-    // линии сетки, поэтому ничего его не закрашивает.
-    this.drawFurnitureMarks(time);
     // Барьер виден всегда — он светится сквозь темноту и сквозь стены, пока
     // ворота закрыты: это ориентир, а не декорация. Второй барьер — такой же.
     this.drawBarrier(time, nowMs);
@@ -2343,6 +2342,12 @@ export class GameRenderer {
     this.drawEntity(time, nowMs);
     this.drawLaserDeath(nowMs);
     this.drawEntityText(nowMs);
+    // Знак «?» — поверх вообще всего: он висит на корпусе мебели, лицом к
+    // игроку, и его не должен закрашивать ни туман, ни барьер, ни реплика.
+    this.drawFurnitureMarks(time);
+    // Разряд молнии мастера — самый верхний слой: убийство должно читаться
+    // даже тогда, когда кубик стоит под телевизором или под сущностью.
+    this.drawLightning(nowMs);
   }
 
   // ------------------------------------------------------------------- pieces
@@ -3750,7 +3755,9 @@ export class GameRenderer {
     toX: number,
     toY: number,
     power: number,
-    cell: number
+    cell: number,
+    /** Во сколько раз толще обычного луча — широкая волна идёт толще. */
+    width = 1
   ): void {
     if (power <= 0.01) return;
     const ctx = this.ctx;
@@ -3760,12 +3767,12 @@ export class GameRenderer {
     ctx.globalCompositeOperation = 'lighter';
     ctx.lineCap = 'round';
     ctx.strokeStyle = beam;
-    ctx.lineWidth = Math.max(2, cell * 0.05) * power + 1;
+    ctx.lineWidth = Math.max(2, cell * 0.05 * width) * power + 1;
     ctx.beginPath();
     ctx.moveTo(fromX, fromY);
     ctx.lineTo(toX, toY);
     ctx.stroke();
-    ctx.lineWidth = Math.max(1, cell * 0.016) * power + 0.6;
+    ctx.lineWidth = Math.max(1, cell * 0.016 * Math.min(width, 2)) * power + 0.6;
     ctx.strokeStyle = `rgba(255, 255, 255, ${0.9 * power})`;
     ctx.stroke();
     ctx.globalCompositeOperation = 'source-over';
@@ -3789,9 +3796,9 @@ export class GameRenderer {
   }
 
   /**
-   * Казнь лучом: пока кубик вспыхивает и рассыпается, из глаза в него всё ещё
-   * идёт луч — поэтому смерть читается как «сожгло глазом», а не как молния
-   * сверху. Луч гаснет вдвое медленнее обычной вспышки.
+   * Казнь лучом: кубик погибает ровно тогда, когда до него дошла широкая волна,
+   * поэтому здесь уже нечего «выстреливать» — луч прошил цель и теперь просто
+   * догорает, пока кубик рассыпается. Так смерть читается как «сожгло глазом».
    */
   private drawLaserDeath(now: number): void {
     if (this.deaths.size === 0) return;
@@ -3804,27 +3811,85 @@ export class GameRenderer {
     for (const death of this.deaths.values()) {
       if (death.kind !== 'laser') continue;
       const t = now - death.startedAt;
-      if (t < 0 || t > GAME_ENTITY_BEAM_MS + 620) continue;
-      const power = clamp01(1 - Math.max(0, t - GAME_ENTITY_BEAM_MS) / 620);
-      const grow = clamp01(t / (GAME_ENTITY_BEAM_MS * 0.55));
+      if (t < 0 || t > LASER_AFTERGLOW_MS) continue;
+      const power = clamp01(1 - t / LASER_AFTERGLOW_MS);
       const tx = this.screenX(death.at.x);
       const ty = this.screenY(death.at.y);
-      this.drawLaserBeam(ex, ey, ex + (tx - ex) * grow, ey + (ty - ey) * grow, power, cell);
-      if (grow >= 1) {
-        this.drawLaserFlare(tx, ty, power, cell);
-        // Гарь: кубик догорает на месте, свет уходит в пол.
-        this.ctx.save();
-        this.ctx.globalCompositeOperation = 'lighter';
-        const burn = this.ctx.createRadialGradient(tx, ty, 0, tx, ty, cell * (0.5 + 0.6 * (1 - power)));
-        burn.addColorStop(0, `rgba(255, 70, 60, ${0.22 * power})`);
-        burn.addColorStop(1, 'rgba(120, 10, 10, 0)');
-        this.ctx.fillStyle = burn;
-        this.ctx.beginPath();
-        this.ctx.arc(tx, ty, cell * (0.5 + 0.6 * (1 - power)), 0, Math.PI * 2);
-        this.ctx.fill();
-        this.ctx.restore();
-      }
+      this.drawLaserBeam(ex, ey, tx, ty, power * 0.55, cell);
+      this.drawLaserFlare(tx, ty, power, cell);
+      // Гарь: кубик догорает на месте, свет уходит в пол.
+      const radius = cell * (0.5 + 0.6 * (1 - power));
+      this.ctx.save();
+      this.ctx.globalCompositeOperation = 'lighter';
+      const burn = this.ctx.createRadialGradient(tx, ty, 0, tx, ty, radius);
+      burn.addColorStop(0, `rgba(255, 70, 60, ${0.22 * power})`);
+      burn.addColorStop(1, 'rgba(120, 10, 10, 0)');
+      this.ctx.fillStyle = burn;
+      this.ctx.beginPath();
+      this.ctx.arc(tx, ty, radius, 0, Math.PI * 2);
+      this.ctx.fill();
+      this.ctx.restore();
     }
+  }
+
+  /**
+   * Казнь в два такта. Сначала узкий луч ползёт от глаза к кубику; когда он
+   * дополз, по нему бежит ШИРОКАЯ волна — свет расширяется, и его передний
+   * край идёт к кубику. Кубик умирает ровно в тот кадр, когда волна до него
+   * дошла (сервер ждёт те же `GAME_ENTITY_BEAM_MS + GAME_ENTITY_WAVE_MS`),
+   * поэтому игрок успевает увидеть всю анимацию и только потом — спавн.
+   */
+  private drawKillBeam(ex: number, ey: number, tx: number, ty: number, since: number, cell: number): void {
+    const landed = GAME_ENTITY_BEAM_MS;
+    const struck = landed + GAME_ENTITY_WAVE_MS;
+    // Догорание: после удара луч тает, ещё немного подсвечивая гарь.
+    const power = since <= struck ? 1 : clamp01(1 - (since - struck) / LASER_AFTERGLOW_MS);
+    if (power <= 0.01) return;
+
+    if (since < landed) {
+      // Такт первый: тонкий луч вытягивается из глаза к кубику.
+      const grow = clamp01(since / (GAME_ENTITY_BEAM_MS * 0.55));
+      const tipX = ex + (tx - ex) * grow;
+      const tipY = ey + (ty - ey) * grow;
+      const appear = clamp01(since / 90);
+      this.drawLaserBeam(ex, ey, tipX, tipY, power * appear, cell);
+      if (grow >= 1) this.drawLaserFlare(tx, ty, power * appear * 0.55, cell);
+      return;
+    }
+
+    // Такт второй: волна расширяется и идёт по уже прошитому лучу.
+    const k = clamp01((since - landed) / GAME_ENTITY_WAVE_MS);
+    const wave = 1 + 5 * k;
+    const tipX = ex + (tx - ex) * k;
+    const tipY = ey + (ty - ey) * k;
+    // Тонкий след — он остаётся на месте, пока волна не накрыла цель.
+    this.drawLaserBeam(ex, ey, tx, ty, power * 0.45, cell);
+    // Передний край: толстый луч до кончика и горячее кольцо на нём.
+    this.drawLaserBeam(ex, ey, tipX, tipY, power, cell, wave);
+    this.drawWaveFront(tipX, tipY, power, cell, wave);
+    if (k >= 1) this.drawLaserFlare(tx, ty, power, cell);
+  }
+
+  /** Передний край волны: светящееся кольцо, которое и добивает кубик. */
+  private drawWaveFront(x: number, y: number, power: number, cell: number, wave: number): void {
+    const ctx = this.ctx;
+    const radius = cell * 0.1 * wave;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const halo = ctx.createRadialGradient(x, y, 0, x, y, radius * 2.2);
+    halo.addColorStop(0, `rgba(255, 255, 255, ${0.9 * power})`);
+    halo.addColorStop(0.35, `rgba(255, 96, 88, ${0.5 * power})`);
+    halo.addColorStop(1, 'rgba(255, 60, 60, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(x, y, radius * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = `rgba(255, 236, 230, ${0.75 * power})`;
+    ctx.lineWidth = Math.max(1.2, cell * 0.02);
+    ctx.beginPath();
+    ctx.arc(x, y, radius * 1.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   /**
@@ -3940,15 +4005,10 @@ export class GameRenderer {
     // глаза к цели, и только потом в кубике вспыхивает свет.
     const shot = this.entity?.shot;
     const since = shot ? this.serverNow() - shot.shotAt : Infinity;
-    if (shot && since >= 0 && since < GAME_ENTITY_BEAM_MS + 620) {
+    if (shot && since >= 0 && since < GAME_ENTITY_BEAM_MS + GAME_ENTITY_WAVE_MS + LASER_AFTERGLOW_MS) {
       const tx = this.screenX(shot.at.x);
       const ty = this.screenY(shot.at.y);
-      const power = clamp01(1 - since / (GAME_ENTITY_BEAM_MS + 620));
-      const grow = clamp01(since / (GAME_ENTITY_BEAM_MS * 0.55));
-      const tipX = eyeX + (tx - eyeX) * grow;
-      const tipY = eyeY + (ty - eyeY) * grow;
-      this.drawLaserBeam(eyeX, eyeY, tipX, tipY, power, cell);
-      if (grow >= 1) this.drawLaserFlare(tx, ty, power, cell);
+      this.drawKillBeam(eyeX, eyeY, tx, ty, since, cell);
     }
 
     ctx.restore();
@@ -5841,24 +5901,9 @@ export class GameRenderer {
         ctx.globalAlpha = breathe;
 
         if (interaction) {
-          // Взаимодействие: тот же залитый стиль и то же место на линии, но
-          // вместо стрелки — «?». Кегль в полтора раза крупнее стрелки, чтобы
-          // знак читался как отдельная кнопка, а не как мелкая точка.
-          const fontPx = Math.max(13, cellPx * 0.23);
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.font = `700 ${fontPx}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
-          const mark = ctx.createLinearGradient(0, -fontPx * 0.5, 0, fontPx * 0.5);
-          mark.addColorStop(0, this.mix(arrowColor, '#ffffff', 0.3 * (1 - 0.7 * arrowDim)));
-          mark.addColorStop(1, this.mix(arrowColor, '#000000', 0.18));
-          ctx.fillStyle = mark;
-          ctx.shadowColor = this.withAlpha(arrowColor, glow);
-          ctx.shadowBlur = blur;
-          ctx.fillText('?', 0, fontPx * 0.06);
-          // Тонкий глиф сам по себе легче треугольника — подталкиваем контуром.
-          ctx.lineWidth = Math.max(1, fontPx * 0.055);
-          ctx.strokeStyle = mark;
-          ctx.strokeText('?', 0, fontPx * 0.06);
+          // Взаимодействие с барьером: тот же залитый стиль и то же место на
+          // линии, но вместо стрелки — «?». Такой же знак висит и на мебели.
+          this.paintQuestionMark(Math.max(13, cellPx * 0.23), view.color, arrowDim, breathe);
         } else {
           ctx.rotate(dx === 1 ? Math.PI / 2 : dx === -1 ? -Math.PI / 2 : dy === 1 ? Math.PI : 0);
           // Чуть наружу от линии: остриё не упирается в сам куб.
@@ -5922,6 +5967,11 @@ export class GameRenderer {
     const cellPx = this.cell * this.zoom;
     const breathe = 0.82 + 0.18 * Math.sin(time * 3.4);
     const radius = Math.max(13, cellPx * 0.16);
+    // Кегль — как у барьерного «?»: знак не должен быть мельче стрелок.
+    const fontPx = Math.max(16, cellPx * 0.26);
+    // Мебель держит один кубик: знак видит только первый подошедший.
+    const radioHolder = this.radio?.nearBy ?? null;
+    const lockHolder = this.lock?.nearBy ?? null;
 
     for (const view of targets) {
       // Пока куб рассыпается или летит на возрождение, знаков у него нет.
@@ -5930,7 +5980,7 @@ export class GameRenderer {
 
       const marks: Array<{ what: 'radio' | 'lock'; x: number; y: number; lit: boolean }> = [];
 
-      if (isNearRadio(view.cell)) {
+      if ((radioHolder === null || radioHolder === view.playerId) && isNearRadio(view.cell)) {
         // Радио — часть комнаты: берём свет и у соседей, как при его отрисовке.
         const lit =
           Math.max(
@@ -5949,7 +5999,7 @@ export class GameRenderer {
         });
       }
 
-      if (isNearLockPad(view.cell)) {
+      if ((lockHolder === null || lockHolder === view.playerId) && isNearLockPad(view.cell)) {
         const rect = this.lockPadRect();
         const lit =
           Math.max(
@@ -5969,7 +6019,11 @@ export class GameRenderer {
         if (!mark.lit) continue;
         if (mark.x + radius < 0 || mark.y + radius < 0) continue;
         if (mark.x - radius > this.width || mark.y - radius > this.height) continue;
-        this.paintFurnitureMark(mark.x, mark.y, radius, view.color, clamp(view.dim, 0, 1), breathe);
+        // Знак рисуем тем же методом, что и у барьера: один стиль на всю карту.
+        this.ctx.save();
+        this.ctx.translate(mark.x, mark.y);
+        this.paintQuestionMark(fontPx, view.color, clamp(view.dim, 0, 1), breathe);
+        this.ctx.restore();
         this.furnitureMarks.push({
           what: mark.what,
           playerId: view.playerId,
@@ -5981,47 +6035,32 @@ export class GameRenderer {
     }
   }
 
-  /** Сам знак: тёмный диск, ободок в цвет куба и «?» — читается на любой мебели. */
-  private paintFurnitureMark(
-    x: number,
-    y: number,
-    radius: number,
-    color: string,
-    dim: number,
-    breathe: number
-  ): void {
+  /**
+   * Знак «?» — ровно тот же, что перед барьером: залитый глиф в цвете куба,
+   * тёмная кромка и свечение. Никакого отдельного фона: знак лежит прямо на
+   * мебели, лицом к игроку, поэтому его видно и на дереве радио, и на металле
+   * панели замка. Координаты берёт из текущего трансформа контекста.
+   */
+  private paintQuestionMark(fontPx: number, color: string, dim: number, breathe: number): void {
     const ctx = this.ctx;
-    const glow = 1 - 0.7 * dim;
-    ctx.save();
-    ctx.translate(x, y);
-
-    const disc = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
-    disc.addColorStop(0, 'rgba(6, 8, 12, 0.8)');
-    disc.addColorStop(0.7, 'rgba(6, 8, 12, 0.62)');
-    disc.addColorStop(1, 'rgba(6, 8, 12, 0)');
-    ctx.globalAlpha = 0.9 * breathe;
-    ctx.fillStyle = disc;
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.globalAlpha = 0.85 * breathe * glow;
-    ctx.strokeStyle = this.withAlpha(color, 0.8);
-    ctx.lineWidth = Math.max(1.2, radius * 0.08);
-    ctx.beginPath();
-    ctx.arc(0, 0, radius * 0.74, 0, Math.PI * 2);
-    ctx.stroke();
-
-    const fontPx = radius * 1.15;
-    ctx.globalAlpha = breathe * (0.55 + 0.45 * glow);
+    const arrowColor = this.mix(color, '#08090d', clamp(dim, 0, 1) * 0.7);
+    const glow = 0.9 * (1 - 0.7 * dim);
+    const blur = 12 * (1 - 0.6 * dim);
+    ctx.globalAlpha = breathe;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `700 ${fontPx}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
-    ctx.fillStyle = this.mix(color, '#ffffff', 0.6);
-    ctx.shadowColor = this.withAlpha(color, 0.9 * glow);
-    ctx.shadowBlur = Math.min(14, radius * 0.65);
-    ctx.fillText('?', 0, fontPx * 0.04);
-    ctx.restore();
+    const mark = ctx.createLinearGradient(0, -fontPx * 0.5, 0, fontPx * 0.5);
+    mark.addColorStop(0, this.mix(arrowColor, '#ffffff', 0.3 * (1 - 0.7 * dim)));
+    mark.addColorStop(1, this.mix(arrowColor, '#000000', 0.18));
+    ctx.fillStyle = mark;
+    ctx.shadowColor = this.withAlpha(arrowColor, glow);
+    ctx.shadowBlur = blur;
+    ctx.fillText('?', 0, fontPx * 0.06);
+    // Тонкий глиф сам по себе легче треугольника — подталкиваем контуром.
+    ctx.lineWidth = Math.max(1, fontPx * 0.055);
+    ctx.strokeStyle = mark;
+    ctx.strokeText('?', 0, fontPx * 0.06);
   }
 
   // -------------------------------------------------------------------- utils
