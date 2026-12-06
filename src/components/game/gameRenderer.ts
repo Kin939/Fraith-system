@@ -45,6 +45,7 @@ import {
   isLockCorridorCell,
   isNearLockPad,
   isNearRadio,
+  isRadioCell,
   isRoomCCell,
   makeOccupancyCheck,
   plateAt,
@@ -156,8 +157,10 @@ export interface GameRendererOptions {
   onEntityBeep?: (index: number) => void;
   /** Мастер кликнул по кодовому замку на карте: панель с журналом нажатий. */
   onLockClick?: () => void;
-  /** Клик по корпусу радио: включить передачу за того, кто стоит рядом. */
+  /** Клик по корпусу радио: открыть интерфейс за того, кто стоит рядом. */
   onRadioClick?: () => void;
+  /** Клик по «?» у мебели: открыть интерфейс без шага, за конкретный кубик. */
+  onInteract?: (what: 'radio' | 'lock', playerId: GameCubeId) => void;
 }
 
 /** Сообщение игрока над головой: живёт на клиенте до `expiresAt`. */
@@ -268,6 +271,8 @@ interface ArrowHit {
   radius: number;
   /** Шаг, который кончится смертью о стекло: рисуется знаком «?». */
   interaction?: boolean;
+  /** Мебель рядом: «?» открывает её интерфейс вместо шага. */
+  furniture?: 'radio' | 'lock';
 }
 
 const BARRIER_ZONE = 280;
@@ -341,6 +346,8 @@ export class GameRenderer {
   private readonly onLockClick?: () => void;
 
   private readonly onRadioClick?: () => void;
+
+  private readonly onInteract?: (what: 'radio' | 'lock', playerId: GameCubeId) => void;
 
   private width = 0;
   private height = 0;
@@ -522,6 +529,7 @@ export class GameRenderer {
     this.onEntityBeep = options.onEntityBeep;
     this.onLockClick = options.onLockClick;
     this.onRadioClick = options.onRadioClick;
+    this.onInteract = options.onInteract;
     this.loadExplored();
   }
 
@@ -1111,6 +1119,19 @@ export class GameRenderer {
     return { x, y };
   }
 
+  /**
+   * Мебель в соседней клетке, с которой этот кубик может взаимодействовать.
+   * Радио стоит на клетке, куда не ступить; панель замка — над клеткой,
+   * которую трогают только из туннеля.
+   */
+  private furnitureAt(from: GameCell, to: GameCell): 'radio' | 'lock' | null {
+    if (isRadioCell(to.x, to.y)) return isNearRadio(from) ? 'radio' : null;
+    if (to.x === GAME_LOCK_PAD_CELL.x && to.y === GAME_LOCK_PAD_CELL.y) {
+      return isNearLockPad(from) ? 'lock' : null;
+    }
+    return null;
+  }
+
   /** Попал ли клик по панели кодового замка — мастеру и игроку одинаково. */
   private lockPadHitTest(px: number, py: number): boolean {
     const rect = this.lockPadRect();
@@ -1546,7 +1567,9 @@ export class GameRenderer {
     if (!this.isDm) {
       for (const hit of this.arrowHits) {
         if (Math.hypot(hit.x - x, hit.y - y) <= hit.radius) {
-          this.onMove(hit.dir);
+          // «?» у мебели открывает интерфейс и не двигает кубик.
+          if (hit.furniture) this.onInteract?.(hit.furniture, hit.playerId);
+          else this.onMove(hit.dir);
           return;
         }
       }
@@ -1602,6 +1625,10 @@ export class GameRenderer {
 
     for (const hit of this.arrowHits) {
       if (Math.hypot(hit.x - x, hit.y - y) <= hit.radius) {
+        if (hit.furniture) {
+          this.onInteract?.(hit.furniture, hit.playerId);
+          return;
+        }
         if (!this.acceptDmStep(hit.playerId)) return;
         this.onMove(hit.dir, hit.playerId);
         return;
@@ -1782,6 +1809,13 @@ export class GameRenderer {
     const hits = this.arrowHits.filter((entry) => entry.dir === dir);
     if (hits.length === 0) return;
     if (!this.isDm) {
+      // «?» у мебели и с клавиатуры открывает интерфейс, а не шагает: шаг в
+      // радио или в панель замка всё равно невозможен.
+      const furniture = hits.find((entry) => entry.furniture);
+      if (furniture?.furniture) {
+        this.onInteract?.(furniture.furniture, furniture.playerId);
+        return;
+      }
       this.onMove(dir);
       return;
     }
@@ -1795,6 +1829,10 @@ export class GameRenderer {
         best = hit;
         bestDistance = distance;
       }
+    }
+    if (best.furniture) {
+      this.onInteract?.(best.furniture, best.playerId);
+      return;
     }
     if (!this.acceptDmStep(best.playerId)) return;
     this.onMove(best.dir, best.playerId);
@@ -2256,8 +2294,6 @@ export class GameRenderer {
     // берётся у соседних клеток, а непройденное так и остаётся чёрным.
     this.drawRadio(time, nowMs);
     this.drawLockPad(time, nowMs);
-    // Вопросик над мебелью: не пустое место, а понятная подсказка «сюда можно».
-    this.drawInteractMarks(nowMs);
     // Барьер виден всегда — он светится сквозь темноту и сквозь стены, пока
     // ворота закрыты: это ориентир, а не декорация. Второй барьер — такой же.
     this.drawBarrier(time, nowMs);
@@ -3629,99 +3665,6 @@ export class GameRenderer {
     }
 
     ctx.restore();
-  }
-
-  // ------------------------------------------------------ подсказки у мебели
-
-  /** Свой кубик игрока (у мастера своего нет). */
-  private selfCell(): GameCell | null {
-    const me = this.selfView();
-    return me ? me.cell : null;
-  }
-
-  /** Может ли кто-то из кубиков тронуть эту мебель. */
-  private cubeAt(predicate: (cell: GameCell) => boolean): boolean {
-    const me = this.selfCell();
-    if (me) return predicate(me);
-    // Мастеру подсказка нужна, когда у мебели вообще кто-то стоит.
-    return this.players.some((player) => predicate(player.cell));
-  }
-
-  /**
-   * Вопросик над радио и над панелью замка. Панель — только из туннеля: из
-   * комнаты замок видно, но подсказки там нет, туда ещё надо зайти.
-   */
-  private interactMarks(): Array<{ x: number; y: number; alpha: number }> {
-    const marks: Array<{ x: number; y: number; alpha: number }> = [];
-    const cell = this.cell * this.zoom;
-    if (this.cubeAt(isNearRadio)) {
-      marks.push({
-        x: this.screenX(GAME_RADIO_CELL.x) + cell / 2,
-        y: this.screenY(GAME_RADIO_CELL.y) - cell * 0.1,
-        alpha: this.cellAlpha(GAME_RADIO_CELL.x, GAME_RADIO_CELL.y) > 0 ? 1 : 0.55,
-      });
-    }
-    if (this.cubeAt(isNearLockPad)) {
-      const rect = this.lockPadRect();
-      marks.push({ x: rect.x + rect.w / 2, y: rect.y - cell * 0.34, alpha: 1 });
-    }
-    return marks;
-  }
-
-  /** Рисует «?» над мебелью: тёмный кружок, белый знак и мягкий ореол. */
-  private drawInteractMarks(nowMs: number): void {
-    const marks = this.interactMarks();
-    if (marks.length === 0) return;
-    const ctx = this.ctx;
-    const cell = this.cell * this.zoom;
-    const radius = clamp(cell * 0.16, 6, 15);
-
-    for (const mark of marks) {
-      if (
-        mark.x + radius < 0 ||
-        mark.y - radius < 0 ||
-        mark.x - radius > this.width ||
-        mark.y + radius > this.height
-      ) {
-        continue;
-      }
-      // Плавное покачивание и дыхание: знак живой, но не мешает читать карту.
-      const bob = Math.sin(nowMs / 620 + mark.x * 0.01) * radius * 0.16;
-      const pulse = 0.5 + 0.5 * Math.sin(nowMs / 520);
-      const x = mark.x;
-      const y = mark.y + bob;
-
-      ctx.save();
-      ctx.globalAlpha = mark.alpha;
-
-      // Ореол.
-      ctx.globalCompositeOperation = 'lighter';
-      const halo = ctx.createRadialGradient(x, y, 0, x, y, radius * 2.6);
-      halo.addColorStop(0, `rgba(255, 240, 190, ${0.16 + 0.1 * pulse})`);
-      halo.addColorStop(1, 'rgba(255, 220, 150, 0)');
-      ctx.fillStyle = halo;
-      ctx.beginPath();
-      ctx.arc(x, y, radius * 2.6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalCompositeOperation = 'source-over';
-
-      // Кружок.
-      ctx.fillStyle = 'rgba(10, 12, 16, 0.88)';
-      ctx.beginPath();
-      ctx.arc(x, y, radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = `rgba(255, 236, 190, ${0.55 + 0.35 * pulse})`;
-      ctx.lineWidth = Math.max(1, radius * 0.1);
-      ctx.stroke();
-
-      // Сам вопросик.
-      ctx.fillStyle = `rgba(255, 246, 220, ${0.82 + 0.18 * pulse})`;
-      ctx.font = `800 ${radius * 1.35}px "Inter", system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('?', x, y + radius * 0.04);
-      ctx.restore();
-    }
   }
 
   // ---------------------------------------------------------------- сущность
@@ -5810,21 +5753,28 @@ export class GameRenderer {
       const cy = this.screenY(view.y);
 
       for (const { dir, dx, dy } of GAME_DIRS) {
-        const outcome = evaluateStep(
-          view.cell,
-          dir,
-          view.playerId,
-          selfOccupied,
-          this.gateOpen,
-          Boolean(this.lock?.solved)
-        );
+        // Соседняя клетка: если это мебель, шаг туда — не шаг, а «?», который
+        // открывает интерфейс. Кубик при этом никуда не двигается.
+        const neighbor = { x: view.cell.x + dx, y: view.cell.y + dy };
+        const furniture = this.furnitureAt(view.cell, neighbor);
+        const outcome = furniture
+          ? ({ kind: 'cross' } as const)
+          : evaluateStep(
+              view.cell,
+              dir,
+              view.playerId,
+              selfOccupied,
+              this.gateOpen,
+              Boolean(this.lock?.solved)
+            );
         if (outcome.kind === 'blocked') continue;
 
         // Точка ровно на границе клеток: половина клетки от центра куба.
         const ax = cx + dx * cellPx * 0.5;
         const ay = cy + dy * cellPx * 0.5;
         const size = Math.max(6, cellPx * 0.105);
-        // Шаг в барьер — не движение, а взаимодействие со стеклом.
+        // Шаг в барьер — не движение, а взаимодействие со стеклом; шаг к
+        // мебели — взаимодействие с мебелью.
         const interaction = outcome.kind === 'cross';
 
         // Кнопки погасшего куба гаснут вместе с ним — иначе мастер видит
@@ -5893,6 +5843,7 @@ export class GameRenderer {
           y: ay,
           radius: Math.max(interaction ? 24 : 20, cellPx * (interaction ? 0.22 : 0.2)),
           interaction,
+          furniture: furniture ?? undefined,
         });
       }
     }

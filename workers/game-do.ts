@@ -13,7 +13,6 @@ import {
   GAME_ENTITY_TYPE_MS,
   GAME_GATE_CELL,
   GAME_LOCK_BARRIER_X,
-  GAME_LOCK_CODE,
   GAME_LOCK_MAX_VALUE,
   GAME_PLAYER_IDS,
   GAME_STEP_COOLDOWN_MS,
@@ -45,6 +44,8 @@ import {
   type GameTvMove,
 } from '../src/lib/gameMap';
 import { GAME_RADIO_CHANNELS } from '../src/lib/morse';
+// Код замка живёт только в воркере: в клиентский бандл он не попадает.
+import { GAME_LOCK_CODE } from './secrets';
 import { GAME_TV_EMOTIONS } from '../src/lib/gameProtocol';
 import type {
   GameChatEntry,

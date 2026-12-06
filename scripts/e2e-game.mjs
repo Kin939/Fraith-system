@@ -149,9 +149,28 @@ execFileSync(
   ],
   { stdio: 'ignore' }
 );
+// Секреты живут в воркере: собираем их отдельно, клиенту они не нужны.
+execFileSync(
+  process.execPath,
+  [
+    'node_modules/typescript/bin/tsc',
+    'workers/secrets.ts',
+    '--outDir',
+    outDir,
+    '--module',
+    'esnext',
+    '--target',
+    'es2022',
+    '--moduleResolution',
+    'bundler',
+    '--skipLibCheck',
+  ],
+  { stdio: 'ignore' }
+);
 const map = await import(pathToFileURL(path.join(outDir, 'gameMap.js')).href);
 const proto = await import(pathToFileURL(path.join(outDir, 'gameProtocol.js')).href);
 const morse = await import(pathToFileURL(path.join(outDir, 'morse.js')).href);
+const secrets = await import(pathToFileURL(path.join(outDir, 'secrets.js')).href);
 
 const DIRS = ['n', 'e', 's', 'w'];
 const free = () => false;
@@ -1079,7 +1098,7 @@ if (dm.ok && cDm) {
     lastSnapshot(cDm)?.payload?.lock
   );
 
-  for (const value of map.GAME_LOCK_CODE) c1again.send({ type: 'pin-press', payload: { value } });
+  for (const value of secrets.GAME_LOCK_CODE) c1again.send({ type: 'pin-press', payload: { value } });
   const pinSolved = await c1again
     .waitFor((m) => (m.type === 'players' ? m.payload.lock?.solved === true : false), 4000)
     .catch(() => null);
@@ -1134,14 +1153,14 @@ if (dm.ok && cDm) {
     .catch(() => null);
   check('мастер открывает матрицу за названный кубик', Boolean(dmPinOpen), dmPinOpen?.payload?.lock);
 
-  cDm.send({ type: 'pin-press', payload: { value: map.GAME_LOCK_CODE[0] } });
+  cDm.send({ type: 'pin-press', payload: { value: secrets.GAME_LOCK_CODE[0] } });
   const dmPressed = await cDm
     .waitFor((m) => (m.type === 'players' ? m.payload.lock?.entry?.length === 1 : false), 4000)
     .catch(() => null);
-  check('мастер жмёт числа за игрока', dmPressed?.payload?.lock?.entry?.[0] === map.GAME_LOCK_CODE[0], dmPressed?.payload?.lock);
+  check('мастер жмёт числа за игрока', dmPressed?.payload?.lock?.entry?.[0] === secrets.GAME_LOCK_CODE[0], dmPressed?.payload?.lock);
 
   c3.mark = c3.log.length;
-  c3.send({ type: 'pin-press', payload: { value: map.GAME_LOCK_CODE[1] } });
+  c3.send({ type: 'pin-press', payload: { value: secrets.GAME_LOCK_CODE[1] } });
   const strangerPress = await c3.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
   check('чужой кубик в матрицу не лезет', strangerPress?.payload?.reason === 'spectator', strangerPress?.payload);
 
@@ -1577,11 +1596,19 @@ check(
 );
 check(
   'код замка — ровно тот, что просил мастер',
-  JSON.stringify(map.GAME_LOCK_CODE) === JSON.stringify([13, 12, 4, 30, 9, 17, 6, 15, 16, 30])
+  JSON.stringify(secrets.GAME_LOCK_CODE) === JSON.stringify([13, 12, 4, 30, 9, 17, 6, 15, 16, 30]) &&
+    map.GAME_LOCK_CODE === undefined &&
+    map.GAME_LOCK_LENGTH === secrets.GAME_LOCK_CODE.length
+);
+check(
+  'текст морзянки в клиенте только зашифрованным, а в воркере — открытым',
+  typeof morse.radioText === 'function' &&
+    morse.radioText() === secrets.GAME_RADIO_TEXT &&
+    !JSON.stringify(map).includes('учцсмо')
 );
 check(
   'все числа кода есть в матрице',
-  map.GAME_LOCK_CODE.every((value) => value >= 1 && value <= map.GAME_LOCK_MAX_VALUE)
+  secrets.GAME_LOCK_CODE.every((value) => value >= 1 && value <= map.GAME_LOCK_MAX_VALUE)
 );
 
 /* ------------------------------------------------------------- морзянка */
@@ -1616,9 +1643,9 @@ check(
 );
 check(
   'текст радио передан без правок',
-  morse.GAME_RADIO_TEXT.startsWith('Т учцсмо, ихпм ця ымцдиьа') &&
-    morse.GAME_RADIO_TEXT.endsWith('Удфтпа: пожалуиста'),
-  morse.GAME_RADIO_TEXT
+  morse.radioText().startsWith('Т учцсмо, ихпм ця ымцдиьа') &&
+    morse.radioText().endsWith('Удфтпа: пожалуиста'),
+  morse.radioText()
 );
 
 console.log(`\n${passed} ok / ${failures.length} fail`);

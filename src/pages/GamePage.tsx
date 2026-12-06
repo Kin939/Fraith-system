@@ -348,12 +348,18 @@ export const GamePage: React.FC = () => {
   const lockPanelRef = useRef(false);
   lockPanelRef.current = lockPanelOpen;
 
-  const openPin = useCallback(() => {
-    setPinSeed((seed) => seed + 1);
-    if (isDm) setDmPinOpen(true);
-    // Имя кубика нужно мастеру: у игрока сервер и так знает, кто стучится.
-    sendPinOpen(isDm && lockActor !== null ? lockActor : undefined);
-  }, [isDm, lockActor, sendPinOpen]);
+  const openPin = useCallback(
+    (forCube?: GameCubeId) => {
+      // Кубик можно назвать прямо: по «?» на карте мастер действует именно им.
+      const actor = forCube ?? lockActor;
+      if (actor === null) return;
+      setPinSeed((seed) => seed + 1);
+      if (isDm) setDmPinOpen(true);
+      // Имя кубика нужно мастеру: у игрока сервер и так знает, кто стучится.
+      sendPinOpen(isDm ? actor : undefined);
+    },
+    [isDm, lockActor, sendPinOpen]
+  );
 
   const closePin = useCallback(() => {
     setDmPinOpen(false);
@@ -361,12 +367,18 @@ export const GamePage: React.FC = () => {
   }, [sendPinClose]);
 
   /** Открыть радио: сессия живёт, пока игрок в интерфейсе. */
-  const openRadio = useCallback(() => {
-    if (radioActor === null || radioBusy) return;
-    setTuneChannel(radio?.channel ?? 0);
-    if (isDm) setDmRadioOpen(true);
-    sendRadioUse(isDm ? radioActor : undefined);
-  }, [radioActor, radioBusy, radio?.channel, isDm, sendRadioUse]);
+  const openRadio = useCallback(
+    (forCube?: GameCubeId) => {
+      const actor = forCube ?? radioActor;
+      if (actor === null) return;
+      // Чужой уже крутит шкалу — второму туда нельзя, сервер ответит `busy`.
+      if (radioBy !== null && radioBy !== actor) return;
+      setTuneChannel(radio?.channel ?? 0);
+      if (isDm) setDmRadioOpen(true);
+      sendRadioUse(isDm ? actor : undefined);
+    },
+    [radioActor, radioBy, radio?.channel, isDm, sendRadioUse]
+  );
 
   /** Выйти из радио — оно гаснет и замолкает. */
   const closeRadio = useCallback(() => {
@@ -388,13 +400,13 @@ export const GamePage: React.FC = () => {
    * кнопке и по E — замок важнее радио.
    */
   const interact = useCallback(
-    (what: 'radio' | 'lock' | 'auto' = 'auto') => {
+    (what: 'radio' | 'lock' | 'auto' = 'auto', forCube?: GameCubeId) => {
       if (what !== 'radio' && lockActor !== null && !lockSolved) {
-        openPin();
+        openPin(forCube);
         return;
       }
       if (what !== 'lock' && radioActor !== null && !radioBusy) {
-        openRadio();
+        openRadio(forCube);
       }
     },
     [lockActor, lockSolved, radioActor, radioBusy, openPin, openRadio]
@@ -689,8 +701,10 @@ export const GamePage: React.FC = () => {
         if (isDm) setLockPanelOpen((open) => !open);
         if (!isDm && lockActorRef.current !== null) interactRef.current('lock');
       },
-      // Клик по корпусу радио — включить передачу за того, кто стоит рядом.
+      // Клик по корпусу радио — открыть интерфейс за того, кто стоит рядом.
       onRadioClick: () => interactRef.current('radio'),
+      // «?» на месте стрелки у мебели: интерфейс открывается, кубик стоит.
+      onInteract: (what, playerId) => interactRef.current(what, playerId),
     });
     rendererRef.current = renderer;
     renderer.start();
