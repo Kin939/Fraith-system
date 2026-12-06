@@ -147,6 +147,8 @@ export interface GameRendererOptions {
   onEntityBeep?: (index: number) => void;
   /** Мастер кликнул по кодовому замку на карте: панель с журналом нажатий. */
   onLockClick?: () => void;
+  /** Клик по корпусу радио: включить передачу за того, кто стоит рядом. */
+  onRadioClick?: () => void;
 }
 
 /** Сообщение игрока над головой: живёт на клиенте до `expiresAt`. */
@@ -329,6 +331,8 @@ export class GameRenderer {
   private readonly onEntityBeep?: (index: number) => void;
   private readonly onLockClick?: () => void;
 
+  private readonly onRadioClick?: () => void;
+
   private width = 0;
   private height = 0;
   private dpr = 1;
@@ -501,6 +505,7 @@ export class GameRenderer {
     this.onRadioSignal = options.onRadioSignal;
     this.onEntityBeep = options.onEntityBeep;
     this.onLockClick = options.onLockClick;
+    this.onRadioClick = options.onRadioClick;
     this.loadExplored();
   }
 
@@ -1087,11 +1092,23 @@ export class GameRenderer {
     return { x, y };
   }
 
-  /** Попал ли клик по панели кодового замка. */
+  /** Попал ли клик по панели кодового замка — мастеру и игроку одинаково. */
   private lockPadHitTest(px: number, py: number): boolean {
-    if (!this.isDm) return false;
     const rect = this.lockPadRect();
     return px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
+  }
+
+  /**
+   * Попал ли клик по корпусу радио. Корпус занимает почти всю клетку, поэтому
+   * поле клика — эта клетка целиком: кнопку в углу экрана искать не нужно,
+   * достаточно ткнуть в саму мебель.
+   */
+  private radioHitTest(px: number, py: number): boolean {
+    const cell = this.cell * this.zoom;
+    const sx = this.screenX(GAME_RADIO_CELL.x);
+    const sy = this.screenY(GAME_RADIO_CELL.y);
+    const pad = Math.max(2, cell * 0.06);
+    return px >= sx - pad && px <= sx + cell + pad && py >= sy - pad && py <= sy + cell + pad;
   }
 
   private tvHitTest(px: number, py: number): boolean {
@@ -1514,6 +1531,16 @@ export class GameRenderer {
           return;
         }
       }
+      // Клик по самому радио или по панели замка — это и есть взаимодействие:
+      // кнопку сверху искать не обязательно.
+      if (this.radioHitTest(x, y)) {
+        this.onRadioClick?.();
+        return;
+      }
+      if (this.lockPadHitTest(x, y)) {
+        this.onLockClick?.();
+        return;
+      }
       return;
     }
 
@@ -1560,6 +1587,12 @@ export class GameRenderer {
         this.onMove(hit.dir, hit.playerId);
         return;
       }
+    }
+
+    // Корпус радио: клик по нему включает передачу за того, кто стоит рядом.
+    if (this.radioHitTest(x, y)) {
+      this.onRadioClick?.();
+      return;
     }
 
     // Панель замка: мастер жмёт на неё, чтобы увидеть журнал ввода.
@@ -3836,9 +3869,9 @@ export class GameRenderer {
     // Не влезли под сгусток — поднимаем блок, но не выше самого сгустка.
     const bottomLimit = this.height - margin;
     if (top + total > bottomLimit) top = Math.max(cy + cell * 0.3, bottomLimit - total);
-    // Блок стоит под сгустком, чуть в сторону от моста: кубик на мосту должен
-    // оставаться виден.
-    const blockCenter = cx + cell * 0.35;
+    // Блок стоит ровно под сгустком: он и так сдвинут в пустоту правее моста,
+    // а прижимать текст вбок больше не нужно — он уезжал за край экрана.
+    const blockCenter = cx;
 
     const shakeAmp = size * 0.1;
 

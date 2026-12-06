@@ -992,6 +992,16 @@ if (dm.ok && cDm) {
     dmBusy?.payload
   );
 
+  // Клик по радио на карте: мастер ничего не выбирал, но у радио стоит кубик 1.
+  cDm.mark = cDm.log.length;
+  cDm.send({ type: 'radio-use' });
+  const dmAuto = await cDm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check(
+    'мастер без имени кубика действует тем, кто у радио',
+    dmAuto?.payload?.reason === 'busy',
+    dmAuto?.payload
+  );
+
   /* ----------------------------------------------------------- кодовый замок */
 
   const padCell = { x: 13, y: 2 };
@@ -1084,6 +1094,18 @@ if (dm.ok && cDm) {
   c3.send({ type: 'pin-press', payload: { value: map.GAME_LOCK_CODE[1] } });
   const strangerPress = await c3.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
   check('чужой кубик в матрицу не лезет', strangerPress?.payload?.reason === 'spectator', strangerPress?.payload);
+
+  // И то же самое без имени кубика: мастер ткнул в панель на карте.
+  cDm.mark = cDm.log.length;
+  cDm.send({ type: 'pin-open' });
+  const dmAutoPin = await cDm
+    .waitFor((m) => (m.type === 'players' ? m.payload.lock?.owner === 2 : false), 4000)
+    .catch(() => null);
+  check(
+    'мастер без имени кубика открывает замок тем, кто у панели',
+    Boolean(dmAutoPin),
+    dmAutoPin?.payload?.lock
+  );
 
   cDm.send({ type: 'pin-close' });
   await sleep(200);
@@ -1430,7 +1452,7 @@ check(
 );
 check(
   'сущность висит по другую сторону моста',
-  map.GAME_ENTITY_CENTER.x > map.GAME_BRIDGE_X + 0.5 && map.GAME_ENTITY_CENTER.x < map.GAME_BRIDGE_X + 1
+  map.GAME_ENTITY_CENTER.x - 0.9 > map.GAME_BRIDGE_X + 0.5 && map.GAME_ENTITY_CENTER.x > map.GAME_BRIDGE_X + 1
 );
 check(
   'реплика печатается вдвое быстрее, а казнь идёт вдвое медленнее',
