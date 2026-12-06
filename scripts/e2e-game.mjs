@@ -1648,6 +1648,24 @@ check(
   morse.radioText()
 );
 
+/*
+ * Экранчик радио: число видно только на живой частоте. Сигнал ушёл — на экране
+ * остаётся ПРЕЖНЕЕ число, а не значение следующего канала: раньше оно
+ * проступало на полсекунды, пока гасло.
+ */
+let screen = morse.stepRadioScreen(null, { channel: 3, value: 42 }, 3);
+check('радио: на живой частоте число видно', screen.tuned && screen.shown === 42, screen);
+screen = morse.stepRadioScreen(screen.shown, { channel: 7, value: 88 }, 3);
+check(
+  'радио: сигнал ушёл — на экране прежнее число, а не следующее',
+  !screen.tuned && screen.shown === 42,
+  screen
+);
+screen = morse.stepRadioScreen(screen.shown, { channel: 7, value: 88 }, 7);
+check('радио: настроился на новый канал — видно его число', screen.tuned && screen.shown === 88, screen);
+screen = morse.stepRadioScreen(null, { channel: 1, value: 5 }, 4);
+check('радио: пока ничего не нашёл — экран пуст', !screen.tuned && screen.shown === null, screen);
+
 console.log(`\n${passed} ok / ${failures.length} fail`);
 if (failures.length) {
   console.log(failures.map((f) => ` - ${f}`).join('\n'));

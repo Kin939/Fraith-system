@@ -80,6 +80,7 @@ import {
   GAME_MORSE_UNIT_MS,
   morseLampOn,
   morseSignalIndexAt,
+  radioSignalAt,
   radioTransmissionMs,
   type MorseTone,
 } from '../../lib/morse';
@@ -271,8 +272,20 @@ interface ArrowHit {
   radius: number;
   /** Шаг, который кончится смертью о стекло: рисуется знаком «?». */
   interaction?: boolean;
-  /** Мебель рядом: «?» открывает её интерфейс вместо шага. */
-  furniture?: 'radio' | 'lock';
+}
+
+/**
+ * «?» над мебелью — не стрелка, а кнопка. Живёт прямо на корпусе радио или на
+ * панели замка, а не на линии между клетками: так знак не обрезается краем
+ * клетки и его не закрашивает сама мебель. Клик по нему открывает интерфейс,
+ * кубик при этом стоит на месте.
+ */
+interface FurnitureMark {
+  what: 'radio' | 'lock';
+  playerId: GameCubeId;
+  x: number;
+  y: number;
+  radius: number;
 }
 
 const BARRIER_ZONE = 280;
@@ -425,7 +438,8 @@ export class GameRenderer {
   private barrierTouchY = 2.5;
   private barrierTouchWhich: 'gate' | 'lock' = 'gate';
   /** Положение стрелки настройки на ручке радио: плавно догоняет канал. */
-  private radioNeedle = -1;
+  /** Плавно едущий указатель шкалы радио в каналах, а не в пикселях. */
+  private radioChannelShown = 0;
   private flash = 0;
   /** Искры мира: живут в координатах клеток, рисуются штрихами по скорости. */
   private sparks: Spark[] = [];
@@ -436,6 +450,8 @@ export class GameRenderer {
   /** Тряска камеры: короткий толчок в сторону удара, а не вечная дрожь. */
   private shake = { amp: 0, dirX: 0, dirY: 0 };
   private arrowHits: ArrowHit[] = [];
+  /** «?» поверх мебели: рисуются последними и ловят клик раньше стрелок. */
+  private furnitureMarks: FurnitureMark[] = [];
   private pointerDown: { x: number; y: number; cameraX: number; cameraY: number } | null = null;
   private dragging = false;
 
@@ -453,6 +469,11 @@ export class GameRenderer {
   private entity: GameEntityState | null = null;
   /** Второй барьер: 1 — стоит, 0 — открыт кодом. Гаснет плавно, как первый. */
   private lockFade = 1;
+  /**
+   * Интерфейс радио открыт у этого клиента. Тогда морзянку ему видно нельзя:
+   * лампочка на карте не мигает, даже если карта просвечивает сквозь затемнение.
+   */
+  private radioFocused = false;
   /** Сколько сигналов морзянки уже озвучено — чтобы писк шёл ровно по лампочке. */
   private radioBeeped = { session: 0, count: 0 };
   /** Сколько букв реплики сущности уже озвучено. */
@@ -677,6 +698,24 @@ export class GameRenderer {
    * Радио: открыт ли интерфейс и кто за ним сидит. Новая сессия начинается с
    * чистого счётчика — иначе морзянка продолжала бы считать от прошлой.
    */
+  /** Открыт ли интерфейс радио у этого клиента: гасит морзянку на карте. */
+  setRadioFocus(open: boolean): void {
+    this.radioFocused = open;
+  }
+
+  /**
+   * Горит ли лампочка морзянки прямо сейчас.
+   *
+   * Морзянкой на карте мигает **только она**: экран радио больше не дёргается
+   * вместе с передачей. Тому, кто сидит в интерфейсе, лампочка не мигает
+   * вовсе — иначе он читал бы передачу прямо из-под панели.
+   */
+  radioLampOn(): boolean {
+    const radio = this.radio;
+    if (!radio || !radio.active || this.radioFocused) return false;
+    return morseLampOn(this.radioPhase());
+  }
+
   setRadio(state: GameRadioState | null): void {
     this.radio = state;
     if (!state || !state.active || state.startedAt !== this.radioBeeped.session) {
@@ -1119,19 +1158,6 @@ export class GameRenderer {
     return { x, y };
   }
 
-  /**
-   * Мебель в соседней клетке, с которой этот кубик может взаимодействовать.
-   * Радио стоит на клетке, куда не ступить; панель замка — над клеткой,
-   * которую трогают только из туннеля.
-   */
-  private furnitureAt(from: GameCell, to: GameCell): 'radio' | 'lock' | null {
-    if (isRadioCell(to.x, to.y)) return isNearRadio(from) ? 'radio' : null;
-    if (to.x === GAME_LOCK_PAD_CELL.x && to.y === GAME_LOCK_PAD_CELL.y) {
-      return isNearLockPad(from) ? 'lock' : null;
-    }
-    return null;
-  }
-
   /** Попал ли клик по панели кодового замка — мастеру и игроку одинаково. */
   private lockPadHitTest(px: number, py: number): boolean {
     const rect = this.lockPadRect();
@@ -1563,13 +1589,18 @@ export class GameRenderer {
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
 
-    // Игроку всё просто: стрелка важнее камеры, остальное — не его дело.
+    // Игроку всё просто: знак у мебели и стрелка важнее камеры, остальное — не
+    // его дело. «?» проверяем первым: он висит на мебели, поверх всего кадра.
     if (!this.isDm) {
+      for (const mark of this.furnitureMarks) {
+        if (Math.hypot(mark.x - x, mark.y - y) <= mark.radius) {
+          this.onInteract?.(mark.what, mark.playerId);
+          return;
+        }
+      }
       for (const hit of this.arrowHits) {
         if (Math.hypot(hit.x - x, hit.y - y) <= hit.radius) {
-          // «?» у мебели открывает интерфейс и не двигает кубик.
-          if (hit.furniture) this.onInteract?.(hit.furniture, hit.playerId);
-          else this.onMove(hit.dir);
+          this.onMove(hit.dir);
           return;
         }
       }
@@ -1623,12 +1654,16 @@ export class GameRenderer {
       return;
     }
 
+    // «?» на мебели — раньше стрелок: знак лежит на корпусе, а не на линии.
+    for (const mark of this.furnitureMarks) {
+      if (Math.hypot(mark.x - x, mark.y - y) <= mark.radius) {
+        this.onInteract?.(mark.what, mark.playerId);
+        return;
+      }
+    }
+
     for (const hit of this.arrowHits) {
       if (Math.hypot(hit.x - x, hit.y - y) <= hit.radius) {
-        if (hit.furniture) {
-          this.onInteract?.(hit.furniture, hit.playerId);
-          return;
-        }
         if (!this.acceptDmStep(hit.playerId)) return;
         this.onMove(hit.dir, hit.playerId);
         return;
@@ -1666,6 +1701,7 @@ export class GameRenderer {
         const y = event.clientY - rect.top;
         const over =
           this.arrowHits.some((hit) => Math.hypot(hit.x - x, hit.y - y) <= hit.radius) ||
+          this.furnitureMarks.some((mark) => Math.hypot(mark.x - x, mark.y - y) <= mark.radius) ||
           this.cubeHitTest(x, y) !== null;
         this.tvHover = this.tvHitTest(x, y);
         this.lockPadHover = this.lockPadHitTest(x, y);
@@ -1704,7 +1740,9 @@ export class GameRenderer {
     const rect = this.canvas.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
-    const over = this.arrowHits.some((hit) => Math.hypot(hit.x - x, hit.y - y) <= hit.radius);
+    const over =
+      this.arrowHits.some((hit) => Math.hypot(hit.x - x, hit.y - y) <= hit.radius) ||
+      this.furnitureMarks.some((mark) => Math.hypot(mark.x - x, mark.y - y) <= mark.radius);
     this.canvas.style.cursor = over ? 'pointer' : 'default';
   };
 
@@ -1809,13 +1847,6 @@ export class GameRenderer {
     const hits = this.arrowHits.filter((entry) => entry.dir === dir);
     if (hits.length === 0) return;
     if (!this.isDm) {
-      // «?» у мебели и с клавиатуры открывает интерфейс, а не шагает: шаг в
-      // радио или в панель замка всё равно невозможен.
-      const furniture = hits.find((entry) => entry.furniture);
-      if (furniture?.furniture) {
-        this.onInteract?.(furniture.furniture, furniture.playerId);
-        return;
-      }
       this.onMove(dir);
       return;
     }
@@ -1829,10 +1860,6 @@ export class GameRenderer {
         best = hit;
         bestDistance = distance;
       }
-    }
-    if (best.furniture) {
-      this.onInteract?.(best.furniture, best.playerId);
-      return;
     }
     if (!this.acceptDmStep(best.playerId)) return;
     this.onMove(best.dir, best.playerId);
@@ -2294,6 +2321,9 @@ export class GameRenderer {
     // берётся у соседних клеток, а непройденное так и остаётся чёрным.
     this.drawRadio(time, nowMs);
     this.drawLockPad(time, nowMs);
+    // Знак «?» — поверх мебели и поверх тумана: он висит на корпусе, а не на
+    // линии сетки, поэтому ничего его не закрашивает.
+    this.drawFurnitureMarks(time);
     // Барьер виден всегда — он светится сквозь темноту и сквозь стены, пока
     // ворота закрыты: это ориентир, а не декорация. Второй барьер — такой же.
     this.drawBarrier(time, nowMs);
@@ -3281,6 +3311,16 @@ export class GameRenderer {
    * Две мелочи, которые мастер просил спрятать: наклейка «A1Z26» — маленькая,
    * еле заметная, и выцарапанная ножом «IV» в углу корпуса.
    */
+  /**
+   * Радио в комнате.
+   *
+   * Корпус — тот же деревянный ящик, но лицевая панель повторяет интерфейс:
+   * сверху шкала на десять каналов с красной линией настройки, под ней
+   * маленький экранчик с белым шумом. Настроились на живой канал — шум стихает
+   * и проступает число. Морзянкой мигает **только лампочка** в углу: экран
+   * больше не дёргается вместе с передачей. Тому, кто сидит в интерфейсе,
+   * лампочка не мигает вовсе — иначе карта просвечивала бы сквозь затемнение.
+   */
   private drawRadio(time: number, nowMs: number): void {
     const ctx = this.ctx;
     const cell = this.cell * this.zoom;
@@ -3300,10 +3340,19 @@ export class GameRenderer {
 
     const radio = this.radio;
     const active = Boolean(radio?.active);
-    // Передача зациклена: пока кто-то сидит в интерфейсе, лампа мигает без
-    // остановки, а волны на экранчике бегут от той же фазы.
-    const elapsed = active ? this.radioPhase() : 0;
-    const lampOn = active && morseLampOn(elapsed);
+    const lampOn = this.radioLampOn();
+
+    const channel = clamp(Math.round(radio?.channel ?? 0), 0, GAME_RADIO_CHANNELS - 1);
+    // Линия настройки догоняет сервер плавно — как и в интерфейсе, где она
+    // переезжает на соседний отрезок анимацией, а не прыжком.
+    this.radioChannelShown += (channel - this.radioChannelShown) * 0.22;
+    if (Math.abs(this.radioChannelShown - channel) < 0.004) this.radioChannelShown = channel;
+
+    // Живой канал и его число считаются из опорного времени: и на карте, и в
+    // интерфейсе это одно и то же, поэтому экранчик показывает ровно то, что
+    // видит тот, кто крутит шкалу.
+    const signal = radioSignalAt(radio?.epoch ?? 0, this.serverNow());
+    const tuned = active && signal.channel === channel;
 
     // Корпус занимает клетку целиком — квадрат, вписанный в разметку пола:
     // радио стоит в комнате как шкаф, а не лежит пятном посреди клетки.
@@ -3333,74 +3382,88 @@ export class GameRenderer {
     ctx.roundRect(bx + 1.5, by + 1.5, bw - 3, bh - 3, Math.max(1, cell * 0.02));
     ctx.stroke();
 
-    // Экранчик: верхняя часть корпуса.
-    const screenX = bx + bw * 0.12;
-    const screenY = by + bh * 0.12;
-    const screenW = bw * 0.76;
-    const screenH = bh * 0.46;
-    const screen = ctx.createRadialGradient(
-      screenX + screenW / 2,
-      screenY + screenH / 2,
-      0,
-      screenX + screenW / 2,
-      screenY + screenH / 2,
-      screenW * 0.75
-    );
-    screen.addColorStop(0, active ? '#123328' : '#0a0d0c');
-    screen.addColorStop(1, active ? '#061410' : '#050807');
-    ctx.fillStyle = screen;
+    // Шкала на десять каналов — та же, что в интерфейсе, только в клетку.
+    const scaleX = bx + bw * 0.1;
+    const scaleY = by + bh * 0.1;
+    const scaleW = bw * 0.72;
+    const scaleH = bh * 0.14;
+    ctx.fillStyle = active ? 'rgba(5, 22, 17, 0.96)' : 'rgba(9, 12, 10, 0.9)';
     ctx.beginPath();
-    ctx.roundRect(screenX, screenY, screenW, screenH, Math.max(1, cell * 0.03));
+    ctx.roundRect(scaleX, scaleY, scaleW, scaleH, Math.max(1, cell * 0.02));
     ctx.fill();
+    ctx.strokeStyle = active ? 'rgba(150, 255, 214, 0.24)' : 'rgba(150, 255, 214, 0.1)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const slot = scaleW / GAME_RADIO_CHANNELS;
+    const gap = Math.max(0.7, slot * 0.18);
+    for (let index = 0; index < GAME_RADIO_CHANNELS; index += 1) {
+      const near = Math.abs(index - this.radioChannelShown) < 0.5;
+      ctx.globalAlpha = alpha * (near ? 0.5 : 0.2);
+      ctx.fillStyle = active ? '#8dffd0' : '#4d5b56';
+      ctx.fillRect(scaleX + index * slot + gap / 2, scaleY + gap, slot - gap, scaleH - gap * 2);
+    }
+
+    // Красная линия настройки: ползёт по шкале в реальном времени вместе с тем,
+    // кто двигает канал в интерфейсе.
+    const lineW = Math.max(1.4, cell * 0.02);
+    const lineX = scaleX + (this.radioChannelShown + 0.5) * slot;
+    ctx.globalAlpha = alpha * (active ? 0.95 : 0.5);
+    ctx.fillStyle = active ? '#ff4646' : 'rgba(180, 90, 90, 0.8)';
+    ctx.shadowColor = active ? 'rgba(255, 70, 70, 0.85)' : 'rgba(0, 0, 0, 0)';
+    ctx.shadowBlur = Math.max(3, cell * 0.08);
+    ctx.fillRect(lineX - lineW / 2, scaleY - bh * 0.02, lineW, scaleH + bh * 0.04);
+    ctx.shadowBlur = 0;
+
+    // Экранчик: маленький прямоугольник по центру, прямо под шкалой.
+    const scrW = bw * 0.44;
+    const scrH = bh * 0.24;
+    const scrX = bx + (bw - scrW) / 2;
+    const scrY = by + bh * 0.34;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = active ? '#061410' : '#050807';
+    ctx.beginPath();
+    ctx.roundRect(scrX, scrY, scrW, scrH, Math.max(1, cell * 0.02));
+    ctx.fill();
+    ctx.strokeStyle = active ? 'rgba(150, 255, 214, 0.28)' : 'rgba(150, 255, 214, 0.1)';
+    ctx.stroke();
 
     ctx.save();
     ctx.beginPath();
-    ctx.roundRect(screenX, screenY, screenW, screenH, Math.max(1, cell * 0.03));
+    ctx.roundRect(scrX, scrY, scrW, scrH, Math.max(1, cell * 0.02));
     ctx.clip();
 
     if (active) {
-      // Радиоволны: полукруги, бегущие от передатчика вправо, и несущая линия.
-      const originX = screenX + screenW * 0.16;
-      const originY = screenY + screenH / 2;
-      const phase = (elapsed / 1100) % 1;
-      ctx.strokeStyle = 'rgba(150, 255, 214, 0.75)';
-      for (let wave = 0; wave < 5; wave += 1) {
-        const spread = ((phase + wave / 5) % 1) * screenW * 0.78;
-        const fade = 1 - spread / (screenW * 0.78);
-        ctx.globalAlpha = alpha * 0.16 + alpha * 0.6 * fade;
-        ctx.lineWidth = Math.max(0.8, cell * 0.012);
-        ctx.beginPath();
-        ctx.arc(originX, originY, Math.max(2, spread), -0.85, 0.85);
-        ctx.stroke();
+      // Белый шум: горстка светлых и тёмных точек, пересобирается каждый кадр.
+      const speck = Math.max(1, cell * 0.016);
+      ctx.globalAlpha = alpha * (tuned ? 0.2 : 0.5);
+      for (let index = 0; index < 26; index += 1) {
+        const px = scrX + Math.random() * scrW;
+        const py = scrY + Math.random() * scrH;
+        ctx.fillStyle = Math.random() < 0.5 ? '#bfffe4' : '#0c3b2c';
+        ctx.fillRect(px, py, speck, speck);
       }
-      // Несущая: тонкая волна, которая дышит вместе с сигналом.
-      ctx.globalAlpha = alpha * (lampOn ? 0.9 : 0.4);
-      ctx.strokeStyle = lampOn ? '#c9ffe6' : 'rgba(150, 255, 214, 0.45)';
-      ctx.lineWidth = Math.max(1, cell * 0.016);
-      ctx.beginPath();
-      for (let px = 0; px <= screenW; px += 2) {
-        const wave =
-          Math.sin(px * 0.09 + elapsed * 0.012) * (lampOn ? 0.16 : 0.07) * screenH;
-        const py = originY + wave;
-        if (px === 0) ctx.moveTo(screenX + px, py);
-        else ctx.lineTo(screenX + px, py);
+      if (tuned) {
+        // Живой канал: число проступает сквозь стихший шум.
+        const fontPx = scrH * 0.84;
+        ctx.globalAlpha = alpha;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `700 ${fontPx}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+        ctx.fillStyle = '#c9ffe6';
+        ctx.shadowColor = 'rgba(120, 255, 200, 0.9)';
+        ctx.shadowBlur = Math.max(2, cell * 0.07);
+        ctx.fillText(String(signal.value).padStart(2, '0'), scrX + scrW / 2, scrY + scrH * 0.54);
+        ctx.shadowBlur = 0;
       }
-      ctx.stroke();
-
-      // Точка передатчика.
-      ctx.globalAlpha = alpha * (lampOn ? 1 : 0.6);
-      ctx.fillStyle = '#b6ffe0';
-      ctx.beginPath();
-      ctx.arc(originX, originY, Math.max(1.4, cell * 0.024), 0, Math.PI * 2);
-      ctx.fill();
     } else {
       // Выключенное радио: только слабый отсвет стекла.
-      const sheen = ctx.createLinearGradient(screenX, screenY, screenX + screenW, screenY + screenH);
+      const sheen = ctx.createLinearGradient(scrX, scrY, scrX + scrW, scrY + scrH);
       sheen.addColorStop(0, 'rgba(200, 226, 255, 0.05)');
       sheen.addColorStop(0.45, 'rgba(200, 226, 255, 0.015)');
       sheen.addColorStop(1, 'rgba(200, 226, 255, 0)');
       ctx.fillStyle = sheen;
-      ctx.fillRect(screenX, screenY, screenW, screenH);
+      ctx.fillRect(scrX, scrY, scrW, scrH);
     }
 
     // Сетка экрана: тонкие горизонтальные линии, как у старых трубок.
@@ -3408,10 +3471,10 @@ export class GameRenderer {
     ctx.strokeStyle = 'rgba(190, 255, 226, 0.5)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let line = 1; line < 4; line += 1) {
-      const ly = this.crisp(screenY + (screenH * line) / 4);
-      ctx.moveTo(screenX, ly);
-      ctx.lineTo(screenX + screenW, ly);
+    for (let line = 1; line < 3; line += 1) {
+      const ly = this.crisp(scrY + (scrH * line) / 3);
+      ctx.moveTo(scrX, ly);
+      ctx.lineTo(scrX + scrW, ly);
     }
     ctx.stroke();
     ctx.restore();
@@ -3421,19 +3484,19 @@ export class GameRenderer {
     ctx.strokeStyle = 'rgba(255, 226, 190, 0.35)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    const grille = { x: bx + bw * 0.1, y: by + bh * 0.66, w: bw * 0.44, h: bh * 0.24 };
-    for (let slat = 0; slat <= 7; slat += 1) {
-      const gx = this.crisp(grille.x + (grille.w * slat) / 7);
+    const grille = { x: bx + bw * 0.1, y: by + bh * 0.66, w: bw * 0.34, h: bh * 0.2 };
+    for (let slat = 0; slat <= 6; slat += 1) {
+      const gx = this.crisp(grille.x + (grille.w * slat) / 6);
       ctx.moveTo(gx, grille.y);
       ctx.lineTo(gx, grille.y + grille.h);
     }
     ctx.stroke();
 
-    // Ручка настройки справа внизу.
+    // Ручка настройки справа внизу — повторяет канал, но уже как стрелка.
     ctx.globalAlpha = alpha * 0.65;
-    const knobX = bx + bw * 0.76;
-    const knobY = by + bh * 0.78;
-    const knobR = Math.max(2, cell * 0.05);
+    const knobX = bx + bw * 0.82;
+    const knobY = by + bh * 0.76;
+    const knobR = Math.max(2, cell * 0.045);
     const knob = ctx.createRadialGradient(knobX - knobR * 0.3, knobY - knobR * 0.3, 0, knobX, knobY, knobR);
     knob.addColorStop(0, '#6b5238');
     knob.addColorStop(1, '#221709');
@@ -3442,22 +3505,17 @@ export class GameRenderer {
     ctx.arc(knobX, knobY, knobR, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = 'rgba(255, 226, 190, 0.3)';
-    ctx.lineWidth = 1;
     ctx.stroke();
-    // Стрелка ручки — это настройка: пока игрок двигает шкалу в интерфейсе,
-    // она так же плавно едет по кругу и на карте. Без настройки — стоит в начале.
-    const target = ((radio?.channel ?? 0) / Math.max(1, GAME_RADIO_CHANNELS - 1)) * 2 - 1;
-    this.radioNeedle += (target - this.radioNeedle) * 0.22;
-    const dial = -Math.PI / 2 + this.radioNeedle * (Math.PI * 0.72);
+    const dial = -Math.PI / 2 + (this.radioChannelShown / Math.max(1, GAME_RADIO_CHANNELS - 1) * 2 - 1) * (Math.PI * 0.72);
     ctx.beginPath();
     ctx.moveTo(knobX, knobY);
     ctx.lineTo(knobX + Math.cos(dial) * knobR * 0.8, knobY + Math.sin(dial) * knobR * 0.8);
     ctx.stroke();
 
-    // Лампочка в правом верхнем углу корпуса: она и мигает Морзе.
-    const lampX = bx + bw * 0.93;
-    const lampY = by + bh * 0.08;
-    const lampR = Math.max(1.6, cell * 0.028);
+    // Лампочка в правом верхнем углу корпуса: морзянкой мигает только она.
+    const lampX = bx + bw * 0.92;
+    const lampY = by + bh * 0.055;
+    const lampR = Math.max(1.5, cell * 0.026);
     if (lampOn) {
       ctx.globalCompositeOperation = 'lighter';
       const halo = ctx.createRadialGradient(lampX, lampY, 0, lampX, lampY, lampR * 4.2);
@@ -3477,13 +3535,12 @@ export class GameRenderer {
     ctx.arc(lampX, lampY, lampR, 0, Math.PI * 2);
     ctx.fill();
 
-    // Наклейка «A1Z26»: обрывок бумаги, приклеенный на угол экранчика. Маленькая
-    // и бледная, но буквы читаются — это единственная подсказка о шифре.
+    // Наклейка «A1Z26»: обрывок бумаги под экранчиком, между динамиком и ручкой.
     ctx.globalAlpha = alpha * 0.42;
-    const stickerW = bw * 0.38;
-    const stickerH = bh * 0.13;
-    const stickerX = bx + bw * 0.52;
-    const stickerY = by + bh * 0.47;
+    const stickerW = bw * 0.3;
+    const stickerH = bh * 0.11;
+    const stickerX = bx + bw * 0.48;
+    const stickerY = by + bh * 0.63;
     ctx.save();
     ctx.translate(stickerX + stickerW / 2, stickerY + stickerH / 2);
     ctx.rotate(-0.1);
@@ -3493,22 +3550,21 @@ export class GameRenderer {
     ctx.fillStyle = 'rgba(238, 230, 208, 0.45)';
     ctx.fillRect(-stickerW * 0.44, stickerH * 0.5, stickerW * 0.2, stickerH * 0.22);
     ctx.fillStyle = 'rgba(28, 22, 16, 0.9)';
-    ctx.font = `700 ${Math.max(3.4, cell * 0.082)}px "Inter", system-ui, sans-serif`;
+    ctx.font = `700 ${Math.max(3.2, cell * 0.07)}px "Inter", system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('A1Z26', 0, stickerH * 0.06);
     ctx.restore();
 
-    // «IV», выцарапанная ножом на дереве: между динамиком и ручкой, кривыми
-    // штрихами, будто процарапано наспех чем попало.
+    // «IV», выцарапанная ножом на дереве: внизу по центру, на пустом месте.
     ctx.globalAlpha = alpha * 0.55;
     ctx.strokeStyle = 'rgba(226, 214, 196, 0.75)';
     ctx.lineWidth = Math.max(0.7, cell * 0.012);
     ctx.beginPath();
-    const carveX = bx + bw * 0.58;
-    const carveY = by + bh * 0.72;
-    const carveH = bh * 0.15;
-    const carveW = bw * 0.03;
+    const carveX = bx + bw * 0.44;
+    const carveY = by + bh * 0.86;
+    const carveH = bh * 0.12;
+    const carveW = bw * 0.026;
     // I
     ctx.moveTo(carveX, carveY);
     ctx.lineTo(carveX + 1, carveY + carveH);
@@ -5753,20 +5809,16 @@ export class GameRenderer {
       const cy = this.screenY(view.y);
 
       for (const { dir, dx, dy } of GAME_DIRS) {
-        // Соседняя клетка: если это мебель, шаг туда — не шаг, а «?», который
-        // открывает интерфейс. Кубик при этом никуда не двигается.
-        const neighbor = { x: view.cell.x + dx, y: view.cell.y + dy };
-        const furniture = this.furnitureAt(view.cell, neighbor);
-        const outcome = furniture
-          ? ({ kind: 'cross' } as const)
-          : evaluateStep(
-              view.cell,
-              dir,
-              view.playerId,
-              selfOccupied,
-              this.gateOpen,
-              Boolean(this.lock?.solved)
-            );
+        // Стрелка — только настоящий шаг. Мебель «стрелкой» больше не
+        // помечается: её знак «?» живёт на самом корпусе (drawFurnitureMarks).
+        const outcome = evaluateStep(
+          view.cell,
+          dir,
+          view.playerId,
+          selfOccupied,
+          this.gateOpen,
+          Boolean(this.lock?.solved)
+        );
         if (outcome.kind === 'blocked') continue;
 
         // Точка ровно на границе клеток: половина клетки от центра куба.
@@ -5843,10 +5895,133 @@ export class GameRenderer {
           y: ay,
           radius: Math.max(interaction ? 24 : 20, cellPx * (interaction ? 0.22 : 0.2)),
           interaction,
-          furniture: furniture ?? undefined,
         });
       }
     }
+  }
+
+  /**
+   * «?» поверх мебели.
+   *
+   * Раньше знак стоял на линии между клетками и наполовину уезжал под корпус
+   * радио или за край экрана. Теперь он висит прямо на мебели — на корпусе
+   * радио и на панели замка, — поэтому всегда целый и всегда на виду. Это не
+   * шаг: клик по нему открывает интерфейс, а кубик остаётся на месте.
+   */
+  private drawFurnitureMarks(time: number): void {
+    this.furnitureMarks = [];
+    const targets: PlayerView[] = [];
+    if (this.isDm) {
+      for (const view of this.views.values()) targets.push(view);
+    } else {
+      const me = this.selfView();
+      if (me) targets.push(me);
+    }
+    if (targets.length === 0) return;
+
+    const cellPx = this.cell * this.zoom;
+    const breathe = 0.82 + 0.18 * Math.sin(time * 3.4);
+    const radius = Math.max(13, cellPx * 0.16);
+
+    for (const view of targets) {
+      // Пока куб рассыпается или летит на возрождение, знаков у него нет.
+      const death = this.deaths.get(view.key);
+      if (death && performance.now() - death.startedAt < deathTotal(death)) continue;
+
+      const marks: Array<{ what: 'radio' | 'lock'; x: number; y: number; lit: boolean }> = [];
+
+      if (isNearRadio(view.cell)) {
+        // Радио — часть комнаты: берём свет и у соседей, как при его отрисовке.
+        const lit =
+          Math.max(
+            this.cellAlpha(GAME_RADIO_CELL.x, GAME_RADIO_CELL.y),
+            this.cellAlpha(GAME_RADIO_CELL.x - 1, GAME_RADIO_CELL.y),
+            this.cellAlpha(GAME_RADIO_CELL.x, GAME_RADIO_CELL.y + 1),
+            this.cellAlpha(GAME_RADIO_CELL.x - 1, GAME_RADIO_CELL.y + 1)
+          ) > 0.05;
+        // Знак висит на динамике внизу слева: шкала с красной линией и
+        // экранчик остаются видны — знак не закрывает то, зачем сюда пришли.
+        marks.push({
+          what: 'radio',
+          x: this.screenX(GAME_RADIO_CELL.x) + cellPx * 0.27,
+          y: this.screenY(GAME_RADIO_CELL.y) + cellPx * 0.76,
+          lit,
+        });
+      }
+
+      if (isNearLockPad(view.cell)) {
+        const rect = this.lockPadRect();
+        const lit =
+          Math.max(
+            this.cellAlpha(GAME_LOCK_PAD_CELL.x, GAME_LOCK_PAD_CELL.y),
+            this.cellAlpha(GAME_LOCK_PAD_CELL.x - 1, GAME_LOCK_PAD_CELL.y)
+          ) > 0.05;
+        marks.push({
+          what: 'lock',
+          x: rect.x + rect.w / 2,
+          y: rect.y + rect.h / 2,
+          lit,
+        });
+      }
+
+      for (const mark of marks) {
+        // В темноте знак не светится вместе с мебелью — незачем подсказывать.
+        if (!mark.lit) continue;
+        if (mark.x + radius < 0 || mark.y + radius < 0) continue;
+        if (mark.x - radius > this.width || mark.y - radius > this.height) continue;
+        this.paintFurnitureMark(mark.x, mark.y, radius, view.color, clamp(view.dim, 0, 1), breathe);
+        this.furnitureMarks.push({
+          what: mark.what,
+          playerId: view.playerId,
+          x: mark.x,
+          y: mark.y,
+          radius: radius * 1.15,
+        });
+      }
+    }
+  }
+
+  /** Сам знак: тёмный диск, ободок в цвет куба и «?» — читается на любой мебели. */
+  private paintFurnitureMark(
+    x: number,
+    y: number,
+    radius: number,
+    color: string,
+    dim: number,
+    breathe: number
+  ): void {
+    const ctx = this.ctx;
+    const glow = 1 - 0.7 * dim;
+    ctx.save();
+    ctx.translate(x, y);
+
+    const disc = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+    disc.addColorStop(0, 'rgba(6, 8, 12, 0.8)');
+    disc.addColorStop(0.7, 'rgba(6, 8, 12, 0.62)');
+    disc.addColorStop(1, 'rgba(6, 8, 12, 0)');
+    ctx.globalAlpha = 0.9 * breathe;
+    ctx.fillStyle = disc;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = 0.85 * breathe * glow;
+    ctx.strokeStyle = this.withAlpha(color, 0.8);
+    ctx.lineWidth = Math.max(1.2, radius * 0.08);
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 0.74, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const fontPx = radius * 1.15;
+    ctx.globalAlpha = breathe * (0.55 + 0.45 * glow);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${fontPx}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+    ctx.fillStyle = this.mix(color, '#ffffff', 0.6);
+    ctx.shadowColor = this.withAlpha(color, 0.9 * glow);
+    ctx.shadowBlur = Math.min(14, radius * 0.65);
+    ctx.fillText('?', 0, fontPx * 0.04);
+    ctx.restore();
   }
 
   // -------------------------------------------------------------------- utils

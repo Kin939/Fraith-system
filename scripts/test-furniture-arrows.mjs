@@ -1,13 +1,16 @@
 /**
- * «?» вместо стрелки у мебели.
+ * «?» поверх мебели.
  *
  * Запуск: node scripts/test-furniture-arrows.mjs
  *
  * Проверяем на живом рендерере (`gameRenderer.ts`), а не на формулах: кубик
- * стоит рядом с радио и рядом с панелью замка, кадр считается на «считающем»
- * 2D-контексте, после чего смотрим, какие стрелки реально нарисованы и что
- * делает клик по ним. Главное: шаг в мебель — не шаг, а открытие интерфейса,
- * и кубик при этом не двигается.
+ * стоит рядом с радио и у панели замка, кадр считается на «считающем»
+ * 2D-контексте, после чего смотрим, где нарисован знак и что делает клик.
+ *
+ * Главное: знак висит на самой мебели (поэтому его не закрашивает корпус и не
+ * обрезает край клетки), шаг в мебель — не шаг, а открытие интерфейса, и кубик
+ * при этом не двигается. У панели замка знак есть и тогда, когда кубик стоит
+ * прямо под ней (мастер жаловался, что у пин-кода «?» не было вовсе).
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,7 +33,6 @@ const check = (name, ok, extra) => {
 
 /** Тексты, нарисованные за кадр: по ним видно, что именно попало на полотно. */
 let texts = [];
-const bump = new Map();
 
 function makeCtx() {
   return new Proxy(
@@ -43,9 +45,7 @@ function makeCtx() {
         if (typeof key === 'symbol') return undefined;
         return (...args) => {
           const name = String(key);
-          bump.set(name, (bump.get(name) ?? 0) + 1);
-          // Заливка и обводка одного знака — два вызова, поэтому различаем их:
-          // «?» считается по заливке, обводка только утолщает глиф.
+          // Заливка и обводка одного знака — два вызова, поэтому различаем их.
           if (name === 'fillText' || name === 'strokeText') {
             texts.push({ call: name, text: String(args[0]) });
           }
@@ -116,32 +116,17 @@ try {
   const radio = map.GAME_RADIO_CELL;
   const pad = map.GAME_LOCK_PAD_CELL;
 
-  /** Свободная клетка рядом с радио, откуда кубик может его тронуть. */
-  const radioSpots = [
-    { x: radio.x - 1, y: radio.y },
-    { x: radio.x + 1, y: radio.y },
-    { x: radio.x, y: radio.y + 1 },
-  ].filter((cell) => map.GAME_DIRS.some(({ dx, dy }) => {
-    const to = { x: cell.x + dx, y: cell.y + dy };
-    return map.isRadioCell(to.x, to.y) && map.isNearRadio(cell);
-  }));
+  /** Куда встать, чтобы дотянуться до радио. */
+  const radioSpot = { x: radio.x - 1, y: radio.y };
+  /** Кубик стоит под панелью замка — самый частый случай. */
+  const padUnder = { x: pad.x, y: pad.y };
+  /** Комната у выхода: панель видно, но трогать нельзя. */
+  const roomSpot = { x: pad.x - 1, y: pad.y };
 
-  /** Клетка туннеля, с которой достаётся панель замка. */
-  const padSpots = [];
-  for (let x = pad.x - 2; x <= pad.x + 2; x += 1) {
-    for (let y = pad.y - 2; y <= pad.y + 2; y += 1) {
-      if (!map.isNearLockPad({ x, y })) continue;
-      const touches = map.GAME_DIRS.some(
-        ({ dx, dy }) => x + dx === pad.x && y + dy === pad.y
-      );
-      if (touches) padSpots.push({ x, y });
-    }
-  }
+  check('клетка под панелью — туннель', map.isNearLockPad(padUnder), JSON.stringify(padUnder));
+  check('из комнаты панель не достать', !map.isNearLockPad(roomSpot), JSON.stringify(roomSpot));
 
-  check('у радио есть клетка, с которой его трогают', radioSpots.length > 0, JSON.stringify(radioSpots));
-  check('у панели замка есть клетка туннеля, с которой её трогают', padSpots.length > 0, JSON.stringify(padSpots));
-
-  /** Кадр с одним кубиком; возвращает его стрелки и нарисованные знаки. */
+  /** Кадр с одним кубиком; возвращает знаки, стрелки и нарисованные тексты. */
   function frame({ cell, isDm = false, playerId = 1, dim = 0, online = true }) {
     const actions = { moves: [], interacts: [] };
     const renderer = new GameRenderer({
@@ -151,6 +136,9 @@ try {
       onMove: (moveDir, cube) => actions.moves.push([moveDir, cube ?? null]),
       onInteract: (what, cube) => actions.interacts.push([what, cube]),
     });
+    // Полотно в тесте есть, но размер ему никто не сообщал: без этого знак
+    // считается уехавшим за кадр и не рисуется.
+    renderer.resize?.();
     renderer.setPlayers([
       {
         key: `p${playerId}`,
@@ -165,119 +153,152 @@ try {
     ]);
     let drawn = [];
     for (let i = 0; i < 120; i += 1) {
-      // Тексты считаем за один кадр, а не за все сто двадцать: иначе «?»
-      // накопится сто раз и сравнение с числом «?» на карте потеряет смысл.
+      // Тексты считаем за один кадр: иначе «?» накопится сто раз.
       texts = [];
       renderer.update?.(1 / 60, 1000 + i * 16);
       renderer.render(1000 + i * 0.016, 1000 + i * 16);
       drawn = texts;
     }
     texts = [];
-    return { renderer, actions, drawn, hits: renderer.arrowHits.filter((hit) => hit.playerId === playerId) };
+    return {
+      renderer,
+      actions,
+      drawn,
+      marks: renderer.furnitureMarks.filter((mark) => mark.playerId === playerId),
+      arrows: renderer.arrowHits.filter((hit) => hit.playerId === playerId),
+    };
   }
 
   /** Клик ровно по знаку: так же, как это делает игрок мышью. */
-  function click(renderer, hit) {
-    renderer.handlePointerDown({ clientX: hit.x, clientY: hit.y, preventDefault() {} });
+  function click(renderer, mark) {
+    renderer.handlePointerDown({ clientX: mark.x, clientY: mark.y, preventDefault() {} });
   }
 
-  const dirName = (dx, dy) => (dy === -1 ? 'n' : dy === 1 ? 's' : dx === 1 ? 'e' : 'w');
-  const dirOf = (from, to) => {
+  const dirName = (from, to) => {
     for (const { dir: name, dx, dy } of map.GAME_DIRS) {
       if (from.x + dx === to.x && from.y + dy === to.y) return name;
     }
     return null;
   };
 
-  /* --------------------------------------------------------------- радио */
+  /* ---------------------------------------------------------------- радио */
 
-  for (const spot of radioSpots.slice(0, 1)) {
-    const { renderer, actions, drawn, hits } = frame({ cell: spot });
-    const expected = dirOf(spot, radio);
-    const marks = hits.filter((hit) => hit.furniture === 'radio');
-    const plain = hits.filter((hit) => hit.dir === expected && !hit.furniture);
+  {
+    const { renderer, actions, drawn, marks, arrows } = frame({ cell: radioSpot });
+    const mark = marks.find((entry) => entry.what === 'radio');
+    const cellPx = renderer.cell * renderer.zoom;
+    // Знак стоит на корпусе радио — на динамике внизу слева, чтобы не закрывать
+    // шкалу и экранчик.
+    const centerX = renderer.screenX(radio.x) + cellPx * 0.27;
+    const centerY = renderer.screenY(radio.y) + cellPx * 0.76;
 
+    check('у радио есть «?»', Boolean(mark), JSON.stringify(marks));
     check(
-      `игрок у радио (${spot.x};${spot.y}): вместо стрелки «${expected}» — «?»`,
-      marks.length === 1 && marks[0].dir === expected && plain.length === 0,
-      hits.map((hit) => `${hit.dir}:${hit.furniture ?? '-'}`).join(' ')
+      'знак стоит на самом корпусе, а не на линии клеток',
+      mark && Math.abs(mark.x - centerX) < 1 && Math.abs(mark.y - centerY) < 1,
+      mark && `${mark.x.toFixed(1)};${mark.y.toFixed(1)} вместо ${centerX.toFixed(1)};${centerY.toFixed(1)}`
     );
-    const filled = drawn.filter((entry) => entry.call === 'fillText' && entry.text === '?');
-    check('«?» нарисован в кадре', filled.length > 0);
     check(
-      'нарисованных «?» ровно столько, сколько «?» у мебели',
-      filled.length === hits.filter((hit) => hit.furniture).length
+      'в сторону радио стрелки нет — только знак',
+      !arrows.some((hit) => hit.dir === dirName(radioSpot, radio)),
+      arrows.map((hit) => hit.dir).join(' ')
     );
-    check('у «?» поле клика больше, чем у стрелки', marks[0] && marks[0].radius > 20, marks[0]?.radius);
+    check(
+      '«?» нарисован в кадре, и ровно по числу знаков',
+      drawn.filter((entry) => entry.call === 'fillText' && entry.text === '?').length === marks.length,
+      drawn.filter((entry) => entry.text === '?').length
+    );
+    check('у знака крупное поле клика', mark && mark.radius >= 24, mark?.radius);
 
-    click(renderer, marks[0]);
+    click(renderer, mark);
     check('клик по «?» у радио открывает интерфейс', JSON.stringify(actions.interacts) === JSON.stringify([['radio', 1]]));
     check('…и не двигает кубик', actions.moves.length === 0, JSON.stringify(actions.moves));
 
-    // Стрелка в другую сторону по-прежнему шагает.
-    const arrow = hits.find((hit) => !hit.furniture && hit.dir !== expected);
+    const arrow = arrows.find((hit) => hit.dir !== dirName(radioSpot, radio));
     if (arrow) {
       click(renderer, arrow);
-      check('обычная стрелка там же всё ещё шагает', actions.moves.length === 1 && actions.moves[0][0] === arrow.dir);
+      check('обычная стрелка рядом по-прежнему шагает', actions.moves.length === 1 && actions.moves[0][0] === arrow.dir);
     }
   }
 
-  /* --------------------------------------------------------- панель замка */
+  /* ---------------------------------------------------------- панель замка */
 
-  for (const spot of padSpots.slice(0, 1)) {
-    const { renderer, actions, hits } = frame({ cell: spot, isDm: true });
-    const expected = dirOf(spot, pad);
-    const marks = hits.filter((hit) => hit.furniture === 'lock');
-    const plain = hits.filter((hit) => hit.dir === expected && !hit.furniture);
-
+  // Второй клетки туннеля (14;2) здесь нет намеренно: из неё панель уже вне
+  // света — её самой не видно, и подсказки тоже быть не должно.
+  for (const [label, spot] of [['стоит под панелью', padUnder]]) {
+    const { renderer, actions, marks } = frame({ cell: spot });
+    const mark = marks.find((entry) => entry.what === 'lock');
+    const rect = renderer.lockPadRect();
     check(
-      `мастер у панели (${spot.x};${spot.y}): вместо стрелки «${expected}» — «?»`,
-      marks.length === 1 && marks[0].dir === expected && plain.length === 0,
-      hits.map((hit) => `${hit.dir}:${hit.furniture ?? '-'}`).join(' ')
+      `игрок ${label} (${spot.x};${spot.y}): у пин-кода есть «?»`,
+      Boolean(mark),
+      JSON.stringify(marks)
+    );
+    check(
+      'знак висит на панели, а не под ногами',
+      mark &&
+        mark.x > rect.x &&
+        mark.x < rect.x + rect.w &&
+        mark.y > rect.y &&
+        mark.y < rect.y + rect.h,
+      mark && `${mark.x.toFixed(1)};${mark.y.toFixed(1)} при панели ${rect.x.toFixed(1)};${rect.y.toFixed(1)}`
     );
 
-    click(renderer, marks[0]);
-    check('клик мастера по «?» у панели открывает её за этого кубика', JSON.stringify(actions.interacts) === JSON.stringify([['lock', 1]]));
+    click(renderer, mark);
+    check(
+      'клик по «?» у пин-кода открывает панель',
+      JSON.stringify(actions.interacts) === JSON.stringify([['lock', 1]])
+    );
     check('…и не двигает кубик', actions.moves.length === 0, JSON.stringify(actions.moves));
+  }
 
-    // Мастер должен видеть «?» и у погасшего куба.
-    const dimFrame = frame({ cell: spot, isDm: true, dim: 1, online: false });
+  {
+    const { marks } = frame({ cell: roomSpot });
+    check('из комнаты у выхода «?» у пин-кода нет', !marks.some((entry) => entry.what === 'lock'), JSON.stringify(marks));
+  }
+
+  /* --------------------------------------------------------- мастер и «?» */
+
+  {
+    const { renderer, actions, marks } = frame({ cell: padUnder, isDm: true });
+    const mark = marks.find((entry) => entry.what === 'lock');
+    check('мастер видит «?» у панели', Boolean(mark));
+    click(renderer, mark);
     check(
-      'у погасшего куба мастер тоже видит «?»',
-      dimFrame.hits.some((hit) => hit.furniture === 'lock')
+      'клик мастера открывает панель за этого кубика',
+      JSON.stringify(actions.interacts) === JSON.stringify([['lock', 1]])
     );
-    dimFrame.renderer.handlePointerDown({
-      clientX: dimFrame.hits.find((hit) => hit.furniture === 'lock').x,
-      clientY: dimFrame.hits.find((hit) => hit.furniture === 'lock').y,
-      preventDefault() {},
-    });
+  }
+
+  {
+    // Погасший и офлайн куб: мастер всё равно должен видеть знак.
+    const { renderer, actions, marks } = frame({ cell: padUnder, isDm: true, dim: 1, online: false });
+    const mark = marks.find((entry) => entry.what === 'lock');
+    check('у погасшего куба мастер тоже видит «?»', Boolean(mark));
+    click(renderer, mark);
     check(
       'у погасшего куба «?» тоже открывает панель',
-      JSON.stringify(dimFrame.actions.interacts) === JSON.stringify([['lock', 1]])
+      JSON.stringify(actions.interacts) === JSON.stringify([['lock', 1]])
     );
   }
 
-  /* ---------------------------------------------- клавиатура и обычный шаг */
+  {
+    // Мастер стоит далеко: знаков у чужих кубов нет, если те не у мебели.
+    const { marks } = frame({ cell: { x: 4, y: 3 }, isDm: true });
+    check('в обычной комнате «?» нет', marks.length === 0, JSON.stringify(marks));
+  }
 
-  const keyboardSpot = radioSpots[0];
-  if (keyboardSpot) {
-    const { renderer, actions, hits } = frame({ cell: keyboardSpot });
-    const mark = hits.find((hit) => hit.furniture === 'radio');
-    renderer.press(mark.dir);
+  /* ------------------------------------------------------- радио: только «?» */
+
+  {
+    // У радио знак висит на корпусе — панель замка в это время далеко.
+    const { marks } = frame({ cell: radioSpot });
     check(
-      'клавиша в сторону «?» открывает радио, а не шагает',
-      JSON.stringify(actions.interacts) === JSON.stringify([['radio', 1]]) && actions.moves.length === 0
+      'у радио только один знак — радио',
+      marks.length === 1 && marks[0].what === 'radio',
+      JSON.stringify(marks)
     );
   }
-
-  // Обычная клетка без мебели: все четыре стрелки на месте, «?» нет вовсе.
-  const plainCell = { x: 4, y: 3 };
-  const plain = frame({ cell: plainCell });
-  check(
-    'в обычной комнате «?» нет',
-    plain.hits.every((hit) => !hit.furniture) &&
-      plain.drawn.filter((entry) => entry.text === '?').length === 0
-  );
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
