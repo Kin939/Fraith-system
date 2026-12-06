@@ -976,6 +976,22 @@ if (dm.ok && cDm) {
   const radioBusy = await c1again.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
   check('пока идёт передача, радио не трогают', radioBusy?.payload?.reason === 'busy', radioBusy?.payload);
 
+  // Мастер своего кубика не имеет: он называет, чей кубик действует. Так же
+  // работает кнопка взаимодействия у него в интерфейсе.
+  cDm.mark = cDm.log.length;
+  cDm.send({ type: 'radio-use', payload: { playerId: 2 } });
+  const dmFar = await cDm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('мастер за далёкий кубик радио не включает', dmFar?.payload?.reason === 'reach', dmFar?.payload);
+
+  cDm.mark = cDm.log.length;
+  cDm.send({ type: 'radio-use', payload: { playerId: 1 } });
+  const dmBusy = await cDm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check(
+    'мастер действует тем кубиком, который назвал',
+    dmBusy?.payload?.reason === 'busy',
+    dmBusy?.payload
+  );
+
   /* ----------------------------------------------------------- кодовый замок */
 
   const padCell = { x: 13, y: 2 };
@@ -1038,6 +1054,42 @@ if (dm.ok && cDm) {
   check(
     'после сброса дверь снова заперта',
     lastSnapshot(cDm)?.payload?.lock?.solved === false,
+    lastSnapshot(cDm)?.payload?.lock
+  );
+
+  /* ------------------------------------------- мастер за кубик у замка */
+
+  // Кубик 1 после сброса улетел на спавн: мастер за него замок не откроет.
+  cDm.mark = cDm.log.length;
+  cDm.send({ type: 'pin-open', payload: { playerId: 1 } });
+  const dmPinFar = await cDm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('мастер не открывает замок за далёкий кубик', dmPinFar?.payload?.reason === 'reach', dmPinFar?.payload);
+
+  // А за тот, что стоит у панели, — открывает, даже если игрок офлайн.
+  check('кубик 2 подведён к панели', await put(c2, 2, padCell));
+  cDm.mark = cDm.log.length;
+  cDm.send({ type: 'pin-open', payload: { playerId: 2 } });
+  const dmPinOpen = await cDm
+    .waitFor((m) => (m.type === 'players' ? m.payload.lock?.owner === 2 : false), 4000)
+    .catch(() => null);
+  check('мастер открывает матрицу за названный кубик', Boolean(dmPinOpen), dmPinOpen?.payload?.lock);
+
+  cDm.send({ type: 'pin-press', payload: { value: map.GAME_LOCK_CODE[0] } });
+  const dmPressed = await cDm
+    .waitFor((m) => (m.type === 'players' ? m.payload.lock?.entry?.length === 1 : false), 4000)
+    .catch(() => null);
+  check('мастер жмёт числа за игрока', dmPressed?.payload?.lock?.entry?.[0] === map.GAME_LOCK_CODE[0], dmPressed?.payload?.lock);
+
+  c3.mark = c3.log.length;
+  c3.send({ type: 'pin-press', payload: { value: map.GAME_LOCK_CODE[1] } });
+  const strangerPress = await c3.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('чужой кубик в матрицу не лезет', strangerPress?.payload?.reason === 'spectator', strangerPress?.payload);
+
+  cDm.send({ type: 'pin-close' });
+  await sleep(200);
+  check(
+    'мастер закрыл ввод за игрока',
+    lastSnapshot(cDm)?.payload?.lock?.owner === null,
     lastSnapshot(cDm)?.payload?.lock
   );
 
@@ -1335,6 +1387,23 @@ check(
 );
 check('на клетку радио не встать', !map.isWalkable(12, 0) && map.isRadioCell(12, 0));
 check(
+  'радио стоит на полу комнаты, а не в вырезе стены',
+  map.isFloorCell(12, 0) && map.isFloorCell(11, 0) && !map.isFloorCell(13, 0)
+);
+check(
+  'мебель не держит свет: клетка радио в поле зрения',
+  map.blocksVision(12, 0) === false && map.blocksVision(13, 1) === true
+);
+check(
+  'из второй комнаты видно клетку с радио',
+  map.visionFrom({ x: 11, y: 1 }, map.GAME_VISION_RADIUS, true, true).has('12:0')
+);
+check(
+  'поле зрения считается и из точки мира (смерть кубика)',
+  map.visionFromPoint({ x: 0.5, y: 2.5 }, map.GAME_VISION_RADIUS, false, false).has('0:2') &&
+    map.visionPolygonFromPoint({ x: 0.5, y: 2.5 }, map.GAME_VISION_RADIUS, false, false).length === 240
+);
+check(
   'рядом с радио — только соседние клетки',
   map.isNearRadio({ x: 11, y: 1 }) && !map.isNearRadio({ x: 9, y: 1 }) && !map.isNearRadio({ x: 12, y: 2 })
 );
@@ -1358,6 +1427,14 @@ check(
 check(
   'до белого шума от сущности — четыре клетки',
   map.GAME_ENTITY_TRIGGER_CELL.y - map.GAME_NOISE_CELL.y === 4
+);
+check(
+  'сущность висит по другую сторону моста',
+  map.GAME_ENTITY_CENTER.x > map.GAME_BRIDGE_X + 0.5 && map.GAME_ENTITY_CENTER.x < map.GAME_BRIDGE_X + 1
+);
+check(
+  'реплика печатается вдвое быстрее, а казнь идёт вдвое медленнее',
+  map.GAME_ENTITY_TYPE_MS === 46 && map.GAME_ENTITY_BEAM_MS === 520 && map.GAME_ENTITY_DEATH_SPEED === 2
 );
 check(
   'второй барьер стоит в центре своего порога',

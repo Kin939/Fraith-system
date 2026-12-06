@@ -345,18 +345,21 @@ export function useGameSocket(enabled: boolean) {
     socket.send(JSON.stringify({ type: 'tv-look', payload: { x, y } }));
   }, []);
 
-  /** Игрок включает радио: передача идёт сама и гаснет по времени. */
-  const sendRadioUse = useCallback(() => {
+  /**
+   * Взаимодействие с радио. Игрок действует своим кубиком, мастер — тем,
+   * который назвал (кубик стоит у радио, а игрок может быть и не в сети).
+   */
+  const sendRadioUse = useCallback((playerId?: GameCubeId) => {
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({ type: 'radio-use' }));
+    socket.send(JSON.stringify({ type: 'radio-use', payload: playerId ? { playerId } : undefined }));
   }, []);
 
-  /** Игрок открыл пин-код над вторым барьером. */
-  const sendPinOpen = useCallback(() => {
+  /** Игрок открыл пин-код над вторым барьером; мастер — за названный кубик. */
+  const sendPinOpen = useCallback((playerId?: GameCubeId) => {
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({ type: 'pin-open' }));
+    socket.send(JSON.stringify({ type: 'pin-open', payload: playerId ? { playerId } : undefined }));
   }, []);
 
   /** Нажатие числа в матрице: проверяет сервер, подсказок нет. */

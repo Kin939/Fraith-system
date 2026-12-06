@@ -11,7 +11,7 @@
  *
  *   y=-5                                            ▓  (белый шум)
  *   y=-4                                            │
- *   y=-3                                     ✷      │  (сущность в пустоте)
+ *   y=-3                                            │       ✷  (сущность в пустоте)
  *   y=-2                                            │
  *   y=-1                                            │
  *   y=0  ┌───┬───┬───┬───┬─▣─┐           ┌───┬───┬───┬─▤─┐           ┌───┬───┬───┐
@@ -115,10 +115,11 @@ export const GAME_NOISE_CELL: GameCell = { x: GAME_BRIDGE_X, y: -5 };
  */
 export const GAME_ENTITY_TRIGGER_CELL: GameCell = { x: GAME_BRIDGE_X, y: -1 };
 /**
- * Сущность — красный сгусток в пустоте слева от моста. Она не стоит на
- * клетке: висит между линиями сетки и чуть покачивается вверх-вниз.
+ * Сущность — красный сгусток в пустоте справа от моста (мастер просил увести
+ * её на противоположную сторону). Она не стоит на клетке: висит между линиями
+ * сетки и чуть покачивается вверх-вниз.
  */
-export const GAME_ENTITY_CENTER: GameTvPoint = { x: 16.02, y: -1.55 };
+export const GAME_ENTITY_CENTER: GameTvPoint = { x: 17.98, y: -1.55 };
 /** Амплитуда покачивания: в пределах одной клетки, как просил мастер. */
 export const GAME_ENTITY_BOB = 0.34;
 /** Период покачивания, мс. Медленно — это висит, а не дёргается. */
@@ -134,12 +135,25 @@ export const GAME_ENTITY_TEXTS = [
   '(бесполезно)',
   '(БЕСПОЛЕЗНО)',
 ] as const;
-/** Печать сущности: медленнее телевизора и грубее — по букве в 92 мс. */
-export const GAME_ENTITY_TYPE_MS = 92;
+/**
+ * Печать сущности: вдвое быстрее прежнего (по букве в 46 мс) — мастер просил,
+ * чтобы текст успевал появиться раньше, чем начнётся казнь.
+ */
+export const GAME_ENTITY_TYPE_MS = 46;
 /** Сколько реплика висит после того, как допечаталась, мс. */
 export const GAME_ENTITY_HOLD_MS = 7_000;
-/** Сколько летит луч из глаза: за это время кубик вспыхивает и рассыпается. */
-export const GAME_ENTITY_BEAM_MS = 260;
+/**
+ * Сколько летит луч из глаза. Мастер просил замедлить казнь вдвое: луч
+ * растягивается на полсекунды, и только потом кубик вспыхивает.
+ */
+export const GAME_ENTITY_BEAM_MS = 520;
+/** Пауза между последней буквой и выстрелом: даёт дочитать реплику. */
+export const GAME_ENTITY_KILL_DELAY_MS = 520;
+/**
+ * Во сколько раз медленнее идёт казнь сущности, чем смерть о барьер или
+ * разряд мастера: всё, что после луча, тянется вдвое дольше.
+ */
+export const GAME_ENTITY_DEATH_SPEED = 2;
 
 /**
  * Кодовый замок: код из десяти чисел, которые вводятся строго по порядку.
@@ -229,6 +243,24 @@ export function isNoiseCell(x: number, y: number): boolean {
 /** Клетка радио: мебель, а не пол. */
 export function isRadioCell(x: number, y: number): boolean {
   return x === GAME_RADIO_CELL.x && y === GAME_RADIO_CELL.y;
+}
+
+/**
+ * Клетки пола: по ним можно ходить, или на них стоит мебель. Радио — часть
+ * второй комнаты: пол под ним есть, стены её не обходят, и в комнате нет
+ * вырезанного угла.
+ */
+export function isFloorCell(x: number, y: number): boolean {
+  return isWalkable(x, y) || isRadioCell(x, y);
+}
+
+/**
+ * Держит ли клетка свет. Мебель свет не держит: радио стоит в комнате, и луч
+ * проходит сквозь него, иначе клетка выпадала бы из поля зрения и её угол
+ * оставался бы чёрным при полностью освещённой комнате.
+ */
+export function blocksVision(x: number, y: number): boolean {
+  return !isWalkable(x, y) && !isRadioCell(x, y);
 }
 
 /** Проходимые клетки: комнаты, оба коридора и мост — всё, кроме мебели. */
@@ -593,7 +625,7 @@ function castRay(
     const x = from.x + dx * distance;
     const y = from.y + dy * distance;
     if (distance > radius) break;
-    if (!isWalkable(Math.floor(x), Math.floor(y))) break;
+    if (blocksVision(Math.floor(x), Math.floor(y))) break;
     // Плоскости барьеров: свет их не проходит, пока ворота закрыты.
     if (!gateOpen && (last.x < GAME_BARRIER_X) !== (x < GAME_BARRIER_X)) break;
     if (!lockOpen && (last.x < GAME_LOCK_BARRIER_X) !== (x < GAME_LOCK_BARRIER_X)) break;
@@ -615,6 +647,20 @@ export function visionPolygonFrom(
 ): Array<{ x: number; y: number }> {
   const origin = cellCenter(cell);
   if (!isWalkable(cell.x, cell.y)) return [origin];
+  return visionPolygonFromPoint(origin, radius, gateOpen, lockOpen);
+}
+
+/**
+ * То же, но из произвольной точки мира: после смерти кубик лежит не в клетке,
+ * а там, где его настигли, — и свет должен остаться вокруг него, а не вокруг
+ * пустого пола.
+ */
+export function visionPolygonFromPoint(
+  origin: { x: number; y: number },
+  radius = GAME_VISION_RADIUS,
+  gateOpen = false,
+  lockOpen = false
+): Array<{ x: number; y: number }> {
   const points: Array<{ x: number; y: number }> = [];
   const rays = 240;
   for (let i = 0; i < rays; i += 1) {
@@ -641,7 +687,7 @@ function hasLineOfSight(
     const t = i / steps;
     const x = from.x + (to.x - from.x) * t;
     const y = from.y + (to.y - from.y) * t;
-    if (!isWalkable(Math.floor(x), Math.floor(y))) return false;
+    if (blocksVision(Math.floor(x), Math.floor(y))) return false;
     if (!gateOpen && (prevX < GAME_BARRIER_X) !== (x < GAME_BARRIER_X)) return false;
     if (!lockOpen && (prevX < GAME_LOCK_BARRIER_X) !== (x < GAME_LOCK_BARRIER_X)) return false;
     prevX = x;
@@ -660,17 +706,28 @@ export function visionFrom(
   gateOpen = false,
   lockOpen = false
 ): Set<string> {
-  const seen = new Set<string>();
   if (!isWalkable(cell.x, cell.y)) {
+    const seen = new Set<string>();
     seen.add(gameCellKey(cell.x, cell.y));
     return seen;
   }
+  return visionFromPoint(cellCenter(cell), radius, gateOpen, lockOpen);
+}
 
-  const origin = cellCenter(cell);
+/** Поле зрения из точки мира — так оно считается и для погибшего кубика. */
+export function visionFromPoint(
+  origin: { x: number; y: number },
+  radius = GAME_VISION_RADIUS,
+  gateOpen = false,
+  lockOpen = false
+): Set<string> {
+  const seen = new Set<string>();
+  const cellX = Math.floor(origin.x);
+  const cellY = Math.floor(origin.y);
   const reach = Math.ceil(radius);
-  for (let y = cell.y - reach; y <= cell.y + reach; y += 1) {
-    for (let x = cell.x - reach; x <= cell.x + reach; x += 1) {
-      if (!isWalkable(x, y)) continue;
+  for (let y = cellY - reach; y <= cellY + reach; y += 1) {
+    for (let x = cellX - reach; x <= cellX + reach; x += 1) {
+      if (blocksVision(x, y)) continue;
       const target = cellCenter({ x, y });
       if (Math.hypot(target.x - origin.x, target.y - origin.y) > radius) continue;
       if (!hasLineOfSight(origin, target, gateOpen, lockOpen)) continue;
