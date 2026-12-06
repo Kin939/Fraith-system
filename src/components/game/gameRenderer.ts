@@ -2656,8 +2656,14 @@ export class GameRenderer {
       const bornAt = message.startedAt + lineStarts[index] * GAME_TV_TYPE_MS;
       const fly = clamp01((serverNow - bornAt) / TV_LINE_FLY_MS);
       const ease = 1 - Math.pow(1 - fly, 3);
-      const tilt =
-        Math.sin(message.id * 1.7 + index * 2.3) * TV_LINE_TILT_MAX * (1.25 - 0.25 * ease);
+      // Наклон у каждой строки свой, но не такой, чтобы конец строки залезал
+      // на соседнюю: длинная строка наклоняется меньше короткой.
+      const tiltLimit = Math.atan((lineHeight * 0.34) / Math.max(1, line.width));
+      const tilt = clamp(
+        Math.sin(message.id * 1.7 + index * 2.3) * TV_LINE_TILT_MAX * (1.25 - 0.25 * ease),
+        -tiltLimit,
+        tiltLimit
+      );
       const slide = (1 - ease) * Math.min(lineHeight, size * 1.9);
 
       ctx.save();

@@ -505,9 +505,13 @@ if (cDm) {
     dmSync.payload.tv?.phase
   );
   check(
-    'игрок в первой комнате телевизора не видит',
-    sync1.payload.tv === null && sync2.payload.tv === null,
-    [sync1.payload.tv, sync2.payload.tv]
+    'телевизор приходит и игрокам первой комнаты — туман его не прячет',
+    sync1.payload.tv !== null &&
+      sync2.payload.tv !== null &&
+      typeof sync1.payload.tv?.at?.x === 'number' &&
+      typeof sync1.payload.tv?.at?.y === 'number' &&
+      ['off', 'waking', 'on', 'sleeping'].includes(sync1.payload.tv?.phase),
+    [sync1.payload.tv?.phase, sync1.payload.tv?.at]
   );
   check(
     'взгляд глаз в пределах нормированного вектора',
@@ -545,10 +549,14 @@ if (cDm) {
   check('пробуждение длится меньше секунды', map.GAME_TV_WAKE_MS <= 1000);
 
   check(
-    'телевизор висит над комнатой B, вне сетки',
-    map.canSeeTvFrom({ x: 10, y: 1 }) === true &&
-      map.canSeeTvFrom({ x: 2, y: 2 }) === false &&
-      map.canSeeTvFrom(map.GAME_GATE_CELL) === false
+    'по умолчанию корпус висит над комнатой B, вне сетки',
+    map.isRoomBCell(10, 1) === true &&
+      map.isRoomBCell(2, 2) === false &&
+      map.isRoomBCell(map.GAME_GATE_CELL.x, map.GAME_GATE_CELL.y) === false &&
+      map.GAME_TV_CENTER.y < 0 &&
+      map.GAME_TV_CENTER.x >= map.GAME_ROOM_B_X &&
+      map.GAME_TV_CENTER.x <= map.GAME_ROOM_B_X + map.GAME_ROOM_SIZE,
+    map.GAME_TV_CENTER
   );
 
   // Взгляд: мастер ведёт глаза, сервер рассылает его зрителям.
@@ -677,12 +685,18 @@ if (cDm) {
   );
   check('сообщение говорит голосом текущей эмоции', tvSay?.payload?.emotion === 'angry', tvSay?.payload?.emotion);
 
-  // Голос проходит сквозь стены: в первой комнате экрана нет, а писк слышен.
-  const voice = await c1again.waitFor((m) => m.type === 'tv-voice', 4000).catch(() => null);
-  check('голос телевизора слышен из другой комнаты', voice?.payload?.chars === said.length, voice?.payload);
+  // Текст получают все: игрок в первой комнате видит и морду, и сообщение.
+  const crossRoom = await c1again
+    .waitFor((m) => m.type === 'tv-say' && m.payload.chars === said.length, 4000)
+    .catch(() => null);
   check(
-    'а текст и морду из другой комнаты не видно',
-    c1again.log.every((m) => m.type !== 'tv-say')
+    'сообщение телевизора видят и из первой комнаты',
+    crossRoom !== null && crossRoom.payload.runs?.length > 0,
+    crossRoom?.payload?.runs
+  );
+  check(
+    'отдельного «голоса сквозь стены» больше нет',
+    c1again.log.every((m) => m.type !== 'tv-voice')
   );
 
   // Новое сообщение сразу перебивает предыдущее.
