@@ -740,12 +740,29 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
    * Так мастер может включить радио или открыть замок за кубик, даже если
    * игрок сейчас не в сети: кнопка у мастера всё равно есть.
    */
-  private actorCube(attachment: GameAttachment, requested: unknown): GameCubeId | null {
+  private actorCube(
+    attachment: GameAttachment,
+    requested: unknown,
+    near?: (cell: GameCell) => boolean
+  ): GameCubeId | null {
     if (attachment.role === 'dm') {
       const id = Number(requested);
-      return id === 1 || id === 2 || id === 3 ? (id as GameCubeId) : null;
+      if (id === 1 || id === 2 || id === 3) return id as GameCubeId;
+      // Мастер не назвал кубик (потерял выбор, кликнул по мебели на карте) —
+      // действуем за того, кто уже стоит у этой мебели.
+      return near ? this.cubeNear(near) : null;
     }
     return (attachment.playerId ?? null) as GameCubeId | null;
+  }
+
+  /** Первый кубик, который стоит там, где нужно: за него мастер и действует. */
+  private cubeNear(predicate: (cell: GameCell) => boolean): GameCubeId | null {
+    for (const id of [1, 2, 3] as GameCubeId[]) {
+      const me = this.players[id];
+      if (!me) continue;
+      if (predicate({ x: me.x, y: me.y })) return id;
+    }
+    return null;
   }
 
   /**
@@ -758,7 +775,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     attachment: GameAttachment,
     requested: unknown
   ): Promise<void> {
-    const playerId = this.actorCube(attachment, requested);
+    const playerId = this.actorCube(attachment, requested, isNearRadio);
     if (!playerId) {
       this.deny(ws, 'spectator');
       return;
@@ -795,7 +812,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     attachment: GameAttachment,
     requested: unknown
   ): Promise<void> {
-    const playerId = this.actorCube(attachment, requested);
+    const playerId = this.actorCube(attachment, requested, isNearLockPad);
     if (!playerId) {
       this.deny(ws, 'spectator');
       return;
