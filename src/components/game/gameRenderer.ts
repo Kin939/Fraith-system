@@ -8,6 +8,7 @@ import {
   GAME_ENTITY_BOB,
   GAME_ENTITY_BOB_MS,
   GAME_ENTITY_CENTER,
+  GAME_ENTITY_DEATH_SPEED,
   GAME_ENTITY_TRIGGER_CELL,
   GAME_ENTITY_TYPE_MS,
   GAME_GATE_CELL,
@@ -37,16 +38,20 @@ import {
   evaluateStep,
   evaluateTeleport,
   gameCellKey,
+  isBridgeCell,
   isCorridorCell,
+  isFloorCell,
   isGateOpen,
   isLockCorridorCell,
-  isWalkable,
+  isRoomCCell,
   makeOccupancyCheck,
   plateAt,
   readyProgress,
   tvPointAt,
   visionFrom,
+  visionFromPoint,
   visionPolygonFrom,
+  visionPolygonFromPoint,
   type GameCell,
   type GameCubeId,
   type GameDir,
@@ -212,9 +217,13 @@ interface DeathAnim extends CometPath {
   key: string;
   /**
    * `barrier` — кубик въезжает в стекло; `lightning` — мастер убил его
-   * разрядом на месте, и кубик стоит, пока в него бьёт ток.
+   * разрядом на месте, и кубик стоит, пока в него бьёт ток; `laser` — сжёг
+   * глаз сущности: кубик стоит, пока в него летит луч из глаза (никаких
+   * молний сверху), и вся сцена идёт вдвое медленнее.
    */
-  kind: 'barrier' | 'lightning';
+  kind: 'barrier' | 'lightning' | 'laser';
+  /** Множитель длительности: у лазера — вдвое медленнее барьера. */
+  speed: number;
   /** Последний «такт» искр вдоль полёта — чтобы не сыпать по каждой кадре. */
   sparkSlice?: number;
   /** Когда начался такт (performance.now). */
@@ -276,8 +285,14 @@ const LIGHTNING_MS = 460;
  * Момент, когда кубик исчезает: у барьера он доезжает до стекла за
  * `DEATH_ENTER_MS`, у разряда — вспыхивает раньше, как только бьёт ток.
  */
-const deathBurstAt = (death: { kind: 'barrier' | 'lightning' }): number =>
-  death.kind === 'lightning' ? LIGHTNING_MS * 0.45 : DEATH_ENTER_MS;
+const deathBurstAt = (death: { kind: 'barrier' | 'lightning' | 'laser' }): number => {
+  if (death.kind === 'lightning') return LIGHTNING_MS * 0.45;
+  // Луч идёт от глаза к кубику: вспышка ровно тогда, когда он дополз.
+  if (death.kind === 'laser') return GAME_ENTITY_BEAM_MS * 0.55;
+  return DEATH_ENTER_MS;
+};
+/** Длительность смерти со всеми её тактами: у лазера всё вдвое медленнее. */
+const deathTotal = (death: { speed?: number }): number => DEATH_TOTAL_MS * (death.speed ?? 1);
 /** Надпись печатается по букве: шаг между буквами. */
 const DEATH_TYPE_MS = 46;
 /** Две строки: в пустоте над коридором помещается только узкий столбец. */
@@ -592,7 +607,7 @@ export class GameRenderer {
 
       // Пока идёт анимация смерти, позицию куба ведёт она сама.
       const death = this.deaths.get(player.key);
-      if (death && performance.now() - death.startedAt < DEATH_TOTAL_MS) continue;
+      if (death && performance.now() - death.startedAt < deathTotal(death)) continue;
 
       // Телепорт (возрождение): не тащим куб через полкарты.
       if (Math.hypot(target.x - existing.x, target.y - existing.y) > 1.6) {
@@ -723,22 +738,38 @@ export class GameRenderer {
     // Открытые ворота открывают и обзор: видно узкий проход, а за ним коридор.
     const gate = this.gateOpen;
     const lock = Boolean(this.lock?.solved);
-    const key =
-      this.isDm || !me
-        ? 'dm'
-        : `${me.playerId}:${me.cell.x}:${me.cell.y}:${gate ? 1 : 0}:${lock ? 1 : 0}`;
-    if (key === this.fogKey) return;
-    this.fogKey = key;
-
-    if (this.isDm || !me) {
-      this.visibleCells = new Set();
-      this.visionPolygon = [];
+    if (this.isDm) {
+      if (this.fogKey !== 'dm') {
+        this.fogKey = 'dm';
+        this.visibleCells = new Set();
+        this.visionPolygon = [];
+      }
       return;
     }
+    const key = me ? `${me.playerId}:${me.cell.x}:${me.cell.y}:${gate ? 1 : 0}:${lock ? 1 : 0}` : '';
+    // Своего кубика в снапшоте ещё нет (первый кадр, переподключение): зрение
+    // не сбрасываем — иначе туман гаснет целиком и на кадр открывает всю карту.
+    if (!me) return;
 
-    this.visibleCells = visionFrom(me.cell, GAME_VISION_RADIUS, gate, lock);
-    this.visionPolygon = visionPolygonFrom(me.cell, GAME_VISION_RADIUS, gate, lock);
-    this.visionCenter = { x: me.cell.x + 0.5, y: me.cell.y + 0.5 };
+    // Кубик погиб — свет остаётся там, где его настигли: без этого экран
+    // чернел целиком и кометы из чёрной комнаты не было видно.
+    const death = this.selfDeath();
+    const deathKey = death
+      ? `d:${death.key}:${death.at.x.toFixed(2)}:${death.at.y.toFixed(2)}:${gate ? 1 : 0}:${lock ? 1 : 0}`
+      : '';
+    const nextKey = deathKey || key;
+    if (nextKey === this.fogKey) return;
+    this.fogKey = nextKey;
+
+    if (death) {
+      this.visibleCells = visionFromPoint(death.at, GAME_VISION_RADIUS, gate, lock);
+      this.visionPolygon = visionPolygonFromPoint(death.at, GAME_VISION_RADIUS, gate, lock);
+      this.visionCenter = { x: death.at.x, y: death.at.y };
+    } else {
+      this.visibleCells = visionFrom(me.cell, GAME_VISION_RADIUS, gate, lock);
+      this.visionPolygon = visionPolygonFrom(me.cell, GAME_VISION_RADIUS, gate, lock);
+      this.visionCenter = { x: me.cell.x + 0.5, y: me.cell.y + 0.5 };
+    }
     let grown = false;
     for (const cell of this.visibleCells) {
       if (!this.exploredCells.has(cell)) {
@@ -807,7 +838,9 @@ export class GameRenderer {
    */
   private drawFog(): void {
     if (this.isDm || this.selfPlayerId === null) return;
-    if (this.visibleCells.size === 0 && this.exploredCells.size === 0) return;
+    // Никаких «нечего рисовать — пропустим кадр»: раньше туман исчезал на
+    // первом кадре (и при переподключении), и карта на миг открывалась целиком.
+    // Маска рисуется всегда: нет света — значит темнота.
 
     const scale = 0.25;
     const fw = Math.max(8, Math.round(this.width * scale));
@@ -822,7 +855,11 @@ export class GameRenderer {
     const px = (this.cell * this.zoom) / 4;
     const camX = Math.round(this.camera.x * px * 4) / 4;
     const camY = Math.round(this.camera.y * px * 4) / 4;
-    const signature = `${fw}x${fh}|${camX}|${camY}|${this.zoom.toFixed(3)}|${this.fogKey}|${this.exploredCells.size}|${this.gateOpen ? 1 : 0}|${this.lock?.solved ? 1 : 0}|${this.dpr}`;
+    // Смерть своего кубика светит сквозь туман: пока идёт её анимация, подпись
+    // меняется вместе с фазой, иначе свет «застыл» бы на первом кадре.
+    const deathLight = this.selfDeath();
+    const deathPhase = deathLight ? Math.round((performance.now() - deathLight.startedAt) / 40) : -1;
+    const signature = `${fw}x${fh}|${camX}|${camY}|${this.zoom.toFixed(3)}|${this.fogKey}|${this.exploredCells.size}|${this.gateOpen ? 1 : 0}|${this.lock?.solved ? 1 : 0}|${this.dpr}|${deathPhase}`;
     if (!this.fogLayerCanvas) this.fogLayerCanvas = document.createElement('canvas');
     const layer = this.fogLayerCanvas;
     const compose = signature !== this.fogSignature || layer.width === 0;
@@ -880,6 +917,10 @@ export class GameRenderer {
       fctx.restore();
     }
 
+    // Свет смерти: пока свой кубик рассыпается и летит кометой, вокруг точки
+    // смерти и точки возрождения туман расступается — иначе комету не видно.
+    this.punchDeathLights(fctx, scale);
+
     // Размытие доводит маску до «сферы»: углов клеток не видно вовсе. Считаем
     // его на половинном слое (вчетверо меньше пикселей), а не на полном кадре:
     // радиус тоже вдвое меньше, поэтому мягкость та же.
@@ -907,6 +948,53 @@ export class GameRenderer {
     ctx.imageSmoothingQuality = 'medium';
     ctx.drawImage(layer, 0, 0, this.width, this.height);
     ctx.restore();
+  }
+
+  /** Смерть своего кубика, пока идёт её анимация (null — её нет). */
+  private selfDeath(): DeathAnim | null {
+    if (this.selfPlayerId === null) return null;
+    const death = this.deaths.get(cubeKeyOf(this.selfPlayerId));
+    if (!death) return null;
+    const t = performance.now() - death.startedAt;
+    return t >= 0 && t <= deathTotal(death) + COMET_ABSORB_MS ? death : null;
+  }
+
+  /**
+   * Свет смерти: два пятна в маске тумана — там, где кубик погиб, и там, где
+   * он встанет снова. Комета летит между ними, и раньше половина пути шла по
+   * сплошной черноте.
+   */
+  private punchDeathLights(fctx: CanvasRenderingContext2D, scale: number): void {
+    const death = this.selfDeath();
+    if (!death) return;
+    const t = performance.now() - death.startedAt;
+    const total = deathTotal(death) + COMET_ABSORB_MS;
+    // Свет не вспыхивает и не гаснет рывком: вход за 200 мс, выход к концу.
+    const strength = Math.min(1, t / 200) * clamp01((total - t) / 700);
+    if (strength <= 0.01) return;
+
+    const spot = (x: number, y: number, radiusCells: number, power: number) => {
+      const px = this.screenX(x) * scale;
+      const py = this.screenY(y) * scale;
+      const radius = Math.max(2, radiusCells * this.cell * this.zoom * scale);
+      const light = fctx.createRadialGradient(px, py, 0, px, py, radius);
+      light.addColorStop(0, `rgba(0, 0, 0, ${power})`);
+      light.addColorStop(0.55, `rgba(0, 0, 0, ${power * 0.82})`);
+      light.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      fctx.fillStyle = light;
+      fctx.beginPath();
+      fctx.arc(px, py, radius, 0, Math.PI * 2);
+      fctx.fill();
+    };
+
+    fctx.save();
+    fctx.globalCompositeOperation = 'destination-out';
+    // Вокруг самой смерти свет уже стоит полем зрения (см. updateFog); здесь
+    // остаётся точка возрождения — она проявляется к началу полёта кометы,
+    // чтобы прилёт было видно, а не только вылет.
+    const cometStart = (DEATH_ENTER_MS + DEATH_GAP_MS) * (death.speed ?? 1);
+    if (t > cometStart - 200) spot(death.respawn.x, death.respawn.y, 3.2, strength);
+    fctx.restore();
   }
 
   /** 1 — клетку видно сейчас, 0.22 — видели раньше, 0 — не видели никогда. */
@@ -1039,12 +1127,14 @@ export class GameRenderer {
     const key = cubeKeyOf(payload.playerId);
     const view = this.views.get(key);
     const now = performance.now();
-    // У глаза и у белого шума такт тот же, что у разряда мастера: кубик
-    // вспыхивает там, где стоит. Меняются только цвета и причина.
-    const kind: 'barrier' | 'lightning' =
-      payload.kind === 'lightning' || payload.kind === 'eye' || payload.kind === 'noise'
-        ? 'lightning'
-        : 'barrier';
+    // Глаз сущности убивает лучом: кубик стоит, пока в него летит лазер, — и
+    // никакой молнии сверху. У белого шума такт тот же, что у разряда мастера.
+    let kind: 'barrier' | 'lightning' | 'laser';
+    if (payload.kind === 'eye') kind = 'laser';
+    else if (payload.kind === 'lightning' || payload.kind === 'noise') kind = 'lightning';
+    else kind = 'barrier';
+    // Казнь сущности тянется вдвое дольше: луч, вспышка и полёт кометы.
+    const speed = kind === 'laser' ? GAME_ENTITY_DEATH_SPEED : 1;
     const tint =
       payload.kind === 'eye' ? '#ff4d4d' : payload.kind === 'noise' ? '#e9f4ff' : payload.color;
 
@@ -1059,10 +1149,10 @@ export class GameRenderer {
     const strikeAt = { x: payload.at.x, y: payload.at.y };
     const approach = { x: strikeAt.x - 1, y: strikeAt.y };
     let from: { x: number; y: number };
-    if (kind === 'lightning') {
-      // Разряд бьёт в кубик на его клетке — он не едет никуда до вспышки.
+    if (kind === 'lightning' || kind === 'laser') {
+      // Разряд и луч бьют в кубик на его клетке — он не едет никуда до вспышки.
       from = strikeAt;
-    } else if (previous && now - previous.startedAt < DEATH_TOTAL_MS) {
+    } else if (previous && now - previous.startedAt < deathTotal(previous)) {
       from = { x: previous.at.x, y: previous.at.y };
     } else if (view && Math.hypot(view.x - strikeAt.x, view.y - strikeAt.y) <= 1.6) {
       from = { x: view.x, y: view.y };
@@ -1079,6 +1169,7 @@ export class GameRenderer {
       respawn: cellCenter(payload.respawn),
       tilt: (Math.random() < 0.5 ? -1 : 1) * (0.06 + Math.random() * 0.13),
       kind,
+      speed,
       burst: false,
       landed: false,
     });
@@ -1715,7 +1806,7 @@ export class GameRenderer {
       view.dim += (away - view.dim) * (1 - Math.pow(0.0009, dt));
 
       const death = this.deaths.get(view.key);
-      if (death && now - death.startedAt < DEATH_TOTAL_MS) {
+      if (death && now - death.startedAt < deathTotal(death)) {
         this.applyDeathPosition(view, death, now);
         continue;
       }
@@ -1810,6 +1901,12 @@ export class GameRenderer {
     const elapsed = this.serverNow() - message.startedAt;
     if (elapsed <= 0) return;
     const typed = Math.min(message.text.length, Math.floor(elapsed / GAME_ENTITY_TYPE_MS));
+    // Голос слышно только там, где видно саму реплику: из второй комнаты за
+    // стенами не должно быть ни букв, ни писка.
+    if (!this.entityVisible()) {
+      this.entityBeeped.count = typed;
+      return;
+    }
     if (typed > this.entityBeeped.count) {
       // Если кадры пропущены, не выстреливаем очередью: три звука за кадр максимум.
       const from = Math.max(this.entityBeeped.count, typed - 3);
@@ -1898,8 +1995,8 @@ export class GameRenderer {
   /** Первый такт: куб с ускорением въезжает в плоскость барьера. */
   private applyDeathPosition(view: PlayerView, death: DeathAnim, now: number): void {
     const t = now - death.startedAt;
-    if (death.kind === 'lightning') {
-      // Разряд держит кубик на месте: он вспыхивает там, где стоял.
+    if (death.kind === 'lightning' || death.kind === 'laser') {
+      // Разряд и луч держат кубик на месте: он вспыхивает там, где стоял.
       view.x = death.at.x;
       view.y = death.at.y;
       return;
@@ -1920,12 +2017,13 @@ export class GameRenderer {
       const t = now - death.startedAt;
 
       // Искры вдоль полёта кометы — по одному «такту» каждые 55 мс.
-      const cometStart = DEATH_ENTER_MS + DEATH_GAP_MS;
-      if (t > cometStart && t < DEATH_TOTAL_MS) {
-        const slice = Math.floor((t - cometStart) / 55);
+      const total = deathTotal(death);
+      const cometStart = (DEATH_ENTER_MS + DEATH_GAP_MS) * (death.speed ?? 1);
+      if (t > cometStart && t < total) {
+        const slice = Math.floor((t - cometStart) / (55 * (death.speed ?? 1)));
         if (slice > (death.sparkSlice ?? -1)) {
           death.sparkSlice = slice;
-          const raw = clamp01((t - cometStart) / DEATH_COMET_MS);
+          const raw = clamp01((t - cometStart) / (DEATH_COMET_MS * (death.speed ?? 1)));
           const point = this.cometPoint(death, 1 - Math.pow(1 - raw, 1.7));
           spawnSparks(this.sparks, {
             x: point.x,
@@ -1964,6 +2062,29 @@ export class GameRenderer {
           });
           this.addBurst(death.at.x, death.at.y, death.color, this.cell * 1.1, 380, 0.8);
           this.addShake(2.4, 1, 0);
+        } else if (death.kind === 'laser') {
+          // Луч из глаза: вспышка в точке попадания и искры, летящие от глаза
+          // к кубику, — сила бьёт сбоку, а не сверху.
+          const eye = this.entityCenter();
+          this.barrierTouchedAt = 0;
+          this.spawnShards(death.at, death.color, 0.5);
+          const angle = Math.atan2(death.at.y - eye.y, death.at.x - eye.x);
+          spawnSparks(this.sparks, {
+            x: death.at.x,
+            y: death.at.y,
+            color: death.color,
+            count: 34,
+            speed: 5.4,
+            life: 0.72,
+            size: 0.046,
+            seed: death.at.x * 31 + death.at.y * 7,
+            angle,
+            spread: Math.PI * 0.7,
+            gravity: 0.9,
+          });
+          this.addBurst(death.at.x, death.at.y, death.color, this.cell * 0.95, 620, 0.75);
+          this.exposure = Math.max(this.exposure, 0.5);
+          this.addShake(3.4, 1, 0.4);
         } else {
           // Разряд: вспышка кадра, столб искр вверх, свет и толчок по вертикали.
           this.barrierTouchedAt = 0;
@@ -1987,7 +2108,7 @@ export class GameRenderer {
         }
       }
 
-      if (!death.landed && t >= DEATH_TOTAL_MS) {
+      if (!death.landed && t >= deathTotal(death)) {
         death.landed = true;
         // Прилёт: пыль у спавна и короткий свет — куб «встаёт» из света.
         spawnSparks(this.sparks, {
@@ -2015,7 +2136,7 @@ export class GameRenderer {
         }
       }
 
-      if (t >= DEATH_TEXT_MS + 160) this.deaths.delete(death.key);
+      if (t >= Math.max(DEATH_TEXT_MS, total) + 160) this.deaths.delete(death.key);
     }
   }
 
@@ -2083,6 +2204,7 @@ export class GameRenderer {
     // Сущность висит в пустоте над мостом: она светится и потому видна поверх
     // тумана — как и её реплика.
     this.drawEntity(time, nowMs);
+    this.drawLaserDeath(nowMs);
     this.drawEntityText(nowMs);
   }
 
@@ -2096,7 +2218,9 @@ export class GameRenderer {
     // Мир начинается выше нуля: мост и белый шум живут в отрицательных y.
     for (let y = Math.floor(GAME_WORLD.minY); y < GAME_WORLD.maxY; y += 1) {
       for (let x = GAME_WORLD.minX; x < GAME_WORLD.maxX; x += 1) {
-        if (!isWalkable(x, y)) continue;
+        // Радио стоит на полу второй комнаты: под ним тоже пол, иначе в стене
+        // комнаты появлялся вырез, а само радио висело в пустоте.
+        if (!isFloorCell(x, y)) continue;
         const alpha = this.cellAlpha(x, y);
         if (alpha <= 0) continue;
         const sx = this.screenX(x);
@@ -2177,25 +2301,25 @@ export class GameRenderer {
 
     // Ребро между двумя клетками видно так же хорошо, как лучшая из них:
     // берём максимум, чтобы память тумана не «съедала» границу комнаты.
-    const alphaAt = (cx: number, cy: number): number => (isWalkable(cx, cy) ? this.cellAlpha(cx, cy) : 0);
+    const alphaAt = (cx: number, cy: number): number => (isFloorCell(cx, cy) ? this.cellAlpha(cx, cy) : 0);
 
     // Верхняя граница мира отрицательная (над комнатой B висит телевизор),
     // поэтому стартуем с целой клетки: иначе сетка съезжает на полклетки.
     for (let y = Math.floor(GAME_WORLD.minY); y < GAME_WORLD.maxY; y += 1) {
       for (let x = GAME_WORLD.minX; x < GAME_WORLD.maxX; x += 1) {
-        if (!isWalkable(x, y)) continue;
+        if (!isFloorCell(x, y)) continue;
         const own = alphaAt(x, y);
         if (own <= 0) continue;
 
         // Внутренние (тонкие) рёбра рисуем один раз — с востока и с юга.
-        if (isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, false, Math.max(own, alphaAt(x + 1, y)));
-        if (isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, false, Math.max(own, alphaAt(x, y + 1)));
+        if (isFloorCell(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, false, Math.max(own, alphaAt(x + 1, y)));
+        if (isFloorCell(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, false, Math.max(own, alphaAt(x, y + 1)));
 
         // Внешние (жирные) рёбра — там, где пространство заканчивается.
-        if (!isWalkable(x - 1, y)) drawEdge(x, y, x, y + 1, true, own);
-        if (!isWalkable(x, y - 1)) drawEdge(x, y, x + 1, y, true, own);
-        if (!isWalkable(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, true, own);
-        if (!isWalkable(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, true, own);
+        if (!isFloorCell(x - 1, y)) drawEdge(x, y, x, y + 1, true, own);
+        if (!isFloorCell(x, y - 1)) drawEdge(x, y, x + 1, y, true, own);
+        if (!isFloorCell(x, y + 1)) drawEdge(x, y + 1, x + 1, y + 1, true, own);
+        if (!isFloorCell(x + 1, y)) drawEdge(x + 1, y, x + 1, y + 1, true, own);
       }
     }
 
@@ -3053,9 +3177,10 @@ export class GameRenderer {
   private drawRadio(time: number, nowMs: number): void {
     const ctx = this.ctx;
     const cell = this.cell * this.zoom;
-    // Радио стоит на клетке-мебели: свет для неё берём у соседей, иначе туман
-    // оставлял бы дыру — по клетке радио не ходят, и в поле зрения её нет.
+    // Радио стоит на полу второй комнаты: свет берём и у самой клетки, и у
+    // соседей — мебель не держит луч, поэтому клетка видна вместе с комнатой.
     const alpha = Math.max(
+      this.cellAlpha(GAME_RADIO_CELL.x, GAME_RADIO_CELL.y),
       this.cellAlpha(GAME_RADIO_CELL.x - 1, GAME_RADIO_CELL.y),
       this.cellAlpha(GAME_RADIO_CELL.x, GAME_RADIO_CELL.y + 1),
       this.cellAlpha(GAME_RADIO_CELL.x - 1, GAME_RADIO_CELL.y + 1)
@@ -3072,19 +3197,15 @@ export class GameRenderer {
     const elapsed = active && radio ? serverNow - radio.startedAt : 0;
     const lampOn = active && morseLampOn(elapsed);
 
-    const bx = sx + cell * 0.05;
-    const by = sy + cell * 0.13;
-    const bw = cell * 0.9;
-    const bh = cell * 0.74;
+    // Корпус занимает клетку целиком — квадрат, вписанный в разметку пола:
+    // радио стоит в комнате как шкаф, а не лежит пятном посреди клетки.
+    const bx = sx;
+    const by = sy;
+    const bw = cell;
+    const bh = cell;
 
     ctx.save();
     ctx.globalAlpha = alpha;
-
-    // Тень под корпусом: радио стоит, а не парит.
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
-    ctx.beginPath();
-    ctx.ellipse(bx + bw / 2, by + bh + bh * 0.06, bw * 0.46, bh * 0.09, 0, 0, Math.PI * 2);
-    ctx.fill();
 
     // Корпус: тёплое дерево с мягким верхним бликом.
     const body = ctx.createLinearGradient(bx, by, bx, by + bh);
@@ -3093,10 +3214,15 @@ export class GameRenderer {
     body.addColorStop(1, active ? '#170f0a' : '#100a07');
     ctx.fillStyle = body;
     ctx.beginPath();
-    ctx.roundRect(bx, by, bw, bh, Math.max(2, cell * 0.05));
+    ctx.roundRect(bx, by, bw, bh, Math.max(1.5, cell * 0.03));
     ctx.fill();
     ctx.strokeStyle = active ? 'rgba(255, 206, 150, 0.28)' : 'rgba(255, 206, 150, 0.12)';
     ctx.lineWidth = 1;
+    ctx.stroke();
+    // Внутренняя тень по краю: корпус вжат в пол, а не наклеен на него.
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.beginPath();
+    ctx.roundRect(bx + 1.5, by + 1.5, bw - 3, bh - 3, Math.max(1, cell * 0.02));
     ctx.stroke();
 
     // Экранчик: верхняя часть корпуса.
@@ -3436,16 +3562,100 @@ export class GameRenderer {
     return { x: GAME_ENTITY_CENTER.x, y: GAME_ENTITY_CENTER.y + bob };
   }
 
-  /** Видна ли сущность: мастеру — всегда, игроку — когда она рядом или говорит. */
+  /**
+   * Видна ли сущность: мастеру — всегда, игроку — только из третьей комнаты
+   * и с моста. Раньше хватало «она рядом или говорит», и из-за этого сгусток
+   * с репликой выскакивал на секунду даже из второй комнаты, сквозь туман.
+   */
   private entityVisible(): boolean {
     if (this.isDm) return true;
-    if (this.entity?.message || this.entity?.shot) return true;
     const me = this.selfView();
     if (!me) return false;
-    const center = this.entityCenter();
-    // Шесть клеток: из третьей комнаты сущность видно, из второй она ещё
-    // спрятана за барьером и расстоянием.
-    return Math.hypot(center.x - me.x, center.y - me.y) <= 5.6;
+    return isRoomCCell(me.cell.x, me.cell.y) || isBridgeCell(me.cell.x, me.cell.y);
+  }
+
+  /** Луч из глаза: красный ствол с белой жилой и ореолом. */
+  private drawLaserBeam(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    power: number,
+    cell: number
+  ): void {
+    if (power <= 0.01) return;
+    const ctx = this.ctx;
+    const beam = ctx.createLinearGradient(fromX, fromY, toX, toY);
+    beam.addColorStop(0, `rgba(255, 90, 90, ${0.85 * power})`);
+    beam.addColorStop(1, `rgba(255, 240, 236, ${0.95 * power})`);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = beam;
+    ctx.lineWidth = Math.max(2, cell * 0.05) * power + 1;
+    ctx.beginPath();
+    ctx.moveTo(fromX, fromY);
+    ctx.lineTo(toX, toY);
+    ctx.stroke();
+    ctx.lineWidth = Math.max(1, cell * 0.016) * power + 0.6;
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.9 * power})`;
+    ctx.stroke();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  /** Вспышка в точке попадания: горячее ядро и красный ореол. */
+  private drawLaserFlare(x: number, y: number, power: number, cell: number): void {
+    if (power <= 0.01) return;
+    const ctx = this.ctx;
+    const radius = cell * 0.5 * power + 4;
+    const flare = ctx.createRadialGradient(x, y, 0, x, y, radius);
+    flare.addColorStop(0, `rgba(255, 230, 226, ${0.9 * power})`);
+    flare.addColorStop(0.4, `rgba(255, 80, 80, ${0.5 * power})`);
+    flare.addColorStop(1, 'rgba(255, 60, 60, 0)');
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = flare;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  /**
+   * Казнь лучом: пока кубик вспыхивает и рассыпается, из глаза в него всё ещё
+   * идёт луч — поэтому смерть читается как «сожгло глазом», а не как молния
+   * сверху. Луч гаснет вдвое медленнее обычной вспышки.
+   */
+  private drawLaserDeath(now: number): void {
+    if (this.deaths.size === 0) return;
+    // Луч видно оттуда же, откуда сущность: из третьей комнаты и с моста.
+    if (!this.entityVisible()) return;
+    const cell = this.cell * this.zoom;
+    const eye = this.entityCenter();
+    const ex = this.screenX(eye.x);
+    const ey = this.screenY(eye.y);
+    for (const death of this.deaths.values()) {
+      if (death.kind !== 'laser') continue;
+      const t = now - death.startedAt;
+      if (t < 0 || t > GAME_ENTITY_BEAM_MS + 620) continue;
+      const power = clamp01(1 - Math.max(0, t - GAME_ENTITY_BEAM_MS) / 620);
+      const grow = clamp01(t / (GAME_ENTITY_BEAM_MS * 0.55));
+      const tx = this.screenX(death.at.x);
+      const ty = this.screenY(death.at.y);
+      this.drawLaserBeam(ex, ey, ex + (tx - ex) * grow, ey + (ty - ey) * grow, power, cell);
+      if (grow >= 1) {
+        this.drawLaserFlare(tx, ty, power, cell);
+        // Гарь: кубик догорает на месте, свет уходит в пол.
+        this.ctx.save();
+        this.ctx.globalCompositeOperation = 'lighter';
+        const burn = this.ctx.createRadialGradient(tx, ty, 0, tx, ty, cell * (0.5 + 0.6 * (1 - power)));
+        burn.addColorStop(0, `rgba(255, 70, 60, ${0.22 * power})`);
+        burn.addColorStop(1, 'rgba(120, 10, 10, 0)');
+        this.ctx.fillStyle = burn;
+        this.ctx.beginPath();
+        this.ctx.arc(tx, ty, cell * (0.5 + 0.6 * (1 - power)), 0, Math.PI * 2);
+        this.ctx.fill();
+        this.ctx.restore();
+      }
+    }
   }
 
   /**
@@ -3557,51 +3767,38 @@ export class GameRenderer {
     ctx.arc(eyeX + lookX * eyeR * 0.25, eyeY + lookY * eyeR * 0.25, eyeR * 0.34 * blink, 0, Math.PI * 2);
     ctx.fill();
 
-    // Луч: от глаза до точки попадания, с ярким ядром и красным ореолом.
+    // Луч: от глаза к кубику. Он не вспыхивает целиком — кончик ползёт от
+    // глаза к цели, и только потом в кубике вспыхивает свет.
     const shot = this.entity?.shot;
     const since = shot ? this.serverNow() - shot.shotAt : Infinity;
-    if (shot && since >= 0 && since < GAME_ENTITY_BEAM_MS + 380) {
+    if (shot && since >= 0 && since < GAME_ENTITY_BEAM_MS + 620) {
       const tx = this.screenX(shot.at.x);
       const ty = this.screenY(shot.at.y);
-      const power = clamp01(1 - since / (GAME_ENTITY_BEAM_MS + 380));
-      const beam = ctx.createLinearGradient(eyeX, eyeY, tx, ty);
-      beam.addColorStop(0, `rgba(255, 90, 90, ${0.85 * power})`);
-      beam.addColorStop(1, `rgba(255, 240, 236, ${0.95 * power})`);
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.strokeStyle = beam;
-      ctx.lineCap = 'round';
-      ctx.lineWidth = Math.max(2, cell * 0.05) * power + 1;
-      ctx.beginPath();
-      ctx.moveTo(eyeX, eyeY);
-      ctx.lineTo(tx, ty);
-      ctx.stroke();
-      ctx.lineWidth = Math.max(1, cell * 0.016) * power + 0.6;
-      ctx.strokeStyle = `rgba(255, 255, 255, ${0.9 * power})`;
-      ctx.stroke();
-
-      // Вспышка в точке попадания.
-      const flare = ctx.createRadialGradient(tx, ty, 0, tx, ty, cell * 0.5 * power + 4);
-      flare.addColorStop(0, `rgba(255, 230, 226, ${0.9 * power})`);
-      flare.addColorStop(0.4, `rgba(255, 80, 80, ${0.5 * power})`);
-      flare.addColorStop(1, 'rgba(255, 60, 60, 0)');
-      ctx.fillStyle = flare;
-      ctx.beginPath();
-      ctx.arc(tx, ty, cell * 0.5 * power + 4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalCompositeOperation = 'source-over';
+      const power = clamp01(1 - since / (GAME_ENTITY_BEAM_MS + 620));
+      const grow = clamp01(since / (GAME_ENTITY_BEAM_MS * 0.55));
+      const tipX = eyeX + (tx - eyeX) * grow;
+      const tipY = eyeY + (ty - eyeY) * grow;
+      this.drawLaserBeam(eyeX, eyeY, tipX, tipY, power, cell);
+      if (grow >= 1) this.drawLaserFlare(tx, ty, power, cell);
     }
 
     ctx.restore();
   }
 
   /**
-   * Реплика сущности: красные буквы сбоку от неё, рвано дрожащие. Печать идёт
-   * по букве и звучит грубым машинным голосом — тем же писком, что у
-   * телевизора, только ниже и жёстче.
+   * Реплика сущности: красные буквы под ней, рвано дрожащие. Печать идёт по
+   * букве (вдвое быстрее прежнего) и звучит грубым машинным голосом.
+   *
+   * Блок стоит под сгустком и прижат к его оси: сначала одна-две строки, а
+   * остальные слова уходят ниже — длинная фраза больше не уезжает за край.
    */
   private drawEntityText(nowMs: number): void {
     const message = this.entity?.message;
     if (!message) return;
+    // Реплику видно оттуда же, откуда сущность: из третьей комнаты и с моста.
+    // Раньше текст выскакивал у всех, кто получил состояние, и на секунду
+    // засвечивал карту сквозь туман.
+    if (!this.entityVisible()) return;
 
     const serverNow = this.serverNow();
     const left = message.expiresAt - serverNow;
@@ -3612,17 +3809,10 @@ export class GameRenderer {
     const cx = this.screenX(center.x);
     const cy = this.screenY(center.y);
     const size = clamp(Math.min(this.width, this.height) * 0.024, 13, 22);
-    const lineHeight = size * 1.5;
+    const lineHeight = size * 1.45;
 
     const typed = clamp(Math.floor((serverNow - message.startedAt) / GAME_ENTITY_TYPE_MS), 0, message.text.length);
     if (typed <= 0) return;
-
-    // Блок уходит влево от сущности: мост справа, и текст не должен его залеплять.
-    const margin = clamp(this.width * 0.04, 14, 44);
-    const gap = cell * 0.9;
-    const blockRight = cx - gap;
-    const blockWidth = Math.max(90, Math.min(cell * 3.6, blockRight - margin));
-    if (blockWidth < 40) return;
 
     const ctx = this.ctx;
     const alpha = Math.min(
@@ -3631,49 +3821,100 @@ export class GameRenderer {
     );
     if (alpha <= 0.01) return;
 
+    const margin = clamp(this.width * 0.04, 14, 44);
+    const blockWidth = Math.max(110, Math.min(cell * 3.4, this.width - margin * 2));
+
     ctx.save();
     ctx.font = `800 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
-    // Рисуем слева направо, а блок прижимаем к правому краю: так буквы идут в
-    // естественном порядке, а сам текст стоит сбоку от сущности.
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
 
-    const lines = this.wrapPlain(message.text.slice(0, typed), blockWidth);
+    // Первая строка — не больше двух слов, остальное переносится ниже.
+    const lines = this.entityLines(message.text, blockWidth, 2);
     const total = lines.length * lineHeight;
-    const top = clamp(
-      cy - total / 2 + size * 0.8,
-      margin + size,
-      Math.max(margin + size, this.height - margin - total)
-    );
+    let top = cy + cell * 0.92;
+    // Не влезли под сгусток — поднимаем блок, но не выше самого сгустка.
+    const bottomLimit = this.height - margin;
+    if (top + total > bottomLimit) top = Math.max(cy + cell * 0.3, bottomLimit - total);
+    // Блок стоит под сгустком, чуть в сторону от моста: кубик на мосту должен
+    // оставаться виден.
+    const blockCenter = cx + cell * 0.35;
 
-    // Буквы дрожат каждая по-своему: общая волна + мелкая рвань.
     const shakeAmp = size * 0.1;
-    let charsBefore = 0;
 
     lines.forEach((line, index) => {
-      // Ширина строки заранее: без неё блок не прижать к правому краю.
-      let lineWidth = 0;
-      for (const char of line) lineWidth += ctx.measureText(char).width;
-      let x = blockRight - lineWidth;
+      const take = clamp(typed - line.offset, 0, line.text.length);
+      if (take <= 0) return;
+      const shown = line.text.slice(0, take);
+
+      let width = 0;
+      for (const char of shown) width += ctx.measureText(char).width;
+      // Строка стоит по центру блока, но не вылезает за поля экрана.
+      let x = clamp(blockCenter - width / 2, margin, Math.max(margin, this.width - margin - width));
       const lineY = top + index * lineHeight;
-      for (const char of line) {
-        const age = serverNow - (message.startedAt + (charsBefore + 1) * GAME_ENTITY_TYPE_MS);
-        charsBefore += 1;
+
+      for (let i = 0; i < shown.length; i += 1) {
+        const char = shown[i];
+        const absolute = line.offset + i;
+        const age = serverNow - (message.startedAt + (absolute + 1) * GAME_ENTITY_TYPE_MS);
         const pop = clamp01(age / 110);
-        const wobble = Math.sin(nowMs / 43 + charsBefore * 1.7) * shakeAmp;
-        const wobbleY = Math.cos(nowMs / 37 + charsBefore * 2.3) * shakeAmp * 0.8;
-        const width = ctx.measureText(char).width;
+        const wobble = Math.sin(nowMs / 43 + absolute * 1.7) * shakeAmp;
+        const wobbleY = Math.cos(nowMs / 37 + absolute * 2.3) * shakeAmp * 0.8;
+        const charWidth = ctx.measureText(char).width;
 
         ctx.globalAlpha = alpha * (0.35 + 0.65 * pop);
         ctx.fillStyle = '#ff4a4a';
         ctx.shadowColor = 'rgba(255, 40, 40, 0.75)';
         ctx.shadowBlur = size * 0.65;
         ctx.fillText(char, x + wobble, lineY + wobbleY - (1 - pop) * size * 0.4);
-        x += width;
+        x += charWidth;
       }
     });
 
     ctx.restore();
+  }
+
+  /**
+   * Строки реплики сущности: первая — не больше `firstWords` слов, остальные
+   * переносятся по ширине блока. У каждой строки помним смещение в исходном
+   * тексте: по нему считается посимвольная печать, разбитая на строки.
+   */
+  private entityLines(
+    text: string,
+    maxWidth: number,
+    firstWords: number
+  ): Array<{ text: string; offset: number }> {
+    const ctx = this.ctx;
+    const words = text.split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [];
+
+    const lines: Array<{ text: string; offset: number }> = [];
+    let cursor = 0;
+    const push = (line: string) => {
+      if (!line) return;
+      const found = text.indexOf(line, cursor);
+      const offset = found >= 0 ? found : cursor;
+      lines.push({ text: line, offset });
+      cursor = offset + line.length;
+    };
+
+    // Первая строка — одно-два слова, как просил мастер: длинная фраза иначе
+    // растягивалась в одну полосу.
+    push(words.slice(0, firstWords).join(' '));
+    // Дальше — по три слова в строке, но не шире блока.
+    let line = '';
+    for (const word of words.slice(firstWords)) {
+      const candidate = line ? `${line} ${word}` : word;
+      const wordsInLine = candidate.split(' ').length;
+      if (line && (wordsInLine > 3 || ctx.measureText(candidate).width > maxWidth)) {
+        push(line);
+        line = word;
+      } else {
+        line = candidate;
+      }
+    }
+    push(line);
+    return lines;
   }
 
   // ------------------------------------------------------------------ barrier
@@ -4112,10 +4353,12 @@ export class GameRenderer {
 
     for (const death of this.deaths.values()) {
       const t = now - death.startedAt;
-      const startAt = DEATH_ENTER_MS + DEATH_GAP_MS;
-      if (t < startAt || t > DEATH_TOTAL_MS + COMET_ABSORB_MS) continue;
+      const speed = death.speed ?? 1;
+      const startAt = (DEATH_ENTER_MS + DEATH_GAP_MS) * speed;
+      const cometMs = DEATH_COMET_MS * speed;
+      if (t < startAt || t > deathTotal(death) + COMET_ABSORB_MS * speed) continue;
 
-      const raw = clamp((t - startAt) / DEATH_COMET_MS, 0, 1);
+      const raw = clamp((t - startAt) / cometMs, 0, 1);
       // К финишу комета притормаживает — так прилёт читается.
       const u = 1 - Math.pow(1 - raw, 1.7);
 
@@ -4131,7 +4374,7 @@ export class GameRenderer {
       // втягивается — укорачивается со стороны хвоста и тает внутри куба.
       // Саму голову после прилёта не рисуем: на её месте уже стоит куб, и
       // лишнее пятно мешает читать, как хвост уходит внутрь.
-      const absorb = clamp01((t - startAt - DEATH_COMET_MS) / COMET_ABSORB_MS);
+      const absorb = clamp01((t - startAt - cometMs) / (COMET_ABSORB_MS * speed));
       if (absorb >= 1) continue;
       const rest = 1 - absorb;
       this.drawCometTail(death, 1, cellPx, 1 - 0.5 * rest, rest * rest);
@@ -4496,7 +4739,7 @@ export class GameRenderer {
       const death = this.deaths.get(view.key);
       if (
         death &&
-        nowMs - death.startedAt < DEATH_TOTAL_MS &&
+        nowMs - death.startedAt < deathTotal(death) &&
         nowMs - death.startedAt >= deathBurstAt(death)
       ) {
         continue;
@@ -5380,7 +5623,7 @@ export class GameRenderer {
       // `startedAt` живёт на локальных часах (`performance.now`), `readyAt` —
       // на серверных, поэтому и сравниваем каждое с его собственной шкалой.
       const death = this.deaths.get(view.key);
-      if (death && performance.now() - death.startedAt < DEATH_TOTAL_MS) continue;
+      if (death && performance.now() - death.startedAt < deathTotal(death)) continue;
       // Личный таймер: пока не истёк — стрелок нет.
       if (!this.isDm && view.readyAt > now) continue;
       // В тумане чужие стрелки не рисуем: их куба всё равно не видно.

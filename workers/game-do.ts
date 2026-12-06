@@ -6,6 +6,7 @@ import {
   GAME_CHAT_MS,
   GAME_DEFAULT_COLORS,
   GAME_ENTITY_BEAM_MS,
+  GAME_ENTITY_KILL_DELAY_MS,
   GAME_ENTITY_HOLD_MS,
   GAME_ENTITY_TEXTS,
   GAME_ENTITY_TRIGGER_CELL,
@@ -498,12 +499,12 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     }
 
     if (parsed.type === 'radio-use') {
-      await this.handleRadioUse(ws, attachment);
+      await this.handleRadioUse(ws, attachment, parsed.payload?.playerId);
       return;
     }
 
     if (parsed.type === 'pin-open') {
-      await this.handlePinOpen(ws, attachment);
+      await this.handlePinOpen(ws, attachment, parsed.payload?.playerId);
       return;
     }
 
@@ -735,13 +736,30 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   // ------------------------------------------------------------ радио и код
 
   /**
+   * Чей кубик действует: игрок — всегда свой, мастер — тот, что он назвал.
+   * Так мастер может включить радио или открыть замок за кубик, даже если
+   * игрок сейчас не в сети: кнопка у мастера всё равно есть.
+   */
+  private actorCube(attachment: GameAttachment, requested: unknown): GameCubeId | null {
+    if (attachment.role === 'dm') {
+      const id = Number(requested);
+      return id === 1 || id === 2 || id === 3 ? (id as GameCubeId) : null;
+    }
+    return (attachment.playerId ?? null) as GameCubeId | null;
+  }
+
+  /**
    * Игрок включил радио. Оно само проигрывает всю передачу и гаснет: пока идёт
    * код Морзе, повторное нажатие не принимается, — иначе лампочка сбивалась бы
    * на середине буквы.
    */
-  private async handleRadioUse(ws: WebSocket, attachment: GameAttachment): Promise<void> {
-    const playerId = attachment.playerId;
-    if (attachment.role === 'dm' || !playerId) {
+  private async handleRadioUse(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    requested: unknown
+  ): Promise<void> {
+    const playerId = this.actorCube(attachment, requested);
+    if (!playerId) {
       this.deny(ws, 'spectator');
       return;
     }
@@ -772,9 +790,13 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   }
 
   /** Игрок открыл пин-код: матрицу видит только он, мастер — журнал нажатий. */
-  private async handlePinOpen(ws: WebSocket, attachment: GameAttachment): Promise<void> {
-    const playerId = attachment.playerId;
-    if (attachment.role === 'dm' || !playerId) {
+  private async handlePinOpen(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    requested: unknown
+  ): Promise<void> {
+    const playerId = this.actorCube(attachment, requested);
+    if (!playerId) {
       this.deny(ws, 'spectator');
       return;
     }
@@ -805,8 +827,10 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     attachment: GameAttachment,
     rawValue: unknown
   ): Promise<void> {
-    const playerId = attachment.playerId;
-    if (attachment.role === 'dm' || !playerId) {
+    // Мастер жмёт за того, за кого открыл: ввод всё равно один, и матрицу он
+    // видит только тогда, когда открыл её сам.
+    const playerId = attachment.role === 'dm' ? this.lock.owner : attachment.playerId;
+    if (!playerId) {
       this.deny(ws, 'spectator');
       return;
     }
@@ -832,7 +856,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
   /** Игрок закрыл матрицу — мастер перестаёт видеть его нажатия. */
   private async handlePinClose(ws: WebSocket, attachment: GameAttachment): Promise<void> {
-    const playerId = attachment.playerId;
+    const playerId = attachment.role === 'dm' ? this.lock.owner : attachment.playerId;
     if (!playerId || this.lock.owner !== playerId) return;
     this.lock = { ...this.lock, owner: null };
     await this.persist();
@@ -904,7 +928,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     this.entity.shot = null;
     // Уже стоящему в очереди новую казнь не назначаем: он и так умрёт.
     if (!this.entity.pending.some((kill) => kill.playerId === playerId)) {
-      this.entity.pending.push({ playerId, killAt: now + typing + 520, firedAt: 0 });
+      this.entity.pending.push({ playerId, killAt: now + typing + GAME_ENTITY_KILL_DELAY_MS, firedAt: 0 });
     }
 
     void this.persist();
