@@ -15,6 +15,9 @@
  *     резерва и закрытого порога.
  *  6. Перенос убирает куб с карты, пока летит комета, и ставит его на новую
  *     клетку к приземлению.
+ *  7. Перелёт телевизора: корпус едет за две секунды от старой точки к новой,
+ *     а в режиме «Движение» клик отдаёт точку карты (не клетку), клик за краем
+ *     карты — отмену.
  *
  * Рендерер собирается esbuild'ом и работает на «считающем» 2D-контексте.
  */
@@ -115,7 +118,7 @@ try {
 
   /** Свежий движок мастера со счётчиками колбэков. */
   const makeRenderer = (players) => {
-    const log = { picks: [], moves: [], targets: [], cancels: 0, tv: 0 };
+    const log = { picks: [], moves: [], targets: [], cancels: 0, tv: 0, tvMoves: [], tvMoveCancels: 0 };
     const renderer = new GameRenderer({
       canvas: canvasObj,
       isDm: true,
@@ -128,6 +131,10 @@ try {
       },
       onTvClick: () => {
         log.tv += 1;
+      },
+      onTvMoveTarget: (point) => log.tvMoves.push(point),
+      onTvMoveCancel: () => {
+        log.tvMoveCancels += 1;
       },
     });
     renderer.start();
@@ -296,6 +303,86 @@ try {
     death.startedAt = 6000;
     renderer.render(4.0, 6120);
     check('молния рисуется', (counters.get('stroke') ?? 0) > 3, `stroke=${counters.get('stroke')}`);
+  }
+
+  // 10. Перелёт телевизора: корпус едет две секунды и слушается клика.
+  {
+    const { renderer, log } = makeRenderer(state());
+    const tvState = (at, move) => ({
+      phase: 'on',
+      phaseAt: Date.now() - 5000,
+      emotion: 'natural',
+      look: { x: 0, y: 0 },
+      message: null,
+      transitionMs: 0,
+      at,
+      move,
+    });
+
+    // 10.1 Корпус стоит там, где его поставили: рамка считается от `at`.
+    renderer.setTv(tvState({ x: 4, y: 2 }, null));
+    const rect = renderer.tvRect();
+    check(
+      'корпус стоит по своей точке, а не по старому месту',
+      Math.abs(rect.x + rect.w / 2 - renderer.screenX(4)) < 0.51 &&
+        Math.abs(rect.y + rect.h / 2 - renderer.screenY(2)) < 0.51,
+      `центр=${(rect.x + rect.w / 2).toFixed(1)},${(rect.y + rect.h / 2).toFixed(1)}`
+    );
+
+    // 10.2 Полёт: в начале — у старой точки, в середине — между, в конце — цель.
+    const startedAt = Date.now();
+    renderer.setTv(tvState({ x: 9, y: 3 }, { fromX: 3, fromY: 3, at: startedAt }));
+    renderer.setClockOffset(0);
+    const centerAt = () => {
+      const r = renderer.tvRect();
+      return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+    };
+    const start = centerAt();
+    renderer.setTv(tvState({ x: 9, y: 3 }, { fromX: 3, fromY: 3, at: startedAt - 1000 }));
+    const middle = centerAt();
+    renderer.setTv(tvState({ x: 9, y: 3 }, { fromX: 3, fromY: 3, at: startedAt - 2600 }));
+    const finish = centerAt();
+    check(
+      'полёт начинается у старой точки',
+      Math.abs(start.x - renderer.screenX(3)) < 1.2,
+      `x=${start.x.toFixed(1)}`
+    );
+    check(
+      'полёт проходит середину пути',
+      middle.x > renderer.screenX(3) + 1 && middle.x < renderer.screenX(9) - 1,
+      `x=${middle.x.toFixed(1)} из ${renderer.screenX(3).toFixed(1)}…${renderer.screenX(9).toFixed(1)}`
+    );
+    check(
+      'через две секунды корпус на месте',
+      Math.abs(finish.x - renderer.screenX(9)) < 1.2,
+      `x=${finish.x.toFixed(1)}`
+    );
+
+    // 10.3 Режим «Движение»: клик отдаёт точку карты, а не клетку.
+    renderer.setTv(tvState({ x: 9, y: 3 }, null));
+    renderer.setTvMoveMode(true);
+    const px = renderer.screenX(4.37);
+    const py = renderer.screenY(2.61);
+    renderer.handlePointerMove({ clientX: px, clientY: py, pointerId: 1 });
+    click(renderer, px, py);
+    const picked = log.tvMoves[0];
+    check(
+      'в режиме движения клик отдаёт точку карты, а не клетку',
+      Boolean(picked) &&
+        Math.abs(picked.x - 4.37) < 0.05 &&
+        Math.abs(picked.y - 2.61) < 0.05,
+      `точка=${picked?.x?.toFixed(2)},${picked?.y?.toFixed(2)}`
+    );
+    check('после клика режим гаснет', renderer.tvMoveMode === false);
+
+    // 10.4 Клик за краем карты — отмена, корпус никуда не летит.
+    renderer.setTvMoveMode(true);
+    click(renderer, -400, -400);
+    check(
+      'клик за краем карты отменяет перелёт',
+      log.tvMoveCancels === 1 && log.tvMoves.length === 1,
+      `отмен=${log.tvMoveCancels}, целей=${log.tvMoves.length}`
+    );
   }
 
 } finally {

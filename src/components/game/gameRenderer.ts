@@ -19,6 +19,7 @@ import {
   GAME_VISION_RADIUS,
   GAME_WORLD,
   cellCenter,
+  clampTvPoint,
   cubeKeyOf,
   evaluateStep,
   evaluateTeleport,
@@ -29,12 +30,14 @@ import {
   makeOccupancyCheck,
   plateAt,
   readyProgress,
+  tvPointAt,
   visionFrom,
   visionPolygonFrom,
   type GameCell,
   type GameCubeId,
   type GameDir,
   type GamePlayerId,
+  type GameTvPoint,
 } from '../../lib/gameMap';
 import type {
   GameChatEntry,
@@ -104,6 +107,13 @@ export interface GameRendererOptions {
   onTeleportTarget?: (cell: GameCell) => void;
   /** Клик мимо допустимой клетки (или Esc) — выйти из режима телепорта. */
   onTeleportCancel?: () => void;
+  /**
+   * Мастер выбрал точку для телевизора: корпус летит туда две секунды.
+   * Точка — любая на карте, не клетка.
+   */
+  onTvMoveTarget?: (point: GameTvPoint) => void;
+  /** Клик мимо карты (или Esc) — выйти из режима перелёта. */
+  onTvMoveCancel?: () => void;
   /** Куда смотрит мастер: нормированный вектор от центра корпуса (для сервера). */
   onTvLook?: (x: number, y: number) => void;
   /** Очередная буква голоса телевизора — озвучка у всех, кто видит экран. */
@@ -229,6 +239,10 @@ const DEATH_TOTAL_MS = DEATH_ENTER_MS + DEATH_GAP_MS + DEATH_COMET_MS;
  */
 const COMET_ABSORB_MS = 210;
 const DEATH_TEXT_MS = 3100;
+/** Сколько строка телевизора вылетает из-за корпуса и встаёт на место (мс). */
+const TV_LINE_FLY_MS = 280;
+/** Предельный наклон строки: у каждой свой, поэтому блок идёт веером. */
+const TV_LINE_TILT_MAX = 0.11;
 /** Перенос мастером: короткий разбег, полёт и приземление. */
 const FLIGHT_MS = 620;
 /** Разряд молнии мастера живёт столько же, сколько вход кубика в барьер. */
@@ -268,6 +282,8 @@ export class GameRenderer {
   private readonly onCubeClick?: (playerId: GameCubeId) => void;
   private readonly onTeleportTarget?: (cell: GameCell) => void;
   private readonly onTeleportCancel?: () => void;
+  private readonly onTvMoveTarget?: (point: GameTvPoint) => void;
+  private readonly onTvMoveCancel?: () => void;
   private readonly onTvLook?: (x: number, y: number) => void;
   private readonly onTvBeep?: (index: number, emotion: GameTvEmotion) => void;
 
@@ -327,6 +343,10 @@ export class GameRenderer {
   private teleportMode = false;
   /** Клетка под курсором в режиме телепорта — подсвечивается ярче. */
   private hoverCell: GameCell | null = null;
+  /** Режим перелёта телевизора: мастер выбирает точку на карте, а не клетку. */
+  private tvMoveMode = false;
+  /** Точка под курсором в режиме перелёта (мировые координаты). */
+  private tvMoveHover: GameTvPoint | null = null;
   /** Полёты кометой: перенос мастером (маленький куб с хвостом). */
   private flights: FlightAnim[] = [];
   /** Открыт ли барьер (по плитам) и насколько он уже проявился: 1 — закрыт. */
@@ -416,6 +436,8 @@ export class GameRenderer {
     this.onCubeClick = options.onCubeClick;
     this.onTeleportTarget = options.onTeleportTarget;
     this.onTeleportCancel = options.onTeleportCancel;
+    this.onTvMoveTarget = options.onTvMoveTarget;
+    this.onTvMoveCancel = options.onTvMoveCancel;
     this.onTvLook = options.onTvLook;
     this.onTvBeep = options.onTvBeep;
     this.loadExplored();
@@ -548,11 +570,13 @@ export class GameRenderer {
     const previous = this.tv?.phase;
     this.tv = state;
     // Мастер вселился в телевизор — та же электрическая вспышка, что и у кубика.
+    // Точка берётся у самого корпуса: он мог улететь в другой конец карты.
+    const center = this.tvAnchor();
     if (state && (state.phase === 'sleeping' || state.phase === 'off')) {
-      this.releasePossessionOwner(GAME_TV_CENTER.x, GAME_TV_CENTER.y);
+      this.releasePossessionOwner(center.x, center.y);
     }
     if (state && previous !== 'waking' && state.phase === 'waking') {
-      this.spawnPossession(GAME_TV_CENTER.x, GAME_TV_CENTER.y, '#cfd9e8', {
+      this.spawnPossession(center.x, center.y, '#cfd9e8', {
         w: GAME_TV_RECT.w,
         h: GAME_TV_RECT.h,
       });
@@ -815,15 +839,50 @@ export class GameRenderer {
 
   // -------------------------------------------------------------- телевизор
 
-  /** Экранная рамка корпуса телевизора. */
+  /**
+   * Центр корпуса прямо сейчас. Мастер может увести телевизор в любую точку
+   * карты: сервер присылает «куда» и «когда стартовал», а плавный ход за две
+   * секунды считаем общей функцией `tvPointAt` — ею же считает и сервер,
+   * поэтому повторный клик посреди полёта не дёргает корпус назад.
+   */
+  private tvAnchor(): GameTvPoint {
+    const at = this.tv?.at;
+    if (!at || !Number.isFinite(at.x) || !Number.isFinite(at.y)) return { ...GAME_TV_CENTER };
+    return tvPointAt(at, this.tv?.move, this.serverNow());
+  }
+
+  /** Экранная рамка корпуса телевизора: она едет вместе с его позицией. */
   private tvRect(): { x: number; y: number; w: number; h: number } {
+    const center = this.tvAnchor();
     const cellPx = this.cell * this.zoom;
+    const w = GAME_TV_RECT.w * cellPx;
+    const h = GAME_TV_RECT.h * cellPx;
     return {
-      x: this.screenX(GAME_TV_RECT.x),
-      y: this.screenY(GAME_TV_RECT.y),
-      w: GAME_TV_RECT.w * cellPx,
-      h: GAME_TV_RECT.h * cellPx,
+      x: this.screenX(center.x) - w / 2,
+      y: this.screenY(center.y) - h / 2,
+      w,
+      h,
     };
+  }
+
+  /** Экранная точка → мировые координаты (дробные, не клетка). */
+  private worldAt(px: number, py: number): GameTvPoint {
+    const scale = this.cell * this.zoom;
+    if (scale <= 0) return { ...this.tvAnchor() };
+    return {
+      x: (px - this.width / 2) / scale + this.camera.x,
+      y: (py - this.height / 2) / scale + this.camera.y,
+    };
+  }
+
+  /** Точка лежит в мире: за его краем выбирать нечего. */
+  private inWorld(point: GameTvPoint): boolean {
+    return (
+      point.x >= GAME_WORLD.minX &&
+      point.x <= GAME_WORLD.maxX &&
+      point.y >= GAME_WORLD.minY &&
+      point.y <= GAME_WORLD.maxY
+    );
   }
 
   /**
@@ -944,6 +1003,18 @@ export class GameRenderer {
   setTeleportMode(active: boolean): void {
     this.teleportMode = active;
     this.hoverCell = null;
+    if (this.canvas) this.canvas.style.cursor = active ? 'crosshair' : 'grab';
+  }
+
+  /**
+   * Режим перелёта телевизора: мастер выбирает точку на карте — любую, не
+   * клетку. Под курсором висит призрак корпуса и пунктир от текущего места.
+   */
+  setTvMoveMode(active: boolean): void {
+    this.tvMoveMode = active;
+    this.tvMoveHover = null;
+    this.hoverCell = null;
+    if (active) this.teleportMode = false;
     if (this.canvas) this.canvas.style.cursor = active ? 'crosshair' : 'grab';
   }
 
@@ -1262,6 +1333,20 @@ export class GameRenderer {
     //  5. всё остальное — камера.
     // Кубик раньше стрелки намеренно: стрелка стоит в полклетки от центра, и
     // без этого «клик по кубу» у самого края уезжал в шаг вместо панели.
+    // Перелёт телевизора: клик по любой точке карты, не по клетке.
+    if (this.tvMoveMode) {
+      const point = this.worldAt(x, y);
+      if (!this.inWorld(point)) {
+        this.onTvMoveCancel?.();
+      } else {
+        this.onTvMoveTarget?.(clampTvPoint(point));
+      }
+      this.tvMoveMode = false;
+      this.tvMoveHover = null;
+      this.canvas.style.cursor = 'grab';
+      return;
+    }
+
     if (this.teleportMode) {
       const cell = this.cellAt(x, y);
       const allowed =
@@ -1306,6 +1391,13 @@ export class GameRenderer {
           this.arrowHits.some((hit) => Math.hypot(hit.x - x, hit.y - y) <= hit.radius) ||
           this.cubeHitTest(x, y) !== null;
         this.tvHover = this.tvHitTest(x, y);
+        if (this.tvMoveMode) {
+          const point = this.worldAt(x, y);
+          this.tvMoveHover = this.inWorld(point) ? clampTvPoint(point) : null;
+          this.canvas.style.cursor = this.tvMoveHover ? 'crosshair' : 'not-allowed';
+          this.aimTv(x, y);
+          return;
+        }
         if (this.teleportMode) {
           const cell = this.cellAt(x, y);
           this.hoverCell = cell;
@@ -1350,8 +1442,10 @@ export class GameRenderer {
     const worldX = (x - this.width / 2) / scale + this.camera.x;
     const worldY = (y - this.height / 2) / scale + this.camera.y;
 
-    const dx = (worldX - GAME_TV_CENTER.x) / 2.1;
-    const dy = (worldY - GAME_TV_CENTER.y) / 2.1;
+    // Глаза смотрят оттуда, где корпус висит сейчас, — он ведь летает.
+    const anchor = this.tvAnchor();
+    const dx = (worldX - anchor.x) / 2.1;
+    const dy = (worldY - anchor.y) / 2.1;
     const length = Math.hypot(dx, dy);
     const k = length > 1 ? 1 / length : 1;
     const look = { x: dx * k, y: dy * k };
@@ -1803,11 +1897,15 @@ export class GameRenderer {
     // Барьер виден всегда — он светится сквозь темноту и сквозь стены, пока
     // ворота закрыты: это ориентир, а не декорация.
     this.drawBarrier(time, nowMs);
-    this.drawTv(time, nowMs);
     this.drawFlash();
     this.drawExposure();
     this.drawDeathLabels(nowMs);
     this.drawChats();
+    // Телевизор — самый верхний слой карты: корпус и его текст идут поверх
+    // пола, тумана, кубиков, надписей и реплик. Мастер может увести его в
+    // любую точку, и он не должен ни под кем оказываться.
+    this.drawTvMoveTarget(nowMs);
+    this.drawTv(time, nowMs);
     this.drawTvMessage(nowMs);
   }
 
@@ -2204,6 +2302,70 @@ export class GameRenderer {
     return Math.sin(k * Math.PI);
   }
 
+  /**
+   * Прицел перелёта: мастер выбрал «Движение» и водит курсором по карте.
+   * Показываем пунктир от корпуса к точке, призрак корпуса в натуральную
+   * величину и перекрестие — видно и откуда, и куда, ещё до клика.
+   */
+  private drawTvMoveTarget(nowMs: number): void {
+    if (!this.tvMoveMode) return;
+    const ctx = this.ctx;
+    const cellPx = this.cell * this.zoom;
+    const anchor = this.tvAnchor();
+    const fromX = this.screenX(anchor.x);
+    const fromY = this.screenY(anchor.y);
+    const w = GAME_TV_RECT.w * cellPx;
+    const h = GAME_TV_RECT.h * cellPx;
+
+    ctx.save();
+    ctx.setLineDash([5, 6]);
+    ctx.lineWidth = 1;
+    // Сам корпус подчёркнут: видно, откуда полетит.
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.strokeRect(fromX - w / 2, fromY - h / 2, w, h);
+
+    const target = this.tvMoveHover;
+    if (target) {
+      const toX = this.screenX(target.x);
+      const toY = this.screenY(target.y);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+      ctx.beginPath();
+      ctx.moveTo(fromX, fromY);
+      ctx.lineTo(toX, toY);
+      ctx.stroke();
+
+      // Призрак корпуса: там он окажется после перелёта.
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(toX - w / 2, toY - h / 2, w, h);
+
+      // Перекрестие по центру — точка выбирается точная, не клетка.
+      const arm = Math.max(8, cellPx * 0.22);
+      const blink = 0.55 + 0.35 * Math.sin(nowMs / 190);
+      ctx.setLineDash([]);
+      ctx.globalAlpha = blink;
+      ctx.beginPath();
+      ctx.moveTo(toX - arm, toY);
+      ctx.lineTo(toX + arm, toY);
+      ctx.moveTo(toX, toY - arm);
+      ctx.lineTo(toX, toY + arm);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(toX, toY, arm * 0.42, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Подпись: сколько продлится полёт (и что это точка, а не клетка).
+      const size = clamp(cellPx * 0.2, 10, 14);
+      ctx.font = `500 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.fillText('полёт 2 с', toX, toY + h / 2 + size * 0.5);
+    }
+    ctx.restore();
+  }
+
   private drawTv(time: number, nowMs: number): void {
     if (!this.tv) return;
     const rect = this.tvRect();
@@ -2424,8 +2586,10 @@ export class GameRenderer {
       clamp((this.tvAwake - 0.4) / 0.6, 0, 1);
     if (alpha <= 0.01) return;
 
-    // Текст всплывает справа от экрана и упирается в правую стену комнаты:
-    // дальше длины комнаты он не идёт и в пустоту за картой не уезжает.
+    // Текст закреплён сбоку корпуса и упирается в правую стену комнаты: дальше
+    // длины комнаты он не идёт и в пустоту за картой не уезжает. Ширину блока
+    // при этом держим в разумных пределах — корпус теперь летает по всей карте,
+    // и упереться ему «всей комнатой» в экран нельзя.
     const margin = clamp(this.width * 0.03, 12, 40);
     const gap = Math.max(12, size * 0.8);
     const roomRight = Math.min(this.screenX(GAME_ROOM_B_X + GAME_ROOM_SIZE), this.width) - margin;
@@ -2433,15 +2597,21 @@ export class GameRenderer {
     let blockEdge: number;
     let blockWidth: number;
     let leftAligned: boolean;
+    // Полторы дюжины «эм» на строку: длинную реплику переносим, а не растягиваем
+    // в сторону от корпуса до самой стены.
+    const maxBlock = size * 16;
     if (roomRight - rightEdge >= 90) {
       leftAligned = true;
       blockEdge = rightEdge;
-      blockWidth = roomRight - rightEdge;
+      blockWidth = Math.min(roomRight - rightEdge, maxBlock);
     } else {
       // Справа места нет (камеру увели) — уходим влево от корпуса.
       leftAligned = false;
       blockEdge = tvRect.x - gap;
-      blockWidth = Math.max(90, blockEdge - Math.max(margin, this.screenX(GAME_ROOM_B_X) + margin));
+      blockWidth = Math.min(
+        Math.max(90, blockEdge - Math.max(margin, this.screenX(GAME_ROOM_B_X) + margin)),
+        maxBlock
+      );
     }
 
     // Шрифт и начертание — как у надписи «Доступ / заблокирован»: та же
@@ -2470,19 +2640,40 @@ export class GameRenderer {
     const waveAmp = size * 0.26 * maniac;
     const jitterAmp = size * 0.07 * maniac;
 
+    // Сколько букв напечатано до строки: от этого момента строка и вылетает.
+    let charsBefore = 0;
+    const lineStarts = lines.map((line) => {
+      const start = charsBefore;
+      charsBefore += line.segments.reduce((sum, segment) => sum + segment.text.length, 0);
+      return start;
+    });
+
     lines.forEach((line, index) => {
       const offsetX = shake * Math.sin(nowMs / 37 + index * 1.7) * 2.1;
       const offsetY = shake * Math.cos(nowMs / 29 + index * 2.3) * 1.4;
-      let x = (leftAligned ? blockEdge : blockEdge - line.width) + offsetX;
-      const y = top + index * lineHeight + offsetY;
+      // Текст закреплён сбоку корпуса и вылетает из-за него: строка выезжает
+      // от края экрана наружу под своим наклоном и постепенно встаёт ровно.
+      const bornAt = message.startedAt + lineStarts[index] * GAME_TV_TYPE_MS;
+      const fly = clamp01((serverNow - bornAt) / TV_LINE_FLY_MS);
+      const ease = 1 - Math.pow(1 - fly, 3);
+      const tilt =
+        Math.sin(message.id * 1.7 + index * 2.3) * TV_LINE_TILT_MAX * (1.25 - 0.25 * ease);
+      const slide = (1 - ease) * Math.min(lineHeight, size * 1.9);
+
+      ctx.save();
+      // Точка вращения — край строки у корпуса: наклон читается как «вылет из
+      // экрана», а не как поворот всего блока вокруг середины.
+      ctx.translate(blockEdge + offsetX + (leftAligned ? -slide : slide), top + index * lineHeight + offsetY);
+      ctx.rotate(tilt);
+      let x = leftAligned ? 0 : -line.width;
 
       for (const segment of line.segments) {
-        ctx.globalAlpha = alpha;
+        ctx.globalAlpha = alpha * (0.25 + 0.75 * ease);
         // По букве, как в надписи о смерти: разрядка и мягкое свечение дают
         // ту же гладкость контура.
         for (const char of segment.text) {
           // Волна бежит вдоль строки слева направо и во времени.
-          const phase = (x - blockEdge) / waveLength - nowMs / 260 + index * 0.9;
+          const phase = x / waveLength - nowMs / 260 + index * 0.9;
           const waveY = maniac > 0.01 ? Math.sin(phase) * waveAmp : 0;
           const waveX = maniac > 0.01 ? Math.cos(phase * 0.7) * waveAmp * 0.25 : 0;
           const jitterX = maniac > 0.01 ? Math.sin(nowMs / 33 + x * 0.11 + index) * jitterAmp : 0;
@@ -2495,7 +2686,7 @@ export class GameRenderer {
                 ? 'rgba(214, 232, 255, 0.6)'
                 : this.withAlpha(segment.color, 0.5);
           ctx.shadowBlur = size * (shake > 0.05 ? 0.7 : 0.45);
-          ctx.fillText(char, x + waveX + jitterX, y + waveY + jitterY);
+          ctx.fillText(char, x + waveX + jitterX, waveY + jitterY);
           x += ctx.measureText(char).width + tracking;
         }
       }
@@ -2507,9 +2698,10 @@ export class GameRenderer {
           ctx.globalAlpha = alpha * 0.8;
           ctx.fillStyle = 'rgba(245, 248, 255, 0.85)';
           ctx.shadowBlur = 0;
-          ctx.fillRect(x + tracking * 0.5, y - size * 0.62, size * 0.34, size * 0.72);
+          ctx.fillRect(x + tracking * 0.5, -size * 0.62, size * 0.34, size * 0.72);
         }
       }
+      ctx.restore();
     });
 
     ctx.restore();
