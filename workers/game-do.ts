@@ -44,7 +44,7 @@ import {
   type GamePlayerId,
   type GameTvMove,
 } from '../src/lib/gameMap';
-import { radioTransmissionMs } from '../src/lib/morse';
+import { GAME_RADIO_CHANNELS } from '../src/lib/morse';
 import { GAME_TV_EMOTIONS } from '../src/lib/gameProtocol';
 import type {
   GameChatEntry,
@@ -121,9 +121,14 @@ interface StoredTv {
 
 /** Радио: когда включили, до какого времени говорит и кто включил. */
 interface StoredRadio {
+  /** Кто-то сидит в интерфейсе радио: морзянка играет по кругу. */
   startedAt: number;
   untilAt: number;
   by: GameCubeId | null;
+  /** Канал настройки 0…9 — его видно и на карте по ручке. */
+  channel: number;
+  /** Опорное время поиска волны. */
+  epoch: number;
 }
 
 /** Кодовый замок: решён ли, кто вводит и что уже нажато. */
@@ -176,7 +181,7 @@ const TV_DEFAULT: StoredTv = {
   moveAt: 0,
 };
 
-const RADIO_OFF: StoredRadio = { startedAt: 0, untilAt: 0, by: null };
+const RADIO_OFF: StoredRadio = { startedAt: 0, untilAt: 0, by: null, channel: 0, epoch: 0 };
 const LOCK_DEFAULT: StoredLock = { solved: false, owner: null, entry: [] };
 const ENTITY_DEFAULT: StoredEntity = { seq: 0, message: null, shot: null, pending: [] };
 
@@ -243,7 +248,11 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       dirty = true;
     }
 
-    this.radio = stored?.radio ? { ...RADIO_OFF, ...stored.radio } : { ...RADIO_OFF };
+    // Сессия за радио живёт только пока игрок в интерфейсе: после перезапуска
+    // объекта её нет, а канал настройки остаётся.
+    this.radio = stored?.radio
+      ? { ...RADIO_OFF, channel: stored.radio.channel ?? 0 }
+      : { ...RADIO_OFF };
     this.lock = stored?.lock
       ? { ...LOCK_DEFAULT, ...stored.lock, entry: Array.isArray(stored.lock.entry) ? stored.lock.entry : [] }
       : { ...LOCK_DEFAULT, entry: [] };
@@ -399,6 +408,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       x?: number;
       y?: number;
       value?: unknown;
+      channel?: unknown;
     };
     let parsed: { type?: string; payload?: IncomingPayload } = {};
     try {
@@ -500,6 +510,16 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
     if (parsed.type === 'radio-use') {
       await this.handleRadioUse(ws, attachment, parsed.payload?.playerId);
+      return;
+    }
+
+    if (parsed.type === 'radio-tune') {
+      await this.handleRadioTune(ws, attachment, parsed.payload?.channel);
+      return;
+    }
+
+    if (parsed.type === 'radio-close') {
+      await this.handleRadioClose(ws, attachment);
       return;
     }
 
@@ -789,21 +809,66 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       this.deny(ws, 'reach');
       return;
     }
-    if (this.radio.untilAt > now) {
+    // За радио сидит кто-то другой — он и крутит шкалу.
+    if (this.radio.by !== null && this.radio.by !== playerId) {
       this.deny(ws, 'busy');
       return;
     }
+    // Повторное открытие тем же кубиком просто продолжает сессию: морзянка
+    // идёт по кругу, обрывать её на середине буквы незачем.
+    if (this.radio.by === playerId) {
+      this.broadcastPlayers();
+      return;
+    }
 
-    this.radio = { startedAt: now, untilAt: now + radioTransmissionMs(), by: playerId };
+    this.radio = {
+      startedAt: now,
+      untilAt: 0,
+      by: playerId,
+      channel: this.radio.channel,
+      epoch: now,
+    };
     await this.persist();
     this.broadcastPlayers();
+  }
 
-    // Передача заканчивается сама по времени: клиенты считают её от `untilAt`,
-    // а снапшот после её конца просто выключает лампочку у всех.
-    const wait = this.radio.untilAt - now + 60;
-    setTimeout(() => {
-      void this.broadcastPlayers();
-    }, wait);
+  /**
+   * Игрок двигает шкалу настройки: канал виден всем — и в интерфейсе, и на
+   * ручке радио на карте.
+   */
+  private async handleRadioTune(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    rawChannel: unknown
+  ): Promise<void> {
+    // Мастер крутит шкалу за того, кто сейчас за радио.
+    const playerId = attachment.role === 'dm' ? this.radio.by : attachment.playerId;
+    if (!playerId) {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    if (this.radio.by !== playerId) {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    const channel = Number(rawChannel);
+    if (!Number.isInteger(channel) || channel < 0 || channel >= GAME_RADIO_CHANNELS) {
+      this.deny(ws, 'bad-message');
+      return;
+    }
+    if (this.radio.channel === channel) return;
+    this.radio = { ...this.radio, channel };
+    await this.persist();
+    this.broadcastPlayers();
+  }
+
+  /** Игрок закрыл интерфейс — радио гаснет и замолкает. */
+  private async handleRadioClose(ws: WebSocket, attachment: GameAttachment): Promise<void> {
+    const playerId = attachment.role === 'dm' ? this.radio.by : attachment.playerId;
+    if (!playerId || this.radio.by !== playerId) return;
+    this.radio = { ...this.radio, by: null, startedAt: 0, untilAt: 0, epoch: 0 };
+    await this.persist();
+    this.broadcastPlayers();
   }
 
   /** Игрок открыл пин-код: матрицу видит только он, мастер — журнал нажатий. */
@@ -1081,6 +1146,12 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     if (attachment?.role === 'dm') {
       await this.sleepTv();
     }
+    // Ушёл из интерфейса радио (закрыл вкладку) — радио гаснет: оно звучит
+    // только пока кто-то сидит за ним.
+    if (attachment?.playerId && this.radio.by === attachment.playerId) {
+      this.radio = { ...this.radio, by: null, startedAt: 0, untilAt: 0, epoch: 0 };
+      await this.persist();
+    }
     this.broadcastPlayers();
   }
 
@@ -1113,12 +1184,15 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
   /** Радио глазами клиента: горит ровно до конца передачи. */
   private radioState(now: number): GameRadioState {
-    const active = this.radio.untilAt > now;
+    // Сессия живёт, пока игрок в интерфейсе: конца по времени у неё нет.
+    const active = this.radio.by !== null;
     return {
       active,
-      startedAt: this.radio.startedAt,
-      untilAt: this.radio.untilAt,
+      startedAt: active ? this.radio.startedAt : 0,
+      untilAt: 0,
       by: active ? this.radio.by : null,
+      channel: this.radio.channel,
+      epoch: active ? this.radio.epoch : 0,
     };
   }
 

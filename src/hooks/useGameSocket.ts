@@ -355,6 +355,20 @@ export function useGameSocket(enabled: boolean) {
     socket.send(JSON.stringify({ type: 'radio-use', payload: playerId ? { playerId } : undefined }));
   }, []);
 
+  /** Игрок двигает шкалу настройки радио: канал виден и на карте, и всем. */
+  const sendRadioTune = useCallback((channel: number) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'radio-tune', payload: { channel } }));
+  }, []);
+
+  /** Игрок вышел из интерфейса радио — радио гаснет и замолкает. */
+  const sendRadioClose = useCallback(() => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'radio-close' }));
+  }, []);
+
   /** Игрок открыл пин-код над вторым барьером; мастер — за названный кубик. */
   const sendPinOpen = useCallback((playerId?: GameCubeId) => {
     const socket = wsRef.current;
@@ -414,6 +428,8 @@ export function useGameSocket(enabled: boolean) {
     sendTvMove,
     sendSay,
     sendRadioUse,
+    sendRadioTune,
+    sendRadioClose,
     sendPinOpen,
     sendPinPress,
     sendPinClose,

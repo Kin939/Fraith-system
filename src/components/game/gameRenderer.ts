@@ -43,6 +43,8 @@ import {
   isFloorCell,
   isGateOpen,
   isLockCorridorCell,
+  isNearLockPad,
+  isNearRadio,
   isRoomCCell,
   makeOccupancyCheck,
   plateAt,
@@ -72,7 +74,14 @@ import type {
   GameTvPhase,
   GameTvState,
 } from '../../lib/gameProtocol';
-import { GAME_MORSE_UNIT_MS, morseLampOn, morseSignalIndexAt, type MorseTone } from '../../lib/morse';
+import {
+  GAME_RADIO_CHANNELS,
+  GAME_MORSE_UNIT_MS,
+  morseLampOn,
+  morseSignalIndexAt,
+  radioTransmissionMs,
+  type MorseTone,
+} from '../../lib/morse';
 import { drawTelevision, preloadTvFaces } from './tvView';
 import {
   boltTree,
@@ -401,8 +410,15 @@ export class GameRenderer {
   /** Насколько продавлена каждая плита, 0…1 — плавно догоняет состояние. */
   private plateLevel: Record<string, number> = { a1: 0, a2: 0, b1: 0 };
   /** Когда и на какой высоте кубик коснулся стекла — для разряда. */
+  /**
+   * След удара по стеклу. Второй барьер тоже стекло, и раньше удар по нему
+   * красил красным первый — поэтому помним, какой именно барьер пробили.
+   */
   private barrierTouchedAt = -1e9;
   private barrierTouchY = 2.5;
+  private barrierTouchWhich: 'gate' | 'lock' = 'gate';
+  /** Положение стрелки настройки на ручке радио: плавно догоняет канал. */
+  private radioNeedle = -1;
   private flash = 0;
   /** Искры мира: живут в координатах клеток, рисуются штрихами по скорости. */
   private sparks: Spark[] = [];
@@ -431,7 +447,7 @@ export class GameRenderer {
   /** Второй барьер: 1 — стоит, 0 — открыт кодом. Гаснет плавно, как первый. */
   private lockFade = 1;
   /** Сколько сигналов морзянки уже озвучено — чтобы писк шёл ровно по лампочке. */
-  private radioBeeped = { untilAt: 0, count: 0 };
+  private radioBeeped = { session: 0, count: 0 };
   /** Сколько букв реплики сущности уже озвучено. */
   private entityBeeped = { id: -1, count: 0 };
   /** Панель замка под курсором мастера — подсвечиваем и разрешаем клик. */
@@ -649,11 +665,14 @@ export class GameRenderer {
     }
   }
 
-  /** Радио: включено ли и до какого времени. */
+  /**
+   * Радио: открыт ли интерфейс и кто за ним сидит. Новая сессия начинается с
+   * чистого счётчика — иначе морзянка продолжала бы считать от прошлой.
+   */
   setRadio(state: GameRadioState | null): void {
     this.radio = state;
-    if (!state || !state.active || state.untilAt !== this.radioBeeped.untilAt) {
-      this.radioBeeped = { untilAt: state?.untilAt ?? 0, count: 0 };
+    if (!state || !state.active || state.startedAt !== this.radioBeeped.session) {
+      this.radioBeeped = { session: state?.startedAt ?? 0, count: 0 };
     }
   }
 
@@ -1901,12 +1920,14 @@ export class GameRenderer {
   private updateRadio(): void {
     const radio = this.radio;
     if (!radio || !radio.active) {
-      this.radioBeeped = { untilAt: radio?.untilAt ?? 0, count: 0 };
+      this.radioBeeped = { session: 0, count: 0 };
       return;
     }
-    const elapsed = this.serverNow() - radio.startedAt;
-    if (elapsed <= 0) return;
-    const count = morseSignalIndexAt(elapsed);
+    const phase = this.radioPhase();
+    const count = morseSignalIndexAt(phase);
+    // Передача идёт по кругу: на стыке витков счётчик падал бы в ноль и писк
+    // пропадал — поэтому начало нового витка считается новым сигналом.
+    if (count < this.radioBeeped.count) this.radioBeeped.count = 0;
     if (count > this.radioBeeped.count) {
       const signals = count - this.radioBeeped.count;
       for (let index = 0; index < Math.min(signals, 4); index += 1) {
@@ -1916,6 +1937,16 @@ export class GameRenderer {
       }
       this.radioBeeped.count = count;
     }
+  }
+
+  /** Фаза внутри зацикленной передачи: 0…длина передачи. */
+  private radioPhase(): number {
+    const radio = this.radio;
+    if (!radio || !radio.active) return 0;
+    const loop = radioTransmissionMs();
+    const elapsed = this.serverNow() - radio.startedAt;
+    if (loop <= 0 || elapsed <= 0) return 0;
+    return elapsed % loop;
   }
 
   /**
@@ -2078,8 +2109,13 @@ export class GameRenderer {
           this.spawnShards(death.at, death.color);
           this.flash = 1;
           // Стекло получает разряд: дрожь по плоскости и красный налёт.
+          // Какой именно барьер — по тому, где точка удара.
           this.barrierTouchedAt = now;
           this.barrierTouchY = death.at.y;
+          this.barrierTouchWhich =
+            Math.abs(death.at.x - GAME_LOCK_BARRIER_X) < Math.abs(death.at.x - GAME_BARRIER_X)
+              ? 'lock'
+              : 'gate';
           // Брызги стекла: мелкие искры вдоль плоскости, вспышка в точке.
           spawnSparks(this.sparks, {
             x: death.at.x,
@@ -2220,6 +2256,8 @@ export class GameRenderer {
     // берётся у соседних клеток, а непройденное так и остаётся чёрным.
     this.drawRadio(time, nowMs);
     this.drawLockPad(time, nowMs);
+    // Вопросик над мебелью: не пустое место, а понятная подсказка «сюда можно».
+    this.drawInteractMarks(nowMs);
     // Барьер виден всегда — он светится сквозь темноту и сквозь стены, пока
     // ворота закрыты: это ориентир, а не декорация. Второй барьер — такой же.
     this.drawBarrier(time, nowMs);
@@ -3225,9 +3263,10 @@ export class GameRenderer {
     if (sx + cell < 0 || sy + cell < 0 || sx > this.width || sy > this.height) return;
 
     const radio = this.radio;
-    const serverNow = this.serverNow();
     const active = Boolean(radio?.active);
-    const elapsed = active && radio ? serverNow - radio.startedAt : 0;
+    // Передача зациклена: пока кто-то сидит в интерфейсе, лампа мигает без
+    // остановки, а волны на экранчике бегут от той же фазы.
+    const elapsed = active ? this.radioPhase() : 0;
     const lampOn = active && morseLampOn(elapsed);
 
     // Корпус занимает клетку целиком — квадрат, вписанный в разметку пола:
@@ -3369,9 +3408,14 @@ export class GameRenderer {
     ctx.strokeStyle = 'rgba(255, 226, 190, 0.3)';
     ctx.lineWidth = 1;
     ctx.stroke();
+    // Стрелка ручки — это настройка: пока игрок двигает шкалу в интерфейсе,
+    // она так же плавно едет по кругу и на карте. Без настройки — стоит в начале.
+    const target = ((radio?.channel ?? 0) / Math.max(1, GAME_RADIO_CHANNELS - 1)) * 2 - 1;
+    this.radioNeedle += (target - this.radioNeedle) * 0.22;
+    const dial = -Math.PI / 2 + this.radioNeedle * (Math.PI * 0.72);
     ctx.beginPath();
     ctx.moveTo(knobX, knobY);
-    ctx.lineTo(knobX + Math.cos(time * 0.4) * knobR * 0.7, knobY + Math.sin(time * 0.4) * knobR * 0.7);
+    ctx.lineTo(knobX + Math.cos(dial) * knobR * 0.8, knobY + Math.sin(dial) * knobR * 0.8);
     ctx.stroke();
 
     // Лампочка в правом верхнем углу корпуса: она и мигает Морзе.
@@ -3585,6 +3629,99 @@ export class GameRenderer {
     }
 
     ctx.restore();
+  }
+
+  // ------------------------------------------------------ подсказки у мебели
+
+  /** Свой кубик игрока (у мастера своего нет). */
+  private selfCell(): GameCell | null {
+    const me = this.selfView();
+    return me ? me.cell : null;
+  }
+
+  /** Может ли кто-то из кубиков тронуть эту мебель. */
+  private cubeAt(predicate: (cell: GameCell) => boolean): boolean {
+    const me = this.selfCell();
+    if (me) return predicate(me);
+    // Мастеру подсказка нужна, когда у мебели вообще кто-то стоит.
+    return this.players.some((player) => predicate(player.cell));
+  }
+
+  /**
+   * Вопросик над радио и над панелью замка. Панель — только из туннеля: из
+   * комнаты замок видно, но подсказки там нет, туда ещё надо зайти.
+   */
+  private interactMarks(): Array<{ x: number; y: number; alpha: number }> {
+    const marks: Array<{ x: number; y: number; alpha: number }> = [];
+    const cell = this.cell * this.zoom;
+    if (this.cubeAt(isNearRadio)) {
+      marks.push({
+        x: this.screenX(GAME_RADIO_CELL.x) + cell / 2,
+        y: this.screenY(GAME_RADIO_CELL.y) - cell * 0.1,
+        alpha: this.cellAlpha(GAME_RADIO_CELL.x, GAME_RADIO_CELL.y) > 0 ? 1 : 0.55,
+      });
+    }
+    if (this.cubeAt(isNearLockPad)) {
+      const rect = this.lockPadRect();
+      marks.push({ x: rect.x + rect.w / 2, y: rect.y - cell * 0.34, alpha: 1 });
+    }
+    return marks;
+  }
+
+  /** Рисует «?» над мебелью: тёмный кружок, белый знак и мягкий ореол. */
+  private drawInteractMarks(nowMs: number): void {
+    const marks = this.interactMarks();
+    if (marks.length === 0) return;
+    const ctx = this.ctx;
+    const cell = this.cell * this.zoom;
+    const radius = clamp(cell * 0.16, 6, 15);
+
+    for (const mark of marks) {
+      if (
+        mark.x + radius < 0 ||
+        mark.y - radius < 0 ||
+        mark.x - radius > this.width ||
+        mark.y + radius > this.height
+      ) {
+        continue;
+      }
+      // Плавное покачивание и дыхание: знак живой, но не мешает читать карту.
+      const bob = Math.sin(nowMs / 620 + mark.x * 0.01) * radius * 0.16;
+      const pulse = 0.5 + 0.5 * Math.sin(nowMs / 520);
+      const x = mark.x;
+      const y = mark.y + bob;
+
+      ctx.save();
+      ctx.globalAlpha = mark.alpha;
+
+      // Ореол.
+      ctx.globalCompositeOperation = 'lighter';
+      const halo = ctx.createRadialGradient(x, y, 0, x, y, radius * 2.6);
+      halo.addColorStop(0, `rgba(255, 240, 190, ${0.16 + 0.1 * pulse})`);
+      halo.addColorStop(1, 'rgba(255, 220, 150, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(x, y, radius * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+
+      // Кружок.
+      ctx.fillStyle = 'rgba(10, 12, 16, 0.88)';
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(255, 236, 190, ${0.55 + 0.35 * pulse})`;
+      ctx.lineWidth = Math.max(1, radius * 0.1);
+      ctx.stroke();
+
+      // Сам вопросик.
+      ctx.fillStyle = `rgba(255, 246, 220, ${0.82 + 0.18 * pulse})`;
+      ctx.font = `800 ${radius * 1.35}px "Inter", system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('?', x, y + radius * 0.04);
+      ctx.restore();
+    }
   }
 
   // ---------------------------------------------------------------- сущность
@@ -4022,9 +4159,10 @@ export class GameRenderer {
     const zoom = this.zoom;
 
     // След разряда: сколько красного в стекле и насколько оно ещё дрожит.
-    // Второй барьер разрядов от ударов не получает — он гаснет только по коду.
-    const heat = second ? 0 : this.barrierHeat(now);
-    const shake = second ? 0 : this.barrierShake(now);
+    // Каждый барьер носит только свой удар: умер у второго — краснеет второй.
+    const struck = this.barrierTouchWhich === (second ? 'lock' : 'gate');
+    const heat = struck ? this.barrierHeat(now) : 0;
+    const shake = struck ? this.barrierShake(now) : 0;
     const shockY = this.screenY(this.barrierTouchY);
     const cellPx = this.cell * zoom;
     // Смещение ядра: вибрация сильнее всего у точки касания и гаснет вдали.

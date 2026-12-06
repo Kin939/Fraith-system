@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { GameRenderer } from '../components/game/gameRenderer';
+import { PinPanel } from '../components/game/PinPanel';
+import { RadioPanel } from '../components/game/RadioPanel';
+import { GAME_RADIO_CHANNELS } from '../lib/morse';
 import { useGameSocket } from '../hooks/useGameSocket';
 import { useFpsProbe } from '../lib/perf';
 import { GameAudio, isSingleStep } from '../lib/gameAudio';
@@ -210,6 +213,8 @@ export const GamePage: React.FC = () => {
     sendDmTeleport,
     sendDmKill,
     sendRadioUse,
+    sendRadioTune,
+    sendRadioClose,
     sendPinOpen,
     sendPinPress,
     sendPinClose,
@@ -303,6 +308,12 @@ export const GamePage: React.FC = () => {
   );
 
   const radioActor = useMemo(() => cubeNear(isNearRadio), [cubeNear]);
+  /** Кто сидит за радио прямо сейчас (по серверу). */
+  const radioBy = radio?.by ?? null;
+  const [dmRadioOpen, setDmRadioOpen] = useState(false);
+  const [tuneChannel, setTuneChannel] = useState(0);
+  // Интерфейс радио открыт у того, кто его открыл: у игрока — за свой кубик.
+  const radioOpen = isDm ? dmRadioOpen && radioBy !== null : radioBy !== null && radioBy === selfPlayerId;
   const lockActor = useMemo(() => cubeNear(isNearLockPad), [cubeNear]);
   const nearRadio = radioActor !== null;
   const nearLock = lockActor !== null;
@@ -318,8 +329,8 @@ export const GamePage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, []);
   const serverNow = clockNow + clockOffset;
-  const radioBusy = Boolean(radio?.active && radio.untilAt > serverNow);
-  const radioLeft = radioBusy && radio ? Math.max(0, Math.ceil((radio.untilAt - serverNow) / 1000)) : 0;
+  // Радио занято, если за ним сидит другой кубик: свой интерфейс не мешает.
+  const radioBusy = Boolean(radioBy !== null && radioBy !== (isDm ? radioActor : selfPlayerId));
   const lockSolved = Boolean(lock?.solved);
   const pinOwner = lock?.owner != null && lock.owner === selfPlayerId;
 
@@ -349,6 +360,29 @@ export const GamePage: React.FC = () => {
     sendPinClose();
   }, [sendPinClose]);
 
+  /** Открыть радио: сессия живёт, пока игрок в интерфейсе. */
+  const openRadio = useCallback(() => {
+    if (radioActor === null || radioBusy) return;
+    setTuneChannel(radio?.channel ?? 0);
+    if (isDm) setDmRadioOpen(true);
+    sendRadioUse(isDm ? radioActor : undefined);
+  }, [radioActor, radioBusy, radio?.channel, isDm, sendRadioUse]);
+
+  /** Выйти из радио — оно гаснет и замолкает. */
+  const closeRadio = useCallback(() => {
+    setDmRadioOpen(false);
+    sendRadioClose();
+  }, [sendRadioClose]);
+
+  /** Крутим шкалу: интерфейс отзывается сразу, сервер подтверждает канал. */
+  const tuneRadio = useCallback(
+    (next: number) => {
+      setTuneChannel(next);
+      sendRadioTune(next);
+    },
+    [sendRadioTune]
+  );
+
   /**
    * Взаимодействие с тем, что рядом. По клику в саму мебель цель известна, по
    * кнопке и по E — замок важнее радио.
@@ -360,10 +394,10 @@ export const GamePage: React.FC = () => {
         return;
       }
       if (what !== 'lock' && radioActor !== null && !radioBusy) {
-        sendRadioUse(isDm ? radioActor : undefined);
+        openRadio();
       }
     },
-    [lockActor, lockSolved, radioActor, radioBusy, openPin, sendRadioUse, isDm]
+    [lockActor, lockSolved, radioActor, radioBusy, openPin, openRadio]
   );
   const interactRef = useRef(interact);
   interactRef.current = interact;
@@ -373,6 +407,14 @@ export const GamePage: React.FC = () => {
   lockActorRef.current = lockActor;
   const openPinRef = useRef(openPin);
   openPinRef.current = openPin;
+  const radioOpenRef = useRef(radioOpen);
+  radioOpenRef.current = radioOpen;
+  const closeRadioRef = useRef(closeRadio);
+  closeRadioRef.current = closeRadio;
+  const tuneRadioRef = useRef(tuneRadio);
+  tuneRadioRef.current = tuneRadio;
+  const tuneChannelRef = useRef(tuneChannel);
+  tuneChannelRef.current = tuneChannel;
 
   // Замок открыли (или сбросили) — матрица мастера закрывается сама.
   useEffect(() => {
@@ -633,7 +675,12 @@ export const GamePage: React.FC = () => {
       // Писк голоса на каждой напечатанной букве: его слышат все, кто видит экран.
       onTvBeep: (index: number, emotion: GameTvEmotion) => audioRef.current?.playTvBeep(emotion, index),
       // Морзянка радио: точка звонче, тире ниже — как и мигает лампочка.
-      onRadioSignal: (_index: number, tone: 'dot' | 'dash') => audioRef.current?.playMorse(tone),
+      // Тот, кто сидит в интерфейсе радио, морзянку не слышит: он занят
+      // поиском волны, а передачу слушает второй игрок по карте.
+      onRadioSignal: (_index: number, tone: 'dot' | 'dash') => {
+        if (radioOpenRef.current) return;
+        audioRef.current?.playMorse(tone);
+      },
       // Голос сущности: тот же писк, что у телевизора, только грубее.
       onEntityBeep: (index: number) => audioRef.current?.playEntityBeep(index),
       // Клик по панели замка: игрок сразу открывает матрицу, мастер — ещё и
@@ -764,6 +811,10 @@ export const GamePage: React.FC = () => {
           closePin();
           return;
         }
+        if (radioOpenRef.current) {
+          closeRadioRef.current();
+          return;
+        }
         if (lockPanelRef.current) {
           setLockPanelOpen(false);
           return;
@@ -783,9 +834,21 @@ export const GamePage: React.FC = () => {
         setActiveTab(isDm ? 'dm' : 'character');
         return;
       }
-      // Пока открыта матрица кода, экран занят ею: ни шага, ни чата — только
-      // Esc (он обработан выше). Иначе кубик уходил бы от замка вслепую.
+      // Пока открыт интерфейс мебели, экран занят им: ни шага, ни чата —
+      // только Esc и стрелки настройки. Иначе кубик уходил бы от мебели вслепую.
       if (pinOpenRef.current) return;
+      if (radioOpenRef.current) {
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          tuneRadioRef.current((tuneChannelRef.current + GAME_RADIO_CHANNELS - 1) % GAME_RADIO_CHANNELS);
+          return;
+        }
+        if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          tuneRadioRef.current((tuneChannelRef.current + 1) % GAME_RADIO_CHANNELS);
+        }
+        return;
+      }
       // E (и русская У) — то же, что кнопка взаимодействия: у мебели это
       // всегда работает, даже если кнопку не заметили.
       if (!event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -1099,21 +1162,22 @@ export const GamePage: React.FC = () => {
                 : 'border-white/25 text-white/70 hover:border-white/70 hover:text-white'
             }`}
           >
+            {/* Тот самый вопросик: не пустое место, а понятный знак «сюда можно». */}
             <span
-              className={`h-1.5 w-1.5 ${
+              className={`flex h-4 w-4 items-center justify-center rounded-full border text-[9px] leading-none font-bold ${
                 (nearRadio && radioBusy) || (nearLock && lockSolved)
-                  ? 'bg-amber-400/60'
-                  : 'bg-white/60'
+                  ? 'border-amber-400/40 text-amber-400/60'
+                  : 'border-white/60 text-white/85'
               }`}
-            />
+            >
+              ?
+            </span>
             {nearLock
               ? lockSolved
                 ? 'Замок открыт'
                 : 'Взаимодействовать · замок'
               : radioBusy
-                ? radioLeft > 1
-                  ? `Радио говорит… ${radioLeft} с`
-                  : 'Радио говорит…'
+                ? 'Радио занято'
                 : 'Взаимодействовать · радио'}
             {isDm && (nearLock ? lockActor : radioActor) !== null && (
               <span className="text-white/30">· кубик {nearLock ? lockActor : radioActor}</span>
@@ -1123,58 +1187,30 @@ export const GamePage: React.FC = () => {
         </div>
       )}
 
-      {/* Матрица кодового замка: во весь экран, только у того, кто открыл.
-          Подсказок нет — нажал число и нажал дальше. */}
+      {/* Замок: компактная панель в стиле той, что висит на карте, только у
+          того, кто её открыл. Всё остальное затемнено — подсказок нет. */}
       {pinOpen && (
-        <div className="fixed inset-0 z-[140] flex flex-col items-center justify-center gap-5 bg-black/94 px-6 py-8">
-          <div className="flex w-full max-w-[1180px] items-baseline justify-between">
-            <span className="text-[10px] uppercase tracking-[0.34em] text-white/30">
-              код доступа
-            </span>
-            <span className="text-[10px] uppercase tracking-[0.24em] text-white/20">
-              {lock?.entry.length ?? 0} / {lock?.length ?? 10}
-            </span>
-          </div>
+        <PinPanel
+          values={pinMatrix}
+          cols={PIN_COLS}
+          entry={lock?.entry ?? []}
+          length={lock?.length ?? 10}
+          solved={lockSolved}
+          onPress={sendPinPress}
+          onClose={closePin}
+        />
+      )}
 
-          <div
-            className="grid w-full max-w-[1180px] gap-[3px]"
-            style={{ gridTemplateColumns: `repeat(${PIN_COLS}, minmax(0, 1fr))` }}
-          >
-            {pinMatrix.map((value, index) => (
-              <button
-                key={index}
-                type="button"
-                onClick={() => sendPinPress(value)}
-                className="flex aspect-square items-center justify-center border border-white/[0.06] text-[11px] tabular-nums text-white/45 transition-colors duration-100 hover:border-white/40 hover:text-white focus-visible:border-white focus-visible:text-white focus-visible:outline-none"
-              >
-                {value}
-              </button>
-            ))}
-          </div>
-
-          {/* Что уже нажато — теми же числами, без единой подсказки о верности. */}
-          <div className="flex min-h-[18px] w-full max-w-[1180px] items-center gap-1.5">
-            {(lock?.entry ?? []).map((value, index) => (
-              <span
-                key={`${index}-${value}`}
-                className="border border-white/10 px-1.5 py-0.5 text-[10px] tabular-nums text-white/30"
-              >
-                {value}
-              </span>
-            ))}
-            <span className="ml-auto text-[9px] uppercase tracking-[0.26em] text-white/20">
-              Esc — закрыть
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={closePin}
-            className="border border-white/15 px-5 py-2 text-[10px] uppercase tracking-[0.26em] text-white/35 transition-colors duration-200 hover:border-white/50 hover:text-white"
-          >
-            закрыть
-          </button>
-        </div>
+      {/* Радио: поиск волны и случайные числа. Морзянку тот, кто сидит здесь,
+          не видит вовсе — её читает второй игрок по карте. */}
+      {radioOpen && (
+        <RadioPanel
+          epoch={radio?.epoch ?? 0}
+          clockOffset={clockOffset}
+          channel={tuneChannel}
+          onTune={tuneRadio}
+          onClose={closeRadio}
+        />
       )}
 
       {/* Панель мастера у кодового замка: кто вводит, что уже нажал и сброс.
