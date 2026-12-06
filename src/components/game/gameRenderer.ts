@@ -31,6 +31,7 @@ import {
   GAME_TV_SYLLABLE_CHARS,
   GAME_TV_TYPE_MS,
   GAME_TV_WAKE_MS,
+  GAME_VISION_DEATH_HOLD_MS,
   GAME_VISION_RADIUS,
   GAME_WORLD,
   cellCenter,
@@ -466,7 +467,7 @@ export class GameRenderer {
   /** Второй барьер рисуется в свой слой: у каждого своя плоскость и свой фейд. */
   private barrierCanvas2: HTMLCanvasElement | null = null;
 
-  // ----------------------------------------------------------- телевизор и туман
+  // ------------------------------------------------------------- телевизор и обзор
   /** Состояние телевизора с сервера; `null` — игрок не в той комнате. */
   private tv: GameTvState | null = null;
 
@@ -513,10 +514,12 @@ export class GameRenderer {
   private tvBeeped = { id: -1, count: 0 };
   private chats: ChatView[] = [];
 
-  /** Клетки в поле зрения игрока (у мастера пусто — он видит всё). */
+  /**
+   * Клетки в обзоре игрока прямо сейчас (у мастера пусто — он видит всё).
+   * Памяти о пройденном больше нет: туман заменён на зрение куба — видно
+   * ровно то, что попадает в круг радиусом десять клеток и не закрыто стеной.
+   */
   private visibleCells = new Set<string>();
-  /** Клетки, которые игрок уже видел, — рисуются тусклой памятью. */
-  private exploredCells = new Set<string>();
   private fogKey = '';
   /** Круг света игрока в мировых координатах: стены дают тени. */
   private visionPolygon: Array<{ x: number; y: number }> = [];
@@ -524,18 +527,15 @@ export class GameRenderer {
   private visionCenter = { x: 0, y: 0 };
 
   private resizeObserver: ResizeObserver | null = null;
-  /** Маска тумана в низком разрешении: растягивается — значит, края мягкие. */
+  /** Маска обзора в низком разрешении: растягивается — значит, края мягкие. */
   private fogCanvas: HTMLCanvasElement | null = null;
-  /** Готовый размытый слой тумана: пересобирается только при смене кадра. */
+  /** Готовый размытый слой маски: пересобирается только при смене кадра. */
   private fogLayerCanvas: HTMLCanvasElement | null = null;
-  /** Подпись кадра тумана (камера, зрение, размер): пока та же — не считаем. */
+  /** Подпись кадра обзора (камера, зрение, размер): пока та же — не считаем. */
   private fogSignature = '';
   /** Плитка пола: один градиент на размер клетки вместо градиента на клетку. */
   private floorTileCanvas: HTMLCanvasElement | null = null;
   private floorTilePx = 0;
-  /** Память о пройденном: мягкие пятна уже увиденных клеток, в клетках мира. */
-  private memoryCanvas: HTMLCanvasElement | null = null;
-  private memoryKey = '';
 
   constructor(options: GameRendererOptions) {
     this.canvas = options.canvas;
@@ -558,7 +558,6 @@ export class GameRenderer {
     this.onLockClick = options.onLockClick;
     this.onRadioClick = options.onRadioClick;
     this.onInteract = options.onInteract;
-    this.loadExplored();
   }
 
   // ----------------------------------------------------------------- lifecycle
@@ -777,39 +776,12 @@ export class GameRenderer {
     this.chats = this.chats.filter((chat) => this.serverNow() - chat.startedAt < GAME_CHAT_MS + 1_500);
   }
 
-  // ------------------------------------------------------------------- туман
-
-  private exploredStorageKey(): string {
-    return this.selfPlayerId === null ? '' : `fraith:room:seen:p${this.selfPlayerId}`;
-  }
-
-  private loadExplored(): void {
-    const key = this.exploredStorageKey();
-    if (!key || typeof localStorage === 'undefined') return;
-    try {
-      const raw = localStorage.getItem(key);
-      if (!raw) return;
-      for (const part of raw.split(',')) {
-        if (/^-?\d+:-?\d+$/.test(part)) this.exploredCells.add(part);
-      }
-    } catch {
-      /* приватный режим — живём без памяти */
-    }
-  }
-
-  private persistExplored(): void {
-    const key = this.exploredStorageKey();
-    if (!key || typeof localStorage === 'undefined') return;
-    try {
-      localStorage.setItem(key, Array.from(this.exploredCells).join(','));
-    } catch {
-      /* переполнение или запрет — не беда */
-    }
-  }
+  // ------------------------------------------------------------------- обзор
 
   /**
-   * Пересчёт поля зрения. У мастера тумана нет вовсе, у игрока — обход по
-   * проходимым клеткам в радиусе шести: стены зрение не пропускают.
+   * Пересчёт обзора. У мастера маски нет вовсе, у игрока — круг радиусом
+   * десять клеток по проходимым клеткам: стены и закрытые барьеры зрение не
+   * пропускают. Памяти о пройденном нет — обзор живёт только здесь и сейчас.
    */
   private updateFog(): void {
     const me = this.selfView();
@@ -826,12 +798,13 @@ export class GameRenderer {
     }
     const key = me ? `${me.playerId}:${me.cell.x}:${me.cell.y}:${gate ? 1 : 0}:${lock ? 1 : 0}` : '';
     // Своего кубика в снапшоте ещё нет (первый кадр, переподключение): зрение
-    // не сбрасываем — иначе туман гаснет целиком и на кадр открывает всю карту.
+    // не сбрасываем — иначе маска гаснет целиком и на кадр открывает всю карту.
     if (!me) return;
 
-    // Кубик погиб — свет остаётся там, где его настигли: без этого экран
-    // чернел целиком и кометы из чёрной комнаты не было видно.
-    const death = this.selfDeath();
+    // Кубик погиб — обзор ещё полторы секунды стоит там, где его настигли, и
+    // только потом возвращается к кубу на точке возрождения. Без этого экран
+    // чернел целиком, и кометы из чёрной комнаты не было видно.
+    const death = this.selfVisionDeath();
     const deathKey = death
       ? `d:${death.key}:${death.at.x.toFixed(2)}:${death.at.y.toFixed(2)}:${gate ? 1 : 0}:${lock ? 1 : 0}`
       : '';
@@ -848,64 +821,6 @@ export class GameRenderer {
       this.visionPolygon = visionPolygonFrom(me.cell, GAME_VISION_RADIUS, gate, lock);
       this.visionCenter = { x: me.cell.x + 0.5, y: me.cell.y + 0.5 };
     }
-    let grown = false;
-    for (const cell of this.visibleCells) {
-      if (!this.exploredCells.has(cell)) {
-        this.exploredCells.add(cell);
-        grown = true;
-      }
-    }
-    if (grown) this.persistExplored();
-  }
-
-  /**
-   * Память о пройденном: мягкие пятна уже увиденных клеток. Считается один раз
-   * на прирост памяти и живёт в собственной маленькой канве — каждый кадр её
-   * только подставляют под камеру, а не пересобирают.
-   */
-  private drawMemory(fctx: CanvasRenderingContext2D, scale: number): void {
-    if (this.exploredCells.size === 0) return;
-    const key = `${this.exploredCells.size}`;
-    const cellPx = 10;
-    const w = Math.ceil(GAME_WORLD.maxX * cellPx);
-    const h = Math.ceil((GAME_WORLD.maxY - GAME_WORLD.minY) * cellPx);
-    if (!this.memoryCanvas) this.memoryCanvas = document.createElement('canvas');
-    if (this.memoryCanvas.width !== w || this.memoryCanvas.height !== h) {
-      this.memoryCanvas.width = w;
-      this.memoryCanvas.height = h;
-      this.memoryKey = '';
-    }
-    const mctx = this.memoryCanvas.getContext('2d');
-    if (!mctx) return;
-
-    if (this.memoryKey !== key) {
-      this.memoryKey = key;
-      mctx.setTransform(1, 0, 0, 1, 0, 0);
-      mctx.clearRect(0, 0, w, h);
-      mctx.fillStyle = '#000000';
-      for (const cellKey of this.exploredCells) {
-        const [cx, cy] = cellKey.split(':').map(Number);
-        const px = (cx + 0.5) * cellPx;
-        const py = (cy + 0.5 - GAME_WORLD.minY) * cellPx;
-        const r = cellPx * 1.35;
-        const blob = mctx.createRadialGradient(px, py, 0, px, py, r);
-        blob.addColorStop(0, 'rgba(0, 0, 0, 0.55)');
-        blob.addColorStop(0.62, 'rgba(0, 0, 0, 0.34)');
-        blob.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        mctx.fillStyle = blob;
-        mctx.beginPath();
-        mctx.arc(px, py, r, 0, Math.PI * 2);
-        mctx.fill();
-      }
-    }
-
-    fctx.save();
-    fctx.globalCompositeOperation = 'destination-out';
-    fctx.imageSmoothingEnabled = true;
-    const sx = this.screenX(0) * scale;
-    const sy = this.screenY(GAME_WORLD.minY) * scale;
-    fctx.drawImage(this.memoryCanvas, sx, sy, w * scale, h * scale);
-    fctx.restore();
   }
 
   /**
@@ -916,7 +831,7 @@ export class GameRenderer {
    */
   private drawFog(): void {
     if (this.isDm || this.selfPlayerId === null) return;
-    // Никаких «нечего рисовать — пропустим кадр»: раньше туман исчезал на
+    // Никаких «нечего рисовать — пропустим кадр»: раньше маска исчезала на
     // первом кадре (и при переподключении), и карта на миг открывалась целиком.
     // Маска рисуется всегда: нет света — значит темнота.
 
@@ -933,11 +848,11 @@ export class GameRenderer {
     const px = (this.cell * this.zoom) / 4;
     const camX = Math.round(this.camera.x * px * 4) / 4;
     const camY = Math.round(this.camera.y * px * 4) / 4;
-    // Смерть своего кубика светит сквозь туман: пока идёт её анимация, подпись
+    // Смерть своего кубика светит сквозь маску: пока идёт её анимация, подпись
     // меняется вместе с фазой, иначе свет «застыл» бы на первом кадре.
     const deathLight = this.selfDeath();
     const deathPhase = deathLight ? Math.round((performance.now() - deathLight.startedAt) / 40) : -1;
-    const signature = `${fw}x${fh}|${camX}|${camY}|${this.zoom.toFixed(3)}|${this.fogKey}|${this.exploredCells.size}|${this.gateOpen ? 1 : 0}|${this.lock?.solved ? 1 : 0}|${this.dpr}|${deathPhase}`;
+    const signature = `${fw}x${fh}|${camX}|${camY}|${this.zoom.toFixed(3)}|${this.fogKey}|${this.gateOpen ? 1 : 0}|${this.lock?.solved ? 1 : 0}|${this.dpr}|${deathPhase}`;
     if (!this.fogLayerCanvas) this.fogLayerCanvas = document.createElement('canvas');
     const layer = this.fogLayerCanvas;
     const compose = signature !== this.fogSignature || layer.width === 0;
@@ -966,9 +881,6 @@ export class GameRenderer {
     fctx.fillStyle = '#000000';
     fctx.fillRect(0, 0, fw, fh);
 
-    // Память о пройденном — бледные пятна под текущим светом.
-    this.drawMemory(fctx, scale);
-
     // Круг света: полигон видимости, залитый радиальным градиентом.
     const points = this.visionPolygon;
     if (points.length > 2) {
@@ -996,7 +908,7 @@ export class GameRenderer {
     }
 
     // Свет смерти: пока свой кубик рассыпается и летит кометой, вокруг точки
-    // смерти и точки возрождения туман расступается — иначе комету не видно.
+    // смерти и точки возрождения маска расступается — иначе комету не видно.
     this.punchDeathLights(fctx, scale);
 
     // Размытие доводит маску до «сферы»: углов клеток не видно вовсе. Считаем
@@ -1038,7 +950,7 @@ export class GameRenderer {
   }
 
   /**
-   * Свет смерти: два пятна в маске тумана — там, где кубик погиб, и там, где
+   * Свет смерти: два пятна в маске обзора — там, где кубик погиб, и там, где
    * он встанет снова. Комета летит между ними, и раньше половина пути шла по
    * сплошной черноте.
    */
@@ -1075,12 +987,21 @@ export class GameRenderer {
     fctx.restore();
   }
 
-  /** 1 — клетку видно сейчас, 0.22 — видели раньше, 0 — не видели никогда. */
+  /** 1 — клетка в обзоре куба прямо сейчас, 0 — её не видно (и не видно было). */
   private cellAlpha(x: number, y: number): number {
     if (this.isDm || this.selfPlayerId === null) return 1;
-    const key = gameCellKey(x, y);
-    if (this.visibleCells.has(key)) return 1;
-    return this.exploredCells.has(key) ? 0.22 : 0;
+    return this.visibleCells.has(gameCellKey(x, y)) ? 1 : 0;
+  }
+
+  /**
+   * Смерть, пока обзор стоит на её месте. Обзор держится полторы секунды после
+   * удара, а дальше возвращается к кубу — за это время комета успевает
+   * оторваться от стены, а игрок понимает, что произошло.
+   */
+  private selfVisionDeath(): DeathAnim | null {
+    const death = this.selfDeath();
+    if (!death) return null;
+    return performance.now() - death.startedAt < GAME_VISION_DEATH_HOLD_MS ? death : null;
   }
 
   // -------------------------------------------------------------- телевизор
@@ -2304,50 +2225,52 @@ export class GameRenderer {
     this.drawSpawnPads();
     this.drawPlates(time);
     // Мост в пустоту и белый шум на его конце — часть пола, как и всё
-    // остальное: они гаснут под туманом вместе с комнатой.
+    // остальное: они гаснут под маской обзора вместе с комнатой.
     this.drawBridge(time, nowMs);
     this.drawTeleportTargets();
-    this.drawComets(nowMs);
     this.drawFlights(nowMs);
     this.drawShards();
     this.drawPlayers(time, nowMs);
     // Искры и свет удара — поверх кубиков: разряд бьёт по ним, а не под ними.
     drawSparks(this.ctx, this.sparks, (x, y) => ({ x: this.screenX(x), y: this.screenY(y) }), this.cell * this.zoom);
     this.drawBursts(nowMs);
-    // Электричество вселения — сразу поверх кубика, под стрелки и туман:
+    // Электричество вселения — сразу поверх кубика, под стрелки и обзор:
     // это вспышка вокруг того, в кого только что вошёл мастер.
     this.drawPossessions(nowMs);
     this.drawArrows(time);
-    // Туман — мягкой маской поверх мира: он гасит всё, что игрок не видит,
-    // но не трогает ни телевизор, ни надписи, ни реплики.
+    // Обзор — мягкая маска поверх мира: она гасит всё, что куб сейчас не видит.
+    // Памяти о пройденном нет: комнату видно, только пока она в круге зрения.
     this.drawFog();
     // Радио и панель замка стоят в клетках, куда нельзя ступить: полигон
-    // зрения такие клетки не накрывает, и туман съел бы их целиком. Поэтому
-    // они идут поверх маски — но только там, где рядом есть свет: прозрачность
-    // берётся у соседних клеток, а непройденное так и остаётся чёрным.
+    // зрения такие клетки не накрывает, и маска съела бы их целиком. Поэтому
+    // они идут поверх неё — но только там, где рядом есть свет: прозрачность
+    // берётся у соседних клеток, а невидимое так и остаётся чёрным.
     this.drawRadio(time, nowMs);
     this.drawLockPad(time, nowMs);
     // Барьер виден всегда — он светится сквозь темноту и сквозь стены, пока
     // ворота закрыты: это ориентир, а не декорация. Второй барьер — такой же.
     this.drawBarrier(time, nowMs);
     this.drawBarrier2(time, nowMs);
+    // Комета смерти — поверх обзора: летящий куб и его хвост видны всегда, как
+    // бы далеко ни унесло кубик от того места, где его настигли.
+    this.drawComets(nowMs);
     this.drawFlash();
     this.drawExposure();
     this.drawDeathLabels(nowMs);
     this.drawChats();
     // Телевизор — самый верхний слой карты: корпус и его текст идут поверх
-    // пола, тумана, кубиков, надписей и реплик. Мастер может увести его в
+    // пола, маски обзора, кубиков, надписей и реплик. Мастер может увести его в
     // любую точку, и он не должен ни под кем оказываться.
     this.drawTvMoveTarget(nowMs);
     this.drawTv(time, nowMs);
     this.drawTvMessage(nowMs);
     // Сущность висит в пустоте над мостом: она светится и потому видна поверх
-    // тумана — как и её реплика.
+    // обзора — как и её реплика.
     this.drawEntity(time, nowMs);
     this.drawLaserDeath(nowMs);
     this.drawEntityText(nowMs);
     // Знак «?» — поверх вообще всего: он висит на корпусе мебели, лицом к
-    // игроку, и его не должен закрашивать ни туман, ни барьер, ни реплика.
+    // игроку, и его не должен закрашивать ни обзор, ни барьер, ни реплика.
     this.drawFurnitureMarks(time);
     // Разряд молнии мастера — самый верхний слой: убийство должно читаться
     // даже тогда, когда кубик стоит под телевизором или под сущностью.
@@ -2446,7 +2369,7 @@ export class GameRenderer {
     };
 
     // Ребро между двумя клетками видно так же хорошо, как лучшая из них:
-    // берём максимум, чтобы память тумана не «съедала» границу комнаты.
+    // берём максимум, чтобы маска обзора не «съедала» границу комнаты.
     const alphaAt = (cx: number, cy: number): number => (isFloorCell(cx, cy) ? this.cellAlpha(cx, cy) : 0);
 
     // Верхняя граница мира отрицательная (над комнатой B висит телевизор),
@@ -3743,7 +3666,7 @@ export class GameRenderer {
   /**
    * Видна ли сущность: мастеру — всегда, игроку — только из третьей комнаты
    * и с моста. Раньше хватало «она рядом или говорит», и из-за этого сгусток
-   * с репликой выскакивал на секунду даже из второй комнаты, сквозь туман.
+   * с репликой выскакивал на секунду даже из второй комнаты, сквозь маску обзора.
    */
   private entityVisible(): boolean {
     if (this.isDm) return true;
@@ -3912,7 +3835,7 @@ export class GameRenderer {
   /**
    * Сущность — красный сгусток: круг в центре, вокруг него вращаются
    * треугольники, внутри горит глаз. Она висит в пустоте, поэтому рисуется
-   * поверх тумана: свет от неё виден раньше, чем стены.
+   * поверх маски обзора: свет от неё виден раньше, чем стены.
    */
   private drawEntity(time: number, nowMs: number): void {
     if (!this.entityVisible()) return;
@@ -4043,7 +3966,7 @@ export class GameRenderer {
     if (!message) return;
     // Реплику видно оттуда же, откуда сущность: из третьей комнаты и с моста.
     // Раньше текст выскакивал у всех, кто получил состояние, и на секунду
-    // засвечивал карту сквозь туман.
+    // засвечивал карту сквозь маску обзора.
     if (!this.entityVisible()) return;
 
     const serverNow = this.serverNow();
@@ -5873,7 +5796,7 @@ export class GameRenderer {
       if (death && performance.now() - death.startedAt < deathTotal(death)) continue;
       // Личный таймер: пока не истёк — стрелок нет.
       if (!this.isDm && view.readyAt > now) continue;
-      // В тумане чужие стрелки не рисуем: их куба всё равно не видно.
+      // Вне обзора чужие стрелки не рисуем: их куба всё равно не видно.
       if (!this.isDm && view.playerId !== this.selfPlayerId) {
         if (this.cellAlpha(view.cell.x, view.cell.y) < 0.5) continue;
       }
@@ -5963,17 +5886,21 @@ export class GameRenderer {
   }
 
   /**
-   * «?» у мебели — на оси кубика, ровно как стрелки шага.
+   * «?» у мебели — на месте стрелки шага и едет вместе с кубом.
    *
-   * Барьер прячет стрелку и ставит на её место «?»; у мебели знак живёт так же —
-   * половина клетки от центра кубика по той оси, где стоит мебель. Вариантов
-   * два: **сбоку** (кубик в той же строке, что и радио) и **сверху** (кубик под
-   * радио; у панели замка — всегда сверху, она висит над туннелем). Наискосок
-   * знака нет вовсе: там, где кубик стоит углом к мебели, то же место занимает
-   * стрелка шага, и знак воровал бы у неё клик.
+   * У барьера знак не «висит на стекле»: он стоит там, где была бы стрелка, и
+   * потому сдвигается вместе с кубом, пока тот доезжает до клетки. У мебели
+   * теперь ровно так же: точка берётся от **живой** позиции куба (`view.x`,
+   * `view.y`, а не от номера клетки), поэтому знак подъезжает вместе с ним, а
+   * не прыгает на границу клеток в конце хода.
+   *
+   * Место — половина клетки от центра куба в сторону мебели, по оси: **сбоку**
+   * (кубик в той же строке, что и радио) или **сверху** (кубик под радио; у
+   * панели замка — всегда сверху, она висит над туннелем). Наискосок знака нет
+   * вовсе: там это место занимает стрелка шага, и знак воровал бы у неё клик.
    *
    * Это не шаг: клик по знаку открывает интерфейс, а кубик остаётся на месте.
-   * Рисуется знак последним слоем кадра — поверх корпуса, тумана и барьера.
+   * Рисуется знак последним слоем кадра — поверх корпуса, обзора и барьера.
    */
   private drawFurnitureMarks(time: number): void {
     this.furnitureMarks = [];
@@ -5998,23 +5925,28 @@ export class GameRenderer {
       const death = this.deaths.get(view.key);
       if (death && performance.now() - death.startedAt < deathTotal(death)) continue;
 
-      // Свет: знак стоит на границе своей клетки, а своя клетка освещена всегда.
+      // Свет: своя клетка освещена всегда, иначе знака не видно вовсе.
       const lit = this.cellAlpha(view.cell.x, view.cell.y) > 0.05;
       const marks: Array<{ what: 'radio' | 'lock'; x: number; y: number; lit: boolean }> = [];
 
+      // Живой центр куба: знак стоит на полклетки от него, как стрелка шага.
+      const cx = this.screenX(view.x);
+      const cy = this.screenY(view.y);
+
       if (isNearRadio(view.cell)) {
-        const at = this.sideMarkPoint(view.cell, GAME_RADIO_CELL);
-        if (at) marks.push({ what: 'radio', x: at.x, y: at.y, lit });
+        const dx = GAME_RADIO_CELL.x - view.cell.x;
+        const dy = GAME_RADIO_CELL.y - view.cell.y;
+        if (dy === 0 && dx !== 0) {
+          marks.push({ what: 'radio', x: cx + Math.sign(dx) * cellPx * 0.5, y: cy, lit });
+        } else if (dx === 0 && dy !== 0) {
+          marks.push({ what: 'radio', x: cx, y: cy + Math.sign(dy) * cellPx * 0.5, lit });
+        }
+        // Наискосок — знака нет: там стоит стрелка шага.
       }
 
       if (isNearLockPad(view.cell)) {
         // Панель висит над туннелем: знак только сверху, над кубиком.
-        marks.push({
-          what: 'lock',
-          x: this.screenX(view.cell.x + 0.5),
-          y: this.screenY(view.cell.y),
-          lit,
-        });
+        marks.push({ what: 'lock', x: cx, y: cy - cellPx * 0.5, lit });
       }
 
       for (const mark of marks) {
@@ -6035,25 +5967,6 @@ export class GameRenderer {
         });
       }
     }
-  }
-
-  /**
-   * Точка «?» сбоку или сверху — на оси кубика, как у стрелок шага: половина
-   * клетки от его центра в сторону мебели. Кубик стоит к мебели углом — знака
-   * нет (`null`): место стрелки занимать нельзя.
-   */
-  private sideMarkPoint(cell: GameCell, furniture: GameCell): { x: number; y: number } | null {
-    const dx = furniture.x - cell.x;
-    const dy = furniture.y - cell.y;
-    const cx = cell.x + 0.5;
-    const cy = cell.y + 0.5;
-    if (dy === 0 && dx !== 0) {
-      return { x: this.screenX(cx + Math.sign(dx) * 0.5), y: this.screenY(cy) };
-    }
-    if (dx === 0 && dy !== 0) {
-      return { x: this.screenX(cx), y: this.screenY(cy + Math.sign(dy) * 0.5) };
-    }
-    return null;
   }
 
   /**

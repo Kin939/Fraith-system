@@ -251,6 +251,51 @@ try {
     }
   }
 
+  /* ------------------------------------- знак едет вместе с кубом */
+
+  {
+    // Кубик переезжает из клетки сбоку от радио в клетку под ним: знак не
+    // прыгает на новое место в конце хода, а ползёт вместе с кубом — ровно так
+    // ведёт себя «?» у барьера, потому что он стоит на месте стрелки шага.
+    const { renderer, marks } = frame({ cell: radioSpot });
+    const before = marks.find((mark) => mark.what === 'radio');
+    const below = { x: radio.x, y: radio.y + 1 };
+
+    renderer.setPlayers([
+      {
+        key: 'p1',
+        playerId: 1,
+        cell: below,
+        color: '#67e8f9',
+        online: true,
+        present: true,
+        readyAt: 0,
+        dim: 0,
+      },
+    ]);
+    renderer.update?.(1 / 60, 9000);
+    renderer.render(9000, 9000);
+
+    const mid = renderer.furnitureMarks.find((mark) => mark.what === 'radio');
+    const restX = renderer.screenX(below.x + 0.5);
+    const view = renderer.views.get('p1');
+    const half = renderer.cell * renderer.zoom * 0.5;
+    check('после шага знак у радио на месте', Boolean(mid), JSON.stringify(renderer.furnitureMarks));
+    check(
+      'знак не перескочил на новое место сразу',
+      mid && Math.abs(mid.x - restX) > 2,
+      mid && `${mid.x.toFixed(1)} вместо ${restX.toFixed(1)}`
+    );
+    check(
+      '…а стоит на живой позиции куба, а не на номере клетки',
+      mid &&
+        view &&
+        Math.abs(mid.x - renderer.screenX(view.x)) < 0.5 &&
+        Math.abs(mid.y - (renderer.screenY(view.y) - half)) < 0.5,
+      mid && view && `${mid.x.toFixed(1)};${mid.y.toFixed(1)} против ${renderer.screenX(view.x).toFixed(1)}`
+    );
+  }
+
   /* ---------------------------------------------------------- панель замка */
 
   // Второй клетки туннеля (14;2) здесь нет намеренно: панель у неё уже вне

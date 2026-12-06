@@ -618,6 +618,11 @@ export const GAME_CHAT_COOLDOWN_MS = 700;
 export const GAME_CHAT_MAX_CHARS = 100;
 /** Радиус зрения игрока в клетках: круг света вокруг кубика. */
 export const GAME_VISION_RADIUS = 10;
+/**
+ * Сколько обзор стоит на месте смерти куба. После удара полторы секунды видно
+ * то место, где кубик погиб, и только потом обзор возвращается к кубу.
+ */
+export const GAME_VISION_DEATH_HOLD_MS = 1500;
 
 /** Сколько живёт сообщение телевизора указанной длины. */
 export function tvTextLifetime(chars: number): number {

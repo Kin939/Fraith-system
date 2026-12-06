@@ -526,7 +526,7 @@ if (cDm) {
     dmSync.payload.tv?.phase
   );
   check(
-    'телевизор приходит и игрокам первой комнаты — туман его не прячет',
+    'телевизор приходит и игрокам первой комнаты — обзор его не прячет',
     sync1.payload.tv !== null &&
       sync2.payload.tv !== null &&
       typeof sync1.payload.tv?.at?.x === 'number' &&
@@ -1468,22 +1468,22 @@ check(
   map.GAME_SPAWNS[1].x === 0 && map.GAME_SPAWNS[2].y === 2 && map.GAME_SPAWNS[3].y === 3
 );
 
-/* ------------------------------------------------------------------ туман */
+/* ------------------------------------------------------------------ обзор */
 
 const eyeRoomA = map.visionFrom({ x: 2, y: 2 });
-check('туман: игрок видит свою клетку', eyeRoomA.has('2:2'));
-check('туман: радиус десять клеток', map.GAME_VISION_RADIUS === 10);
-check('туман: не видно за барьером', !eyeRoomA.has('8:2') && !eyeRoomA.has('9:2'), [...eyeRoomA].length);
-check('туман: чужая комната не просвечивает', !eyeRoomA.has('11:1'), [...eyeRoomA].length);
+check('обзор: игрок видит свою клетку', eyeRoomA.has('2:2'));
+check('обзор: радиус десять клеток', map.GAME_VISION_RADIUS === 10);
+check('обзор: не видно за барьером', !eyeRoomA.has('8:2') && !eyeRoomA.has('9:2'), [...eyeRoomA].length);
+check('обзор: чужая комната не просвечивает', !eyeRoomA.has('11:1'), [...eyeRoomA].length);
 check(
-  'туман: поле зрения индивидуально',
+  'обзор: поле зрения индивидуально',
   map.visionFrom({ x: 2, y: 2 }).size !== map.visionFrom({ x: 11, y: 1 }).size
 );
 const eyeRoomB = map.visionFrom({ x: 11, y: 1 });
-check('туман: из второй комнаты видно её саму', eyeRoomB.has('11:1') && eyeRoomB.has('9:0'));
-check('туман: из второй комнаты не видно первую', !eyeRoomB.has('2:2') && !eyeRoomB.has('1:1'));
+check('обзор: из второй комнаты видно её саму', eyeRoomB.has('11:1') && eyeRoomB.has('9:0'));
+check('обзор: из второй комнаты не видно первую', !eyeRoomB.has('2:2') && !eyeRoomB.has('1:1'));
 check(
-  'туман: клетки за стенами не попадают в обзор',
+  'обзор: клетки за стенами не попадают в обзор',
   [...eyeRoomA].every((key) => {
     const [x, y] = key.split(':').map(Number);
     return map.isWalkable(x, y);
@@ -1491,22 +1491,22 @@ check(
 );
 const eyeOpenGate = map.visionFrom({ x: 4, y: 2 }, map.GAME_VISION_RADIUS, true);
 const eyeClosedGate = map.visionFrom({ x: 4, y: 2 }, map.GAME_VISION_RADIUS, false);
-check('туман: закрытый барьер держит обзор в комнате', !eyeClosedGate.has('7:2') && !eyeClosedGate.has('9:2'));
+check('обзор: закрытый барьер держит обзор в комнате', !eyeClosedGate.has('7:2') && !eyeClosedGate.has('9:2'));
 check(
-  'туман: открытые ворота открывают проход',
+  'обзор: открытые ворота открывают проход',
   eyeOpenGate.has('5:2') && eyeOpenGate.has('7:2') && eyeOpenGate.has('9:2'),
   [...eyeOpenGate]
 );
-check('туман: за открытыми воротами видно дальше', eyeOpenGate.size > eyeClosedGate.size);
+check('обзор: за открытыми воротами видно дальше', eyeOpenGate.size > eyeClosedGate.size);
 check(
-  'туман: дальше десяти клеток света нет',
+  'обзор: дальше десяти клеток света нет',
   [...eyeRoomA].every((key) => {
     const [x, y] = key.split(':').map(Number);
     return Math.hypot(x + 0.5 - 2.5, y + 0.5 - 2.5) <= map.GAME_VISION_RADIUS;
   })
 );
 check(
-  'туман: свет упирается в стены, а не огибает их',
+  'обзор: свет упирается в стены, а не огибает их',
   [...eyeRoomA].every((key) => {
     const [x, y] = key.split(':').map(Number);
     return map.isWalkable(x, y);
@@ -1514,12 +1514,12 @@ check(
 );
 // Из угла комнаты видно не всю комнату: стены дают тень, угол за стеной тёмный.
 const eyeCorner = map.visionFrom({ x: 0, y: 0 });
-check('туман: из угла комнаты виден коридор через проём', eyeCorner.has('4:2') && eyeCorner.has('5:2'));
-check('туман: из угла комнаты не видно за закрытым барьером', !eyeCorner.has('8:2'));
+check('обзор: из угла комнаты виден коридор через проём', eyeCorner.has('4:2') && eyeCorner.has('5:2'));
+check('обзор: из угла комнаты не видно за закрытым барьером', !eyeCorner.has('8:2'));
 const poly = map.visionPolygonFrom({ x: 2, y: 2 });
-check('туман: круг света — замкнутый многоугольник', Array.isArray(poly) && poly.length > 60, poly.length);
+check('обзор: круг света — замкнутый многоугольник', Array.isArray(poly) && poly.length > 60, poly.length);
 check(
-  'туман: стены обрезают круг света',
+  'обзор: стены обрезают круг света',
   poly.every((point) => map.isWalkable(Math.floor(point.x), Math.floor(point.y)) || Math.floor(point.x) === 6),
   poly.length
 );
