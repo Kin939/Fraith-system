@@ -33,6 +33,8 @@ const check = (name, ok, extra) => {
 
 /** Тексты, нарисованные за кадр: по ним видно, что именно попало на полотно. */
 let texts = [];
+/** Текущий шрифт контекста: по нему видно, что «?» у мебели — тот же, что у барьера. */
+let font = '';
 
 function makeCtx() {
   return new Proxy(
@@ -47,7 +49,7 @@ function makeCtx() {
           const name = String(key);
           // Заливка и обводка одного знака — два вызова, поэтому различаем их.
           if (name === 'fillText' || name === 'strokeText') {
-            texts.push({ call: name, text: String(args[0]) });
+            texts.push({ call: name, text: String(args[0]), font });
           }
           if (name === 'createRadialGradient' || name === 'createLinearGradient' || name === 'createConicGradient') {
             return { addColorStop() {} };
@@ -56,7 +58,8 @@ function makeCtx() {
           return undefined;
         };
       },
-      set() {
+      set(_target, key, value) {
+        if (key === 'font') font = String(value);
         return true;
       },
     }
@@ -192,6 +195,7 @@ try {
     for (let i = 0; i < 120; i += 1) {
       // Тексты считаем за один кадр: иначе «?» накопится сто раз.
       texts = [];
+      font = '';
       renderer.update?.(1 / 60, 1000 + i * 16);
       renderer.render(1000 + i * 0.016, 1000 + i * 16);
       drawn = texts;
@@ -224,17 +228,21 @@ try {
   {
     const { renderer, actions, drawn, marks, arrows } = frame({ cell: radioSpot });
     const mark = marks.find((entry) => entry.what === 'radio');
-    const cellPx = renderer.cell * renderer.zoom;
-    // Знак стоит на корпусе радио — на динамике внизу слева, чтобы не закрывать
-    // шкалу и экранчик.
-    const centerX = renderer.screenX(radio.x) + cellPx * 0.27;
-    const centerY = renderer.screenY(radio.y) + cellPx * 0.76;
+    // Кубик стоит в той же строке, что и радио, — значит знак СБОКУ: на линии
+    // между клетками у левого края корпуса, как «?» вместо стрелки у барьера.
+    const centerX = renderer.screenX(radio.x);
+    const centerY = renderer.screenY(radio.y + 0.5);
 
     check('у радио есть «?»', Boolean(mark), JSON.stringify(marks));
     check(
-      'знак стоит на самом корпусе, а не на линии клеток',
+      'знак сбоку: на линии между кубиком и радио',
       mark && Math.abs(mark.x - centerX) < 1 && Math.abs(mark.y - centerY) < 1,
       mark && `${mark.x.toFixed(1)};${mark.y.toFixed(1)} вместо ${centerX.toFixed(1)};${centerY.toFixed(1)}`
+    );
+    check(
+      'наискосок знака нет — он ровно на оси клеток',
+      mark && Math.abs(mark.y - centerY) < 1,
+      mark && mark.y
     );
     check(
       'в сторону радио стрелки нет — только знак',
@@ -261,25 +269,29 @@ try {
 
   /* ---------------------------------------------------------- панель замка */
 
-  // Второй клетки туннеля (14;2) здесь нет намеренно: из неё панель уже вне
+  // Второй клетки туннеля (14;2) здесь нет намеренно: панель у неё уже вне
   // света — её самой не видно, и подсказки тоже быть не должно.
   for (const [label, spot] of [['стоит под панелью', padUnder]]) {
     const { renderer, actions, marks } = frame({ cell: spot });
     const mark = marks.find((entry) => entry.what === 'lock');
-    const rect = renderer.lockPadRect();
+    // Панель висит над туннелем, поэтому знак у неё только СВЕРХУ: на верхней
+    // линии клетки кубика, по центру, — наискосок его не бывает.
+    const centerX = renderer.screenX(pad.x + 0.5);
+    const centerY = renderer.screenY(spot.y);
     check(
       `игрок ${label} (${spot.x};${spot.y}): у пин-кода есть «?»`,
       Boolean(mark),
       JSON.stringify(marks)
     );
     check(
-      'знак висит на панели, а не под ногами',
-      mark &&
-        mark.x > rect.x &&
-        mark.x < rect.x + rect.w &&
-        mark.y > rect.y &&
-        mark.y < rect.y + rect.h,
-      mark && `${mark.x.toFixed(1)};${mark.y.toFixed(1)} при панели ${rect.x.toFixed(1)};${rect.y.toFixed(1)}`
+      'знак у пин-кода сверху — на линии над кубиком',
+      mark && Math.abs(mark.x - centerX) < 1 && Math.abs(mark.y - centerY) < 1,
+      mark && `${mark.x.toFixed(1)};${mark.y.toFixed(1)} вместо ${centerX.toFixed(1)};${centerY.toFixed(1)}`
+    );
+    check(
+      '…и он выше кубика, а не под ногами',
+      mark && mark.y < renderer.screenY(spot.y + 0.5),
+      mark && mark.y
     );
 
     click(renderer, mark);
@@ -293,6 +305,94 @@ try {
   {
     const { marks } = frame({ cell: roomSpot });
     check('из комнаты у выхода «?» у пин-кода нет', !marks.some((entry) => entry.what === 'lock'), JSON.stringify(marks));
+  }
+
+  /* --------------------------------------- радио: сверху, а не наискосок */
+
+  {
+    // Кубик прямо под радио: знак уходит на нижнюю кромку корпуса — это ровно
+    // верхняя линия клетки кубика. Наискосок знак не ставится.
+    const below = { x: radio.x, y: radio.y + 1 };
+    const { renderer, marks } = frame({ cell: below });
+    const mark = marks.find((entry) => entry.what === 'radio');
+    const centerX = renderer.screenX(radio.x + 0.5);
+    const centerY = renderer.screenY(below.y);
+    check('под радио у знака есть «?»', Boolean(mark), JSON.stringify(marks));
+    check(
+      'знак сверху — на линии над кубиком',
+      mark && Math.abs(mark.x - centerX) < 1 && Math.abs(mark.y - centerY) < 1,
+      mark && `${mark.x.toFixed(1)};${mark.y.toFixed(1)} вместо ${centerX.toFixed(1)};${centerY.toFixed(1)}`
+    );
+  }
+
+  {
+    // Кубик подошёл наискосок: знак не встаёт в угол между клетками, а уходит
+    // на кромку корпуса — туда же, куда он встал бы у кубика снизу.
+    const diagonal = { x: radio.x - 1, y: radio.y + 1 };
+    const { renderer, marks } = frame({ cell: diagonal });
+    const mark = marks.find((entry) => entry.what === 'radio');
+    const lineX = renderer.screenX(radio.x + 0.5);
+    const lineY = renderer.screenY(radio.y + 1);
+    const cornerX = renderer.screenX(radio.x);
+    const cornerY = renderer.screenY(radio.y + 1);
+    check(
+      'наискосок знака нет: он на кромке корпуса, а не в углу клеток',
+      mark &&
+        Math.abs(mark.x - lineX) < 1 &&
+        Math.abs(mark.y - lineY) < 1 &&
+        Math.hypot(mark.x - cornerX, mark.y - cornerY) > 4,
+      mark && `${mark.x.toFixed(1)};${mark.y.toFixed(1)} вместо ${lineX.toFixed(1)};${lineY.toFixed(1)}`
+    );
+  }
+
+  /* ------------------------------ кнопка сверху прячет знак у радио */
+
+  {
+    const { renderer, marks } = frame({ cell: radioSpot });
+    check('без кнопки знак у радио есть', marks.some((mark) => mark.what === 'radio'), JSON.stringify(marks));
+    renderer.setInteractionHint(1, 'radio');
+    renderer.update?.(1 / 60, 4000);
+    renderer.render(4000, 4000);
+    check(
+      'кнопка взаимодействия уже висит — знака у радио нет',
+      !renderer.furnitureMarks.some((mark) => mark.what === 'radio'),
+      JSON.stringify(renderer.furnitureMarks)
+    );
+    renderer.setInteractionHint(null, null);
+    renderer.update?.(1 / 60, 4100);
+    renderer.render(4100, 4100);
+    check(
+      'кнопка пропала — знак вернулся',
+      renderer.furnitureMarks.some((mark) => mark.what === 'radio'),
+      JSON.stringify(renderer.furnitureMarks)
+    );
+  }
+
+  {
+    // Кнопка «замка» знак у радио не прячет: это про другую мебель.
+    const { renderer } = frame({ cell: radioSpot });
+    renderer.setInteractionHint(1, 'lock');
+    renderer.update?.(1 / 60, 4200);
+    renderer.render(4200, 4200);
+    check(
+      'кнопка у другой мебели знак у радио не гасит',
+      renderer.furnitureMarks.some((mark) => mark.what === 'radio'),
+      JSON.stringify(renderer.furnitureMarks)
+    );
+  }
+
+  /* --------------------------------- знак тот же, что перед барьером */
+
+  {
+    // Перед закрытым барьером вместо стрелки стоит такой же «?». Сверяем
+    // шрифт: у мебели и у барьера знак рисуется одним и тем же методом.
+    const barrierSpot = { x: map.GAME_GATE_CELL.x - 1, y: map.GAME_GATE_CELL.y };
+    const atBarrier = frame({ cell: barrierSpot });
+    const barrierFont = atBarrier.drawn.find((entry) => entry.call === 'fillText' && entry.text === '?')?.font;
+    const atRadio = frame({ cell: radioSpot });
+    const radioFont = atRadio.drawn.find((entry) => entry.call === 'fillText' && entry.text === '?')?.font;
+    check('у барьера «?» нарисован', Boolean(barrierFont), barrierFont);
+    check('у мебели тот же знак, что у барьера', Boolean(radioFont) && radioFont === barrierFont, `${radioFont} / ${barrierFont}`);
   }
 
   /* -------------------------------------------- один знак на объект */

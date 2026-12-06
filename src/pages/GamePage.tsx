@@ -653,6 +653,19 @@ export const GamePage: React.FC = () => {
     rendererRef.current?.setEntity(entity ?? null);
   }, [entity]);
 
+  /*
+   * Кнопка взаимодействия уже висит сверху — знак «?» у той же мебели на карте
+   * не нужен: два приглашения к одному действию только путают. Движку говорим,
+   * за кем и за какой мебелью закреплена кнопка, и он молчит про этот знак.
+   */
+  useEffect(() => {
+    const atLock = nearLock && !lockSolved;
+    rendererRef.current?.setInteractionHint(
+      atLock ? lockActor : nearRadio ? radioActor : null,
+      atLock ? 'lock' : nearRadio ? 'radio' : null
+    );
+  }, [lockActor, lockSolved, nearLock, nearRadio, radioActor]);
+
   // Выбранный куб и режим телепорта — это состояние движка, не React-рендера.
   useEffect(() => {
     rendererRef.current?.setSelectedCube(selectedCube);
