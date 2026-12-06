@@ -1067,21 +1067,29 @@ if (dm.ok && cDm) {
     .catch(() => null);
   check('мастер без имени кубика действует тем, кто у радио', Boolean(dmAuto), dmAuto?.payload?.radio);
 
-  // Радио держит первый подошедший: у второго знака «?» нет и радио молчит.
-  check('у радио держатель — первый подошедший', lastSnapshot(cDm)?.payload?.radio?.nearBy === 1, lastSnapshot(cDm)?.payload?.radio);
+  // Сессия держится за тем, кто её открыл, а не за тем, кто ближе: кубик 1
+  // отошёл — интерфейс всё ещё его, и второй подошедший его не отбирает.
   // Клетка в первой комнате: не спавн (те «зарезервированы») и далеко от радио.
   const awayCell = { x: 2, y: 2 };
   check('кубик 1 отошёл от радио', await put(c1again, 1, awayCell));
-  const handedOver = await cDm
-    .waitFor((m) => (m.type === 'players' ? m.payload.radio?.nearBy === 2 : false), 4000)
-    .catch(() => null);
-  check('знак сразу переходит к тому, кто стоит рядом', Boolean(handedOver), handedOver?.payload?.radio);
-  check('кубик 1 вернулся к радио', await put(c1again, 1, nearRadio));
+  await sleep(250);
   check(
-    'вернувшийся знак не отбирает — он у того, кто держит',
-    lastSnapshot(cDm)?.payload?.radio?.nearBy === 2,
+    'ушёл, а сессия осталась за ним',
+    lastSnapshot(cDm)?.payload?.radio?.by === 1,
     lastSnapshot(cDm)?.payload?.radio
   );
+  check('кубик 2 встал к радио', await put(c2, 2, nearRadio));
+  c2.mark = c2.log.length;
+  c2.send({ type: 'radio-use' });
+  const noTakeover = await c2.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('у второго нажатие сессию не отбирает', noTakeover?.payload?.reason === 'busy', noTakeover?.payload);
+  check(
+    'сессия так и осталась за кубиком 1',
+    lastSnapshot(cDm)?.payload?.radio?.by === 1,
+    lastSnapshot(cDm)?.payload?.radio
+  );
+  check('кубик 2 отходит от радио', await put(c2, 2, awayFromRadio));
+  check('кубик 1 вернулся к радио', await put(c1again, 1, nearRadio));
 
   // Освобождаем радио перед сценарием с замком.
   cDm.send({ type: 'radio-close' });
@@ -1098,6 +1106,21 @@ if (dm.ok && cDm) {
     .catch(() => null);
   check('замок открывает матрицу только этому игроку', Boolean(pinOpened), pinOpened?.payload?.lock);
   check('ввод начинается с пустого журнала', pinOpened?.payload?.lock?.entry?.length === 0);
+
+  // Панель занята кубиком 1: второй подошедший может нажать «?» сколько угодно —
+  // матрица ему не откроется и чужой ввод не сбросится. Соседняя клетка панели
+  // (14;2) — порог барьера, туда не встать, поэтому первый кубик отходит сам.
+  check('кубик 1 отошёл от панели', await put(c1again, 1, awayCell));
+  check('кубик 2 встал к панели', await put(c2, 2, padCell));
+  c2.send({ type: 'pin-open' });
+  await sleep(400);
+  check(
+    'второму панель молчит — журнал остаётся за первым',
+    lastSnapshot(cDm)?.payload?.lock?.owner === 1,
+    lastSnapshot(cDm)?.payload?.lock
+  );
+  check('кубик 2 отходит от панели', await put(c2, 2, awayFromRadio));
+  check('кубик 1 вернулся к панели', await put(c1again, 1, padCell));
 
   for (const value of [1, 2, 3]) c1again.send({ type: 'pin-press', payload: { value } });
   const wrongEntry = await c1again

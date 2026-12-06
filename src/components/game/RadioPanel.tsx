@@ -128,7 +128,7 @@ export const RadioPanel: React.FC<RadioPanelProps> = ({
           background: 'linear-gradient(180deg, #3a2718 0%, #2a1b11 48%, #170f0a 100%)',
         }}
       >
-        {/* Шапка корпуса: что это и как выйти. */}
+        {/* Шапка корпуса: что это и крестик — единственный выход. */}
         <div className="mb-2 flex items-center justify-between">
           <span className="text-[9px] uppercase tracking-[0.34em] text-amber-100/35">
             поиск волны
@@ -240,24 +240,7 @@ export const RadioPanel: React.FC<RadioPanelProps> = ({
           </div>
         </div>
 
-        {/* Подвал: канал и выход. */}
-        <div className="mt-4 flex items-center justify-between">
-          <span className="text-[9px] uppercase tracking-[0.24em] text-amber-100/35">
-            канал {String(channel + 1).padStart(2, '0')} / {GAME_RADIO_CHANNELS}
-          </span>
-          <div className="flex items-center gap-3">
-            <span className="text-[8px] uppercase tracking-[0.26em] text-amber-100/20">
-              {!live ? 'передача не идёт' : readOnly ? 'никто не у радио' : '← → · Esc'}
-            </span>
-            <button
-              type="button"
-              onClick={onClose}
-              className="border border-amber-100/20 px-4 py-1.5 text-[9px] uppercase tracking-[0.24em] text-amber-100/45 transition-colors duration-150 hover:border-amber-100/60 hover:text-amber-50"
-            >
-              выйти
-            </button>
-          </div>
-        </div>
+        {/* Выход один — крестик в шапке: подписей и кнопок внизу нет. */}
 
         {/* «IV» снизу по центру — на пустом месте дерева, как процарапано. */}
         <div className="mt-2 flex justify-center">

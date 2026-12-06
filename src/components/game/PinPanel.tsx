@@ -135,20 +135,6 @@ export const PinPanel: React.FC<PinPanelProps> = ({
               {value}
             </span>
           ))}
-          {entry.length === 0 && (
-            <span className="text-[9px] uppercase tracking-[0.2em] text-white/15">нажмите числа</span>
-          )}
-        </div>
-
-        <div className="mt-3 flex items-center justify-between">
-          <span className="text-[8px] uppercase tracking-[0.26em] text-white/20">Esc — выйти</span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="border border-white/15 px-4 py-1.5 text-[9px] uppercase tracking-[0.24em] text-white/40 transition-colors duration-150 hover:border-white/50 hover:text-white"
-          >
-            выйти
-          </button>
         </div>
       </div>
     </div>
