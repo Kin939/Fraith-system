@@ -312,8 +312,18 @@ export const GamePage: React.FC = () => {
   const radioBy = radio?.by ?? null;
   const [dmRadioOpen, setDmRadioOpen] = useState(false);
   const [tuneChannel, setTuneChannel] = useState(0);
-  // Интерфейс радио открыт у того, кто его открыл: у игрока — за свой кубик.
-  const radioOpen = isDm ? dmRadioOpen && radioBy !== null : radioBy !== null && radioBy === selfPlayerId;
+  // Интерфейс радио открыт у того, кто его открыл: у игрока — за свой кубик, у
+  // мастера — по клику на корпус, даже если за радио никто не сидит.
+  const radioOpen = isDm ? dmRadioOpen : radioBy !== null && radioBy === selfPlayerId;
+  /**
+   * Сессия за радио — своя у этого клиента. Мастер, который просто смотрит
+   * (никого у радио или сессия чужого кубика), ничего не крутит и, главное, не
+   * закрывает чужую передачу своей кнопкой «выйти».
+   */
+  const radioOwned = isDm
+    ? radioBy !== null && radioBy === radioActor
+    : radioBy !== null && radioBy === selfPlayerId;
+  const radioReadOnly = !radioOwned;
   const lockActor = useMemo(() => cubeNear(isNearLockPad), [cubeNear]);
   const nearRadio = radioActor !== null;
   const nearLock = lockActor !== null;
@@ -340,9 +350,9 @@ export const GamePage: React.FC = () => {
   const [lockPanelOpen, setLockPanelOpen] = useState(false);
   // Мастер видит матрицу, только когда открыл её сам: у игрока — своя, у него — своя.
   const [dmPinOpen, setDmPinOpen] = useState(false);
-  const pinOpen = isDm
-    ? dmPinOpen && lock?.owner != null && !lockSolved
-    : pinOwner && !lockSolved;
+  const pinOpen = isDm ? dmPinOpen && !lockSolved : pinOwner && !lockSolved;
+  /** Сессия у панели своя: у игрока — своя, у мастера — за названный кубик. */
+  const pinOwned = isDm ? lock?.owner != null && lock.owner === lockActor : pinOwner;
   const pinOpenRef = useRef(false);
   pinOpenRef.current = pinOpen;
   const lockPanelRef = useRef(false);
@@ -352,29 +362,40 @@ export const GamePage: React.FC = () => {
     (forCube?: GameCubeId) => {
       // Кубик можно назвать прямо: по «?» на карте мастер действует именно им.
       const actor = forCube ?? lockActor;
-      if (actor === null) return;
       setPinSeed((seed) => seed + 1);
       if (isDm) setDmPinOpen(true);
+      // Мастеру без кубика у панели открывать на сервере нечего — он смотрит.
+      if (actor === null) return;
       // Имя кубика нужно мастеру: у игрока сервер и так знает, кто стучится.
       sendPinOpen(isDm ? actor : undefined);
     },
     [isDm, lockActor, sendPinOpen]
   );
 
+  /** Мастер смотрит панель и без сессии: тогда нажатия никуда не идут. */
+  const noopPinPress = useCallback(() => {}, []);
+
   const closePin = useCallback(() => {
     setDmPinOpen(false);
+    // Мастер, который только смотрел, чужой ввод не обрывает.
+    if (!pinOwned) return;
     sendPinClose();
-  }, [sendPinClose]);
+  }, [pinOwned, sendPinClose]);
 
   /** Открыть радио: сессия живёт, пока игрок в интерфейсе. */
   const openRadio = useCallback(
     (forCube?: GameCubeId) => {
       const actor = forCube ?? radioActor;
-      if (actor === null) return;
-      // Чужой уже крутит шкалу — второму туда нельзя, сервер ответит `busy`.
-      if (radioBy !== null && radioBy !== actor) return;
+      // Чужой уже крутит шкалу — второй сессии не будет, сервер ответит `busy`.
+      // Мастеру и в этом случае есть что посмотреть: он открывает интерфейс себе.
+      if (radioBy !== null && radioBy !== actor) {
+        if (isDm) setDmRadioOpen(true);
+        return;
+      }
       setTuneChannel(radio?.channel ?? 0);
       if (isDm) setDmRadioOpen(true);
+      // Без кубика рядом сессии не будет: мастер просто смотрит на корпус.
+      if (actor === null) return;
       sendRadioUse(isDm ? actor : undefined);
     },
     [radioActor, radioBy, radio?.channel, isDm, sendRadioUse]
@@ -383,16 +404,20 @@ export const GamePage: React.FC = () => {
   /** Выйти из радио — оно гаснет и замолкает. */
   const closeRadio = useCallback(() => {
     setDmRadioOpen(false);
+    // Чужую сессию не закрываем: мастер мог просто смотреть на корпус.
+    if (!radioOwned) return;
     sendRadioClose();
-  }, [sendRadioClose]);
+  }, [radioOwned, sendRadioClose]);
 
   /** Крутим шкалу: интерфейс отзывается сразу, сервер подтверждает канал. */
   const tuneRadio = useCallback(
     (next: number) => {
+      // В режиме просмотра шкала не крутится вовсе — панель и не даст.
+      if (!radioOwned) return;
       setTuneChannel(next);
       sendRadioTune(next);
     },
-    [sendRadioTune]
+    [radioOwned, sendRadioTune]
   );
 
   /**
@@ -401,15 +426,19 @@ export const GamePage: React.FC = () => {
    */
   const interact = useCallback(
     (what: 'radio' | 'lock' | 'auto' = 'auto', forCube?: GameCubeId) => {
-      if (what !== 'radio' && lockActor !== null && !lockSolved) {
+      // Мастеру мебель открывается и без кубика рядом: он смотрит интерфейс себе.
+      const lockReach = lockActor !== null || (isDm && what === 'lock');
+      // Мастеру чужой сеанс не помеха: он откроет интерфейс себе и посмотрит.
+      const radioReach = radioActor !== null || (isDm && what === 'radio');
+      if (what !== 'radio' && lockReach && !lockSolved) {
         openPin(forCube);
         return;
       }
-      if (what !== 'lock' && radioActor !== null && !radioBusy) {
+      if (what !== 'lock' && radioReach) {
         openRadio(forCube);
       }
     },
-    [lockActor, lockSolved, radioActor, radioBusy, openPin, openRadio]
+    [isDm, lockActor, lockSolved, radioActor, openPin, openRadio]
   );
   const interactRef = useRef(interact);
   interactRef.current = interact;
@@ -587,6 +616,12 @@ export const GamePage: React.FC = () => {
     rendererRef.current?.setRadio(radio ?? null);
   }, [radio]);
 
+  // Пока этот клиент сидит в интерфейсе радио, морзянка на карте ему не мигает:
+  // иначе лампа просвечивала бы сквозь затемнение позади панели.
+  useEffect(() => {
+    rendererRef.current?.setRadioFocus(radioOpen);
+  }, [radioOpen]);
+
   useEffect(() => {
     rendererRef.current?.setLock(lock ?? null);
   }, [lock]);
@@ -695,11 +730,12 @@ export const GamePage: React.FC = () => {
       },
       // Голос сущности: тот же писк, что у телевизора, только грубее.
       onEntityBeep: (index: number) => audioRef.current?.playEntityBeep(index),
-      // Клик по панели замка: игрок сразу открывает матрицу, мастер — ещё и
-      // журнал ввода с кнопкой сброса (матрицу он откроет из журнала).
+      // Клик по панели замка открывает интерфейс: игроку — за свой кубик,
+      // мастеру — за себя, если рядом никого нет (и вдобавок журнал справа).
       onLockClick: () => {
         if (isDm) setLockPanelOpen((open) => !open);
-        if (!isDm && lockActorRef.current !== null) interactRef.current('lock');
+        if (!isDm && lockActorRef.current === null) return;
+        interactRef.current('lock');
       },
       // Клик по корпусу радио — открыть интерфейс за того, кто стоит рядом.
       onRadioClick: () => interactRef.current('radio'),
@@ -1168,10 +1204,10 @@ export const GamePage: React.FC = () => {
           <button
             type="button"
             onClick={() => interact()}
-            disabled={(nearRadio && radioBusy) || (nearLock && lockSolved)}
+            disabled={(!isDm && nearRadio && radioBusy) || (nearLock && lockSolved)}
             title={isDm ? 'действует выбранный кубик' : undefined}
             className={`flex items-center gap-2.5 border bg-black/70 px-4 py-2.5 text-[10px] uppercase tracking-[0.24em] backdrop-blur-sm transition-all duration-200 ${
-              (nearRadio && radioBusy) || (nearLock && lockSolved)
+              (!isDm && nearRadio && radioBusy) || (nearLock && lockSolved)
                 ? 'cursor-default border-white/10 text-white/25'
                 : 'border-white/25 text-white/70 hover:border-white/70 hover:text-white'
             }`}
@@ -1179,7 +1215,7 @@ export const GamePage: React.FC = () => {
             {/* Тот самый вопросик: не пустое место, а понятный знак «сюда можно». */}
             <span
               className={`flex h-4 w-4 items-center justify-center rounded-full border text-[9px] leading-none font-bold ${
-                (nearRadio && radioBusy) || (nearLock && lockSolved)
+                (!isDm && nearRadio && radioBusy) || (nearLock && lockSolved)
                   ? 'border-amber-400/40 text-amber-400/60'
                   : 'border-white/60 text-white/85'
               }`}
@@ -1191,12 +1227,13 @@ export const GamePage: React.FC = () => {
                 ? 'Замок открыт'
                 : 'Взаимодействовать · замок'
               : radioBusy
-                ? 'Радио занято'
+                ? isDm
+                  ? 'Посмотреть · радио'
+                  : 'Радио занято'
                 : 'Взаимодействовать · радио'}
             {isDm && (nearLock ? lockActor : radioActor) !== null && (
               <span className="text-white/30">· кубик {nearLock ? lockActor : radioActor}</span>
             )}
-            <span className="text-white/25">· E</span>
           </button>
         </div>
       )}
@@ -1210,7 +1247,7 @@ export const GamePage: React.FC = () => {
           entry={lock?.entry ?? []}
           length={lock?.length ?? 10}
           solved={lockSolved}
-          onPress={sendPinPress}
+          onPress={pinOwned ? sendPinPress : noopPinPress}
           onClose={closePin}
         />
       )}
@@ -1221,7 +1258,9 @@ export const GamePage: React.FC = () => {
         <RadioPanel
           epoch={radio?.epoch ?? 0}
           clockOffset={clockOffset}
-          channel={tuneChannel}
+          channel={radioReadOnly ? (radio?.channel ?? tuneChannel) : tuneChannel}
+          readOnly={radioReadOnly}
+          live={Boolean(radio?.active)}
           onTune={tuneRadio}
           onClose={closeRadio}
         />
