@@ -25,6 +25,7 @@
     "perf:render": "node scripts/perf-render.mjs",
     "test:possession": "node scripts/test-possession.mjs",
     "test:furniture": "node scripts/test-furniture-arrows.mjs",
+    "test:vision": "node scripts/test-vision.mjs",
     "test:entity-beam": "node scripts/test-entity-beam.mjs",
     "test:dm-panel": "node scripts/test-dm-panel.mjs",
     "perf:render:effect": "node scripts/perf-render.mjs --effect"
