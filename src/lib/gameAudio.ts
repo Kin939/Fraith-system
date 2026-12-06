@@ -265,6 +265,100 @@ export class GameAudio {
     }
   }
 
+  /**
+   * Сигнал морзянки на лампочке радио. Точка — короткий звонкий щелчок, тире —
+   * длинный и низкий: по звуку слышно то же, что видно глазом. Громкость
+   * нарочно ниже голоса телевизора — это радиоприёмник в углу, а не герой.
+   */
+  playMorse(tone: 'dot' | 'dash'): void {
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return;
+    const at = ctx.currentTime;
+    const dur = tone === 'dash' ? 0.15 : 0.05;
+    const base = tone === 'dash' ? 420 : 760;
+    const peak = 0.03;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(peak, at + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    gain.connect(this.tvBus ?? ctx.destination);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 1.6;
+    filter.frequency.value = base * 0.6;
+    filter.connect(gain);
+
+    const oscillator = ctx.createOscillator();
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(base, at);
+    oscillator.connect(filter);
+    oscillator.start(at);
+    oscillator.stop(at + dur + 0.03);
+  }
+
+  /**
+   * Голос сущности: тот же писк, что у телевизора, но ниже, с шершавой
+   * пилой и коротким механическим щелчком в начале — машинный, а не живой.
+   * `seed` разводит буквы по высоте, чтобы фраза не была одной нотой.
+   */
+  playEntityBeep(seed: number): void {
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return;
+    const at = ctx.currentTime;
+    const jitter = 0.86 + 0.28 * (Math.abs(Math.sin(seed * 7.13 + 2.1)) % 1);
+    const base = 96 * jitter;
+    const dur = 0.135;
+    const peak = 0.055;
+    const bus = this.tvBus ?? ctx.destination;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(peak, at + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    gain.connect(bus);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 1.15;
+    filter.frequency.value = base * 3.1;
+    filter.connect(gain);
+
+    const oscillator = ctx.createOscillator();
+    oscillator.type = 'sawtooth';
+    oscillator.frequency.setValueAtTime(base * 1.35, at);
+    oscillator.frequency.exponentialRampToValueAtTime(base * 0.82, at + dur);
+    oscillator.connect(filter);
+
+    // Субгармоника: тяжесть в голосе, которой у телевизора нет.
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'square';
+    sub.frequency.setValueAtTime(base * 0.5, at);
+    subGain.gain.setValueAtTime(peak * 0.75, at);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, at + dur * 0.9);
+    sub.connect(subGain);
+    subGain.connect(bus);
+
+    // Механический призвук: короткий шумовой щелчок поверх писка.
+    const click = ctx.createOscillator();
+    const clickGain = ctx.createGain();
+    click.type = 'square';
+    click.frequency.setValueAtTime(base * 7.5, at);
+    clickGain.gain.setValueAtTime(peak * 0.22, at);
+    clickGain.gain.exponentialRampToValueAtTime(0.0001, at + 0.02);
+    click.connect(clickGain);
+    clickGain.connect(bus);
+
+    oscillator.start(at);
+    oscillator.stop(at + dur + 0.03);
+    sub.start(at);
+    sub.stop(at + dur);
+    click.start(at);
+    click.stop(at + 0.03);
+  }
+
   /** Ленивый AudioContext: браузер разрешает его только после жеста входа. */
   private ensureAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;

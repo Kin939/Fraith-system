@@ -5,7 +5,10 @@ import { reportPerf } from '../lib/perf';
 import type {
   GameChatEntry,
   GameDenyReason,
+  GameEntityState,
+  GameLockState,
   GamePlayerState,
+  GameRadioState,
   GameServerMessage,
   GameShatterPayload,
   GameTeleportPayload,
@@ -63,6 +66,9 @@ export function useGameSocket(enabled: boolean) {
   const [denied, setDenied] = useState<DeniedEvent | null>(null);
   const [tv, setTv] = useState<GameTvState | null>(null);
   const [tvLook, setTvLook] = useState<TvLookEvent | null>(null);
+  const [radio, setRadio] = useState<GameRadioState | null>(null);
+  const [lock, setLock] = useState<GameLockState | null>(null);
+  const [entity, setEntity] = useState<GameEntityState | null>(null);
   const [chat, setChat] = useState<ChatEvent | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -102,8 +108,11 @@ export function useGameSocket(enabled: boolean) {
           }
           setPlayers(parsed.payload.players);
           applyServerTime(parsed.payload.now);
-          // `tv === null` — игрок не в комнате телевизора: ни экрана, ни текста.
+          // Телевизор приходит всегда; вместе с ним — радио, замок и сущность.
           setTv(parsed.payload.tv);
+          setRadio(parsed.payload.radio ?? null);
+          setLock(parsed.payload.lock ?? null);
+          setEntity(parsed.payload.entity ?? null);
           break;
         case 'tv-say': {
           // Новое сообщение сразу перебивает предыдущее — и на экране, и в чате.
@@ -336,6 +345,40 @@ export function useGameSocket(enabled: boolean) {
     socket.send(JSON.stringify({ type: 'tv-look', payload: { x, y } }));
   }, []);
 
+  /** Игрок включает радио: передача идёт сама и гаснет по времени. */
+  const sendRadioUse = useCallback(() => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'radio-use' }));
+  }, []);
+
+  /** Игрок открыл пин-код над вторым барьером. */
+  const sendPinOpen = useCallback(() => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'pin-open' }));
+  }, []);
+
+  /** Нажатие числа в матрице: проверяет сервер, подсказок нет. */
+  const sendPinPress = useCallback((value: number) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'pin-press', payload: { value } }));
+  }, []);
+
+  const sendPinClose = useCallback(() => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'pin-close' }));
+  }, []);
+
+  /** Мастер сбрасывает головоломку: код обнуляется, барьер возвращается. */
+  const sendLockReset = useCallback(() => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'lock-reset' }));
+  }, []);
+
   /** Реплика игрока над кубиком: без покраски, только текст. */
   const sendSay = useCallback((text: string) => {
     const socket = wsRef.current;
@@ -352,6 +395,9 @@ export function useGameSocket(enabled: boolean) {
     denied,
     tv,
     tvLook,
+    radio,
+    lock,
+    entity,
     chat,
     sendMove,
     sendDmMove,
@@ -364,5 +410,10 @@ export function useGameSocket(enabled: boolean) {
     sendTvLook,
     sendTvMove,
     sendSay,
+    sendRadioUse,
+    sendPinOpen,
+    sendPinPress,
+    sendPinClose,
+    sendLockReset,
   };
 }

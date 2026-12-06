@@ -134,6 +134,7 @@ execFileSync(
     'node_modules/typescript/bin/tsc',
     'src/lib/gameMap.ts',
     'src/lib/gameProtocol.ts',
+    'src/lib/morse.ts',
     '--outDir',
     outDir,
     '--rootDir',
@@ -150,6 +151,7 @@ execFileSync(
 );
 const map = await import(pathToFileURL(path.join(outDir, 'gameMap.js')).href);
 const proto = await import(pathToFileURL(path.join(outDir, 'gameProtocol.js')).href);
+const morse = await import(pathToFileURL(path.join(outDir, 'morse.js')).href);
 
 const DIRS = ['n', 'e', 's', 'w'];
 const free = () => false;
@@ -914,6 +916,233 @@ if (cDm) {
   check('игрок не может убивать кубики', playerKillDenied?.payload?.reason === 'spectator', playerKillDenied?.payload);
 }
 
+/* --------------------------------------------- радио, кодовый замок, сущность */
+
+if (dm.ok && cDm) {
+  /** Мастер ставит кубик в клетку и ждёт, пока снапшот это подтвердит. */
+  const put = async (client, playerId, cell) => {
+    cDm.mark = cDm.log.length;
+    cDm.send({ type: 'dm-teleport', payload: { playerId, cell } });
+    const done = await client
+      .waitFor(
+        (m) => m.type === 'players' && JSON.stringify(byId(m, playerId)?.cell) === JSON.stringify(cell),
+        4000
+      )
+      .catch(() => null);
+    if (done === null) {
+      const deny = cDm.log.slice(cDm.mark ?? 0).find((m) => m.type === 'denied');
+      console.log(`  note  перенос ${playerId} в ${JSON.stringify(cell)} отклонён: ${JSON.stringify(deny?.payload)}`);
+    }
+    return done !== null;
+  };
+
+  /* ---------------------------------------------------------------- радио */
+
+  // Издалека радио не слушается — проверяем, пока оно ещё молчит.
+  const awayFromRadio = { x: 0, y: 2 };
+  check('кубик 2 стоит далеко от радио', await put(c2, 2, awayFromRadio));
+  c2.mark = c2.log.length;
+  c2.send({ type: 'radio-use' });
+  const radioReach = await c2.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('издалека радио не слушается', radioReach?.payload?.reason === 'reach', radioReach?.payload);
+
+  // Радио могло остаться говорящим с прошлого запуска: передача живёт в
+  // хранилище объекта, поэтому ждём её конца, а не притворяемся, что она кончилась.
+  const radioSnap = lastSnapshot(cDm)?.payload?.radio;
+  if (radioSnap?.active) {
+    const waitMs = Math.max(0, radioSnap.untilAt - (Date.now() + serverOffset(cDm))) + 300;
+    console.log(`  note  радио ещё говорит с прошлого запуска — жду ${(waitMs / 1000).toFixed(1)} с`);
+    await sleep(waitMs);
+  }
+
+  const nearRadio = { x: 11, y: 1 };
+  check('кубик 1 подошёл к радио', await put(c1again, 1, nearRadio));
+
+  c1again.send({ type: 'radio-use' });
+  const radioOn = await c1again
+    .waitFor((m) => (m.type === 'players' ? m.payload.radio?.active === true : false), 4000)
+    .catch(() => null);
+  check('взаимодействие включает радио', Boolean(radioOn), radioOn?.payload?.radio);
+  check(
+    'передача длится ровно столько, сколько считает модуль морзянки',
+    radioOn !== null &&
+      Math.abs(radioOn.payload.radio.untilAt - radioOn.payload.radio.startedAt - morse.radioTransmissionMs()) < 5,
+    radioOn && radioOn.payload.radio.untilAt - radioOn.payload.radio.startedAt
+  );
+  check('радио помнит, кто его включил', radioOn?.payload?.radio?.by === 1, radioOn?.payload?.radio);
+
+  c1again.mark = c1again.log.length;
+  c1again.send({ type: 'radio-use' });
+  const radioBusy = await c1again.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('пока идёт передача, радио не трогают', radioBusy?.payload?.reason === 'busy', radioBusy?.payload);
+
+  /* ----------------------------------------------------------- кодовый замок */
+
+  const padCell = { x: 13, y: 2 };
+  check('кубик 1 дошёл до кодового замка', await put(c1again, 1, padCell));
+
+  c1again.send({ type: 'pin-open' });
+  const pinOpened = await c1again
+    .waitFor((m) => (m.type === 'players' ? m.payload.lock?.owner === 1 : false), 4000)
+    .catch(() => null);
+  check('замок открывает матрицу только этому игроку', Boolean(pinOpened), pinOpened?.payload?.lock);
+  check('ввод начинается с пустого журнала', pinOpened?.payload?.lock?.entry?.length === 0);
+
+  for (const value of [1, 2, 3]) c1again.send({ type: 'pin-press', payload: { value } });
+  const wrongEntry = await c1again
+    .waitFor((m) => (m.type === 'players' ? m.payload.lock?.entry?.length === 3 : false), 4000)
+    .catch(() => null);
+  check(
+    'нажатия копятся, а дверь закрыта',
+    wrongEntry !== null && wrongEntry.payload.lock.solved === false,
+    wrongEntry?.payload?.lock
+  );
+  check(
+    'журнал нажатий виден мастеру в реальном времени',
+    JSON.stringify(lastSnapshot(cDm)?.payload?.lock?.entry ?? null) === JSON.stringify([1, 2, 3]),
+    lastSnapshot(cDm)?.payload?.lock
+  );
+
+  for (const value of map.GAME_LOCK_CODE) c1again.send({ type: 'pin-press', payload: { value } });
+  const pinSolved = await c1again
+    .waitFor((m) => (m.type === 'players' ? m.payload.lock?.solved === true : false), 4000)
+    .catch(() => null);
+  check('код из десяти чисел открывает дверь', Boolean(pinSolved), pinSolved?.payload?.lock);
+  check('после решения ввод закрыт', pinSolved?.payload?.lock?.owner === null);
+
+  // Порог второго барьера теперь проходим: шаг с клетки перед ним.
+  await sleep(map.GAME_STEP_COOLDOWN_MS + 200);
+  c1again.send({ type: 'move', payload: { dir: 'e' } });
+  const walked = await c1again
+    .waitFor(
+      (m) => m.type === 'players' && JSON.stringify(byId(m, 1)?.cell) === JSON.stringify(map.GAME_LOCK_GATE_CELL),
+      4000
+    )
+    .catch(() => null);
+  check('открытый кодом барьер пропускает на порог', Boolean(walked), walked?.payload?.players);
+
+  // Мастер сбрасывает головоломку: барьер возвращается прямо сквозь кубик.
+  c1again.mark = c1again.log.length;
+  cDm.send({ type: 'lock-reset' });
+  const reCrushed = await c1again
+    .waitFor((m) => m.type === 'shatter' && m.payload.playerId === 1, 4000)
+    .catch(() => null);
+  check('сброс кода возвращает барьер', Boolean(reCrushed), reCrushed?.payload);
+  check('закрывшееся стекло убивает стоящего на пороге', reCrushed?.payload?.kind === 'barrier');
+  check(
+    'второй барьер бьёт в свою плоскость',
+    Math.abs((reCrushed?.payload?.at?.x ?? 0) - map.GAME_LOCK_BARRIER_X) < 0.001,
+    reCrushed?.payload?.at
+  );
+  await sleep(200);
+  check(
+    'после сброса дверь снова заперта',
+    lastSnapshot(cDm)?.payload?.lock?.solved === false,
+    lastSnapshot(cDm)?.payload?.lock
+  );
+
+  /* --------------------------------------------------------- белый шум */
+
+  c3.mark = c3.log.length;
+  const toNoise = await put(c3, 3, map.GAME_NOISE_CELL);
+  check('мастер ставит кубик на клетку белого шума', toNoise);
+  const noiseDeath = await c3
+    .waitFor((m) => m.type === 'shatter' && m.payload.playerId === 3, 4000)
+    .catch(() => null);
+  check('белый шум растворяет кубик', Boolean(noiseDeath), noiseDeath?.payload);
+  check('смерть помечена шумом', noiseDeath?.payload?.kind === 'noise', noiseDeath?.payload);
+  check(
+    'из шума кубик возвращается на точку возрождения',
+    JSON.stringify(noiseDeath?.payload?.respawn) === JSON.stringify(map.GAME_SPAWNS[3]),
+    noiseDeath?.payload?.respawn
+  );
+
+  /* ----------------------------------------------------------- сущность */
+
+  c2.mark = c2.log.length;
+  const toBridge = await put(c2, 2, map.GAME_ENTITY_TRIGGER_CELL);
+  check('кубик 2 встал на вторую клетку моста', toBridge);
+  const entitySays = await c2
+    .waitFor((m) => (m.type === 'players' ? Boolean(m.payload.entity?.message) : false), 4000)
+    .catch(() => null);
+  const entityMessage = entitySays?.payload?.entity?.message ?? null;
+  check('сущность замечает кубик и говорит', Boolean(entityMessage), entityMessage);
+  check(
+    'первая реплика — та, что нужна',
+    entityMessage?.text === map.GAME_ENTITY_TEXTS[0] && entityMessage?.stage === 1,
+    entityMessage
+  );
+  check(
+    'реплика живёт дольше своей печати',
+    entityMessage !== null && entityMessage.expiresAt - entityMessage.startedAt > entityMessage.text.length * map.GAME_ENTITY_TYPE_MS
+  );
+
+  c2.mark = c2.log.length;
+  c2.send({ type: 'move', payload: { dir: 'n' } });
+  const frozen = await c2.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
+  check('взгляд держит кубик: уйти с моста нельзя', frozen?.payload?.reason === 'frozen', frozen?.payload);
+
+  const beam = await c2
+    .waitFor((m) => (m.type === 'players' ? Boolean(m.payload.entity?.shot) : false), 9000)
+    .catch(() => null);
+  check('после реплики из глаза уходит луч', Boolean(beam), beam?.payload?.entity?.shot);
+  check(
+    'луч бьёт в кубик на мосту',
+    Array.isArray([beam?.payload?.entity?.shot?.at?.x]) &&
+      Math.abs((beam?.payload?.entity?.shot?.at?.x ?? 0) - (map.GAME_ENTITY_TRIGGER_CELL.x + 0.5)) < 0.001,
+    beam?.payload?.entity?.shot
+  );
+
+  const eyeDeath = await c2
+    .waitFor((m) => m.type === 'shatter' && m.payload.playerId === 2, 4000)
+    .catch(() => null);
+  check('луч убивает кубик', Boolean(eyeDeath), eyeDeath?.payload);
+  check('смерть помечена глазом', eyeDeath?.payload?.kind === 'eye', eyeDeath?.payload);
+  check(
+    'до белого шума кубик не доходит — возврат на спавн',
+    JSON.stringify(eyeDeath?.payload?.respawn) === JSON.stringify(map.GAME_SPAWNS[2]),
+    eyeDeath?.payload?.respawn
+  );
+
+  // Второй смертный, пока реплика ещё висит: текст резко меняется.
+  check('кубик 3 встал на мост, пока реплика висит', await put(c3, 3, map.GAME_ENTITY_TRIGGER_CELL));
+  const secondText = await c3
+    .waitFor(
+      (m) => (m.type === 'players' ? m.payload.entity?.message?.stage === 2 : false),
+      4000
+    )
+    .catch(() => null);
+  check('второй раз сущность пишет «(бесполезно)»', Boolean(secondText), secondText?.payload?.entity?.message);
+  check(
+    'реплика заменяется, а не копится',
+    secondText?.payload?.entity?.message?.text === map.GAME_ENTITY_TEXTS[1],
+    secondText?.payload?.entity?.message
+  );
+
+  // Казни не теряются: второй в очереди получает свой луч и свою смерть.
+  const secondDeath = await c3
+    .waitFor((m) => m.type === 'shatter' && m.payload.playerId === 3, 9000)
+    .catch(() => null);
+  check('второй в очереди тоже умирает от глаза', secondDeath?.payload?.kind === 'eye', secondDeath?.payload);
+  check(
+    'и возвращается на свой спавн',
+    JSON.stringify(secondDeath?.payload?.respawn) === JSON.stringify(map.GAME_SPAWNS[3]),
+    secondDeath?.payload?.respawn
+  );
+
+  // Третий подряд, пока висит «(бесполезно)»: текст уходит в капс.
+  // Клетка моста к этому моменту свободна — третий куб стоит на своём спавне.
+  check('кубик 1 тоже вышел на мост', await put(c1again, 1, map.GAME_ENTITY_TRIGGER_CELL));
+  const thirdText = await c1again
+    .waitFor((m) => (m.type === 'players' ? m.payload.entity?.message?.stage === 3 : false), 4000)
+    .catch(() => null);
+  check(
+    'третий получает «(БЕСПОЛЕЗНО)» капсом',
+    thirdText?.payload?.entity?.message?.text === map.GAME_ENTITY_TEXTS[2],
+    thirdText?.payload?.entity?.message
+  );
+}
+
 const pingAt = Date.now();
 c1again.send({ type: 'ping' });
 const pong = await c1again.waitFor((m) => m.type === 'pong');
@@ -1095,6 +1324,123 @@ check(
   'туман: стены обрезают круг света',
   poly.every((point) => map.isWalkable(Math.floor(point.x), Math.floor(point.y)) || Math.floor(point.x) === 6),
   poly.length
+);
+
+/* --------------------------------------------------- новая часть локации */
+
+check(
+  'радио стоит в правом верхнем углу второй комнаты',
+  map.GAME_RADIO_CELL.x === 12 && map.GAME_RADIO_CELL.y === 0,
+  map.GAME_RADIO_CELL
+);
+check('на клетку радио не встать', !map.isWalkable(12, 0) && map.isRadioCell(12, 0));
+check(
+  'рядом с радио — только соседние клетки',
+  map.isNearRadio({ x: 11, y: 1 }) && !map.isNearRadio({ x: 9, y: 1 }) && !map.isNearRadio({ x: 12, y: 2 })
+);
+check(
+  'второй коридор идёт по центру второй комнаты',
+  map.isWalkable(13, 2) && map.isWalkable(14, 2) && map.isWalkable(15, 2) && !map.isWalkable(13, 1)
+);
+check('третья комната — три на три', map.isRoomCCell(16, 1) && map.isRoomCCell(18, 3) && !map.isRoomCCell(15, 2));
+check(
+  'мост — шесть клеток вверх, шестая — белый шум',
+  map.GAME_BRIDGE_YS.length === 6 &&
+    map.isWalkable(17, 0) &&
+    map.isWalkable(17, -5) &&
+    map.isNoiseCell(17, -5) &&
+    !map.isWalkable(17, -6)
+);
+check(
+  'вторая клетка моста будит сущность',
+  map.GAME_ENTITY_TRIGGER_CELL.x === 17 && map.GAME_ENTITY_TRIGGER_CELL.y === -1
+);
+check(
+  'до белого шума от сущности — четыре клетки',
+  map.GAME_ENTITY_TRIGGER_CELL.y - map.GAME_NOISE_CELL.y === 4
+);
+check(
+  'второй барьер стоит в центре своего порога',
+  map.GAME_LOCK_BARRIER_X === map.GAME_LOCK_GATE_CELL.x + 0.5 &&
+    map.isLockGateCell(14, 2) &&
+    !map.isLockGateCell(6, 2)
+);
+check(
+  'закрытый кодом порог — смерть, открытый — шаг',
+  map.evaluateStep({ x: 13, y: 2 }, 'e', 1, free, false, false).kind === 'cross' &&
+    map.evaluateStep({ x: 13, y: 2 }, 'e', 1, free, false, true).kind === 'move'
+);
+check(
+  'пересечение второго барьера бьёт в его плоскость',
+  map.evaluateStep({ x: 13, y: 2 }, 'e', 1, free, false, false).at.x === map.GAME_LOCK_BARRIER_X
+);
+check(
+  'телепорт в закрытый замком порог запрещён',
+  map.evaluateTeleport(1, { x: 13, y: 2 }, { x: 14, y: 2 }, free, false, false).kind === 'blocked' &&
+    map.evaluateTeleport(1, { x: 13, y: 2 }, { x: 14, y: 2 }, free, false, true).kind === 'ok'
+);
+check(
+  'на клетку радио мастер тоже не переносит',
+  map.evaluateTeleport(1, { x: 11, y: 1 }, { x: 12, y: 0 }, free, false, false).reason === 'wall'
+);
+check(
+  'стекло второго барьера убивает стоящего на пороге',
+  map.crushedByLock([{ playerId: 1, cell: { x: 14, y: 2 } }], false) === 1 &&
+    map.crushedByLock([{ playerId: 1, cell: { x: 14, y: 2 } }], true) === null
+);
+check(
+  'закрытый второй барьер держит обзор',
+  !map.visionFrom({ x: 13, y: 2 }, map.GAME_VISION_RADIUS, false, false).has('17:2') &&
+    map.visionFrom({ x: 13, y: 2 }, map.GAME_VISION_RADIUS, false, true).has('17:2')
+);
+check(
+  'мир вырос до третьей комнаты и белого шума',
+  map.GAME_WORLD.maxX >= 19 && map.GAME_WORLD.minY <= -5
+);
+check(
+  'код замка — ровно тот, что просил мастер',
+  JSON.stringify(map.GAME_LOCK_CODE) === JSON.stringify([13, 12, 4, 30, 9, 17, 6, 15, 16, 30])
+);
+check(
+  'все числа кода есть в матрице',
+  map.GAME_LOCK_CODE.every((value) => value >= 1 && value <= map.GAME_LOCK_MAX_VALUE)
+);
+
+/* ------------------------------------------------------------- морзянка */
+
+const signals = morse.radioSignals();
+check('морзянка: сигналов много', signals.length > 150, signals.length);
+check(
+  'морзянка: передача идёт десятки секунд',
+  morse.radioTransmissionMs() > 30_000 && morse.radioTransmissionMs() < 90_000,
+  morse.radioTransmissionMs()
+);
+check(
+  'морзянка: сигналы идут по порядку и не накладываются',
+  signals.every((signal, index) => index === 0 || signal.at >= signals[index - 1].at + signals[index - 1].dur)
+);
+check(
+  'морзянка: тире ровно втрое длиннее точки',
+  signals.find((s) => s.tone === 'dash').dur === signals.find((s) => s.tone === 'dot').dur * 3
+);
+check('морзянка: первая буква «Т» — это тире', signals[0].tone === 'dash' && signals[0].at === 0);
+check(
+  'морзянка: лампочка горит в начале сигнала и гаснет в паузе',
+  morse.morseLampOn(10) === true &&
+    morse.morseLampOn(signals[0].dur + 10) === false &&
+    morse.morseLampOn(-5) === false
+);
+check(
+  'морзянка: номер сигнала растёт со временем',
+  morse.morseSignalIndexAt(0) === 0 &&
+    morse.morseSignalIndexAt(signals[1].at) === 2 &&
+    morse.morseSignalIndexAt(morse.radioTransmissionMs()) === signals.length
+);
+check(
+  'текст радио передан без правок',
+  morse.GAME_RADIO_TEXT.startsWith('Т учцсмо, ихпм ця ымцдиьа') &&
+    morse.GAME_RADIO_TEXT.endsWith('Удфтпа: пожалуиста'),
+  morse.GAME_RADIO_TEXT
 );
 
 console.log(`\n${passed} ok / ${failures.length} fail`);

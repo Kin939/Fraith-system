@@ -5,7 +5,15 @@ import {
   GAME_CHAT_MAX_CHARS,
   GAME_CHAT_MS,
   GAME_DEFAULT_COLORS,
+  GAME_ENTITY_BEAM_MS,
+  GAME_ENTITY_HOLD_MS,
+  GAME_ENTITY_TEXTS,
+  GAME_ENTITY_TRIGGER_CELL,
+  GAME_ENTITY_TYPE_MS,
   GAME_GATE_CELL,
+  GAME_LOCK_BARRIER_X,
+  GAME_LOCK_CODE,
+  GAME_LOCK_MAX_VALUE,
   GAME_PLAYER_IDS,
   GAME_STEP_COOLDOWN_MS,
   GAME_TV_CENTER,
@@ -15,10 +23,14 @@ import {
   GAME_TV_WAKE_MS,
   clampTvPoint,
   crushedByGate,
+  crushedByLock,
   cubeKeyOf,
   evaluateStep,
   evaluateTeleport,
   isGateOpen,
+  isNearLockPad,
+  isNearRadio,
+  isNoiseCell,
   makeOccupancyCheck,
   moveReadyAt,
   respawnCellFor,
@@ -31,10 +43,16 @@ import {
   type GamePlayerId,
   type GameTvMove,
 } from '../src/lib/gameMap';
+import { radioTransmissionMs } from '../src/lib/morse';
 import { GAME_TV_EMOTIONS } from '../src/lib/gameProtocol';
 import type {
   GameChatEntry,
   GameDenyReason,
+  GameEntityMessage,
+  GameEntityShot,
+  GameEntityState,
+  GameLockState,
+  GameRadioState,
   GameTeleportPayload,
   GamePlayerState,
   GameServerMessage,
@@ -100,10 +118,46 @@ interface StoredTv {
   moveAt: number;
 }
 
+/** Радио: когда включили, до какого времени говорит и кто включил. */
+interface StoredRadio {
+  startedAt: number;
+  untilAt: number;
+  by: GameCubeId | null;
+}
+
+/** Кодовый замок: решён ли, кто вводит и что уже нажато. */
+interface StoredLock {
+  solved: boolean;
+  owner: GameCubeId | null;
+  entry: number[];
+}
+
+/** Казнь, которую сущность уже назначила: кому, когда и был ли уже луч. */
+interface EntityKill {
+  playerId: GameCubeId;
+  killAt: number;
+  firedAt: number;
+}
+
+/** Сущность: реплика, луч и очередь тех, кто дошёл до моста. */
+interface StoredEntity {
+  seq: number;
+  message: GameEntityMessage | null;
+  shot: GameEntityShot | null;
+  /**
+   * Очередь: если на мост вошли двое подряд, оба умирают по порядку, а текст
+   * меняется на «бесполезно» — второго игрок не «спасает» первого.
+   */
+  pending: EntityKill[];
+}
+
 interface StoredGame {
   version: 1;
   players: Record<string, StoredPlayer>;
   tv?: StoredTv;
+  radio?: StoredRadio;
+  lock?: StoredLock;
+  entity?: StoredEntity;
 }
 
 /** Свежий телевизор: выключен, белый шум, глаза смотрят в центр экрана. */
@@ -120,6 +174,10 @@ const TV_DEFAULT: StoredTv = {
   fromY: GAME_TV_CENTER.y,
   moveAt: 0,
 };
+
+const RADIO_OFF: StoredRadio = { startedAt: 0, untilAt: 0, by: null };
+const LOCK_DEFAULT: StoredLock = { solved: false, owner: null, entry: [] };
+const ENTITY_DEFAULT: StoredEntity = { seq: 0, message: null, shot: null, pending: [] };
 
 const TV_EMOTIONS: GameTvEmotion[] = GAME_TV_EMOTIONS;
 /** Палитра, которой мастер красит выделенные куски текста. */
@@ -145,6 +203,9 @@ function safeSend(ws: WebSocket, message: GameServerMessage): void {
 export class GameRoom extends DurableObject<GameRoomEnv> {
   private players: Record<string, StoredPlayer> = {};
   private tv: StoredTv = { ...TV_DEFAULT };
+  private radio: StoredRadio = { ...RADIO_OFF };
+  private lock: StoredLock = { ...LOCK_DEFAULT, entry: [] };
+  private entity: StoredEntity = { ...ENTITY_DEFAULT };
   private chatSeq = 0;
   private chatAt = new Map<GameCubeId, number>();
   private loaded = false;
@@ -181,6 +242,23 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       dirty = true;
     }
 
+    this.radio = stored?.radio ? { ...RADIO_OFF, ...stored.radio } : { ...RADIO_OFF };
+    this.lock = stored?.lock
+      ? { ...LOCK_DEFAULT, ...stored.lock, entry: Array.isArray(stored.lock.entry) ? stored.lock.entry : [] }
+      : { ...LOCK_DEFAULT, entry: [] };
+    this.entity = stored?.entity
+      ? {
+          ...ENTITY_DEFAULT,
+          ...stored.entity,
+          // Старое состояние хранило одну казнь объектом — приводим к очереди.
+          pending: Array.isArray(stored.entity.pending)
+            ? stored.entity.pending
+            : stored.entity.pending
+              ? [stored.entity.pending]
+              : [],
+        }
+      : { ...ENTITY_DEFAULT, message: null, shot: null, pending: [] };
+
     // Совместимость с прошлой версией снапшота: кулдаун был общим минутным
     // тиком (`lastMovePulse`) — просто даём такому кубику шаг сразу.
     for (const pid of GAME_PLAYER_IDS) {
@@ -212,6 +290,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       version: 1,
       players: this.players,
       tv: this.tv,
+      radio: this.radio,
+      lock: this.lock,
+      entity: this.entity,
     });
   }
 
@@ -284,6 +365,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         now,
         cooldownMs: GAME_STEP_COOLDOWN_MS,
         tv: this.tvState(now),
+        radio: this.radioState(now),
+        lock: this.lockState(),
+        entity: this.entityState(now),
       },
     });
     this.broadcastPlayers();
@@ -296,6 +380,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== 'string') return;
     await this.ensureLoaded();
+    // Таймер сущности мог не дожить до перезапуска объекта — добиваем по факту
+    // любого сообщения: пропустить казнь нельзя, иначе кубик застрянет на мосту.
+    if (this.entity.pending.length > 0) await this.settleEntity();
 
     const attachment = ws.deserializeAttachment() as GameAttachment | null;
     if (!attachment) return;
@@ -310,6 +397,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       text?: string;
       x?: number;
       y?: number;
+      value?: unknown;
     };
     let parsed: { type?: string; payload?: IncomingPayload } = {};
     try {
@@ -332,6 +420,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
           now,
           cooldownMs: GAME_STEP_COOLDOWN_MS,
           tv: this.tvState(now),
+          radio: this.radioState(now),
+          lock: this.lockState(),
+          entity: this.entityState(now),
         },
       });
       return;
@@ -403,6 +494,31 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
     if (parsed.type === 'say') {
       await this.handleSay(ws, attachment, parsed.payload?.text);
+      return;
+    }
+
+    if (parsed.type === 'radio-use') {
+      await this.handleRadioUse(ws, attachment);
+      return;
+    }
+
+    if (parsed.type === 'pin-open') {
+      await this.handlePinOpen(ws, attachment);
+      return;
+    }
+
+    if (parsed.type === 'pin-press') {
+      await this.handlePinPress(ws, attachment, parsed.payload?.value);
+      return;
+    }
+
+    if (parsed.type === 'pin-close') {
+      await this.handlePinClose(ws, attachment);
+      return;
+    }
+
+    if (parsed.type === 'lock-reset') {
+      await this.handleLockReset(ws, attachment);
       return;
     }
   }
@@ -616,6 +732,260 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     return runs;
   }
 
+  // ------------------------------------------------------------ радио и код
+
+  /**
+   * Игрок включил радио. Оно само проигрывает всю передачу и гаснет: пока идёт
+   * код Морзе, повторное нажатие не принимается, — иначе лампочка сбивалась бы
+   * на середине буквы.
+   */
+  private async handleRadioUse(ws: WebSocket, attachment: GameAttachment): Promise<void> {
+    const playerId = attachment.playerId;
+    if (attachment.role === 'dm' || !playerId) {
+      this.deny(ws, 'spectator');
+      return;
+    }
+
+    const now = Date.now();
+    // Сначала проверяем, дотянулся ли игрок: если он стоит в другой комнате,
+    // «радио занято» вводило бы в заблуждение — ему нужно просто подойти.
+    const me = this.players[playerId];
+    if (!isNearRadio({ x: me.x, y: me.y })) {
+      this.deny(ws, 'reach');
+      return;
+    }
+    if (this.radio.untilAt > now) {
+      this.deny(ws, 'busy');
+      return;
+    }
+
+    this.radio = { startedAt: now, untilAt: now + radioTransmissionMs(), by: playerId };
+    await this.persist();
+    this.broadcastPlayers();
+
+    // Передача заканчивается сама по времени: клиенты считают её от `untilAt`,
+    // а снапшот после её конца просто выключает лампочку у всех.
+    const wait = this.radio.untilAt - now + 60;
+    setTimeout(() => {
+      void this.broadcastPlayers();
+    }, wait);
+  }
+
+  /** Игрок открыл пин-код: матрицу видит только он, мастер — журнал нажатий. */
+  private async handlePinOpen(ws: WebSocket, attachment: GameAttachment): Promise<void> {
+    const playerId = attachment.playerId;
+    if (attachment.role === 'dm' || !playerId) {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    if (this.lock.solved) {
+      this.deny(ws, 'gate');
+      return;
+    }
+
+    const me = this.players[playerId];
+    if (!isNearLockPad({ x: me.x, y: me.y })) {
+      this.deny(ws, 'reach');
+      return;
+    }
+
+    // Новый ввод начинается с чистого листа: прошлые нажатия не тянутся.
+    this.lock = { ...this.lock, owner: playerId, entry: [] };
+    await this.persist();
+    this.broadcastPlayers();
+  }
+
+  /**
+   * Нажатие числа в матрице. Подсказок нет: сервер молча копит числа и
+   * сравнивает последние `GAME_LOCK_CODE.length` с кодом. Ошибка ничего не
+   * подсвечивает — просто окно съезжает дальше.
+   */
+  private async handlePinPress(
+    ws: WebSocket,
+    attachment: GameAttachment,
+    rawValue: unknown
+  ): Promise<void> {
+    const playerId = attachment.playerId;
+    if (attachment.role === 'dm' || !playerId) {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    if (this.lock.owner !== playerId || this.lock.solved) {
+      this.deny(ws, 'spectator');
+      return;
+    }
+
+    const value = Number(rawValue);
+    if (!Number.isInteger(value) || value < 1 || value > GAME_LOCK_MAX_VALUE) {
+      this.deny(ws, 'bad-message');
+      return;
+    }
+
+    const entry = [...this.lock.entry, value].slice(-GAME_LOCK_CODE.length);
+    const solved =
+      entry.length === GAME_LOCK_CODE.length && entry.every((item, index) => item === GAME_LOCK_CODE[index]);
+
+    this.lock = { solved, owner: solved ? null : playerId, entry: solved ? [] : entry };
+    await this.persist();
+    this.broadcastPlayers();
+  }
+
+  /** Игрок закрыл матрицу — мастер перестаёт видеть его нажатия. */
+  private async handlePinClose(ws: WebSocket, attachment: GameAttachment): Promise<void> {
+    const playerId = attachment.playerId;
+    if (!playerId || this.lock.owner !== playerId) return;
+    this.lock = { ...this.lock, owner: null };
+    await this.persist();
+    this.broadcastPlayers();
+  }
+
+  /**
+   * Мастер сбрасывает головоломку: код обнуляется, барьер возвращается. Если
+   * на пороге кто-то стоит — его убивает закрывшееся стекло, как и у первого
+   * барьера.
+   */
+  private async handleLockReset(ws: WebSocket, attachment: GameAttachment): Promise<void> {
+    if (attachment.role !== 'dm') {
+      this.deny(ws, 'spectator');
+      return;
+    }
+    this.lock = { solved: false, owner: null, entry: [] };
+    await this.persist();
+    this.broadcastPlayers();
+    await this.settleLockGate();
+  }
+
+  /** Сброс кода на пороге: закрывающееся стекло прорастает сквозь кубик. */
+  private async settleLockGate(): Promise<void> {
+    const victim = crushedByLock(
+      GAME_PLAYER_IDS.map((pid) => ({
+        playerId: pid as GameCubeId,
+        cell: { x: this.players[pid].x, y: this.players[pid].y },
+      })),
+      this.lock.solved
+    );
+    if (victim === null) return;
+
+    const me = this.players[victim];
+    const respawn = respawnCellFor(victim);
+    const now = Date.now();
+    me.x = respawn.x;
+    me.y = respawn.y;
+    await this.persist();
+    await this.explode(victim, { x: GAME_LOCK_BARRIER_X, y: GAME_GATE_CELL.y + 0.5 }, respawn, now);
+  }
+
+  // --------------------------------------------------------------- сущность
+
+  /**
+   * Кубик вошёл на вторую клетку моста. Сущность замечает его: печатает
+   * реплику и через паузу бьёт лучом из глаза. До белого шума не доходит
+   * никто — умереть на второй клетке из шести и есть весь замысел.
+   *
+   * Если кто-то умирает, пока реплика ещё висит, она резко меняется на
+   * короткое «бесполезно», а на третий раз — капсом. Так очередь смертей не
+   * превращается в повтор одного и того же текста.
+   */
+  private triggerEntity(playerId: GameCubeId): void {
+    const now = Date.now();
+    const alive = Boolean(this.entity.message && this.entity.message.expiresAt > now);
+    const stage = (alive ? Math.min(3, (this.entity.message?.stage ?? 1) + 1) : 1) as 1 | 2 | 3;
+    const text = GAME_ENTITY_TEXTS[stage - 1];
+    const typing = text.length * GAME_ENTITY_TYPE_MS;
+
+    this.entity.seq += 1;
+    this.entity.message = {
+      id: this.entity.seq,
+      text,
+      startedAt: now,
+      expiresAt: now + typing + GAME_ENTITY_HOLD_MS,
+      stage,
+    };
+    this.entity.shot = null;
+    // Уже стоящему в очереди новую казнь не назначаем: он и так умрёт.
+    if (!this.entity.pending.some((kill) => kill.playerId === playerId)) {
+      this.entity.pending.push({ playerId, killAt: now + typing + 520, firedAt: 0 });
+    }
+
+    void this.persist();
+    this.broadcastPlayers();
+    this.scheduleEntity(Math.min(...this.entity.pending.map((kill) => kill.killAt)) - now + 20);
+  }
+
+  /** Таймер сущности: без него луч ждал бы следующего сообщения от клиента. */
+  private scheduleEntity(delay: number): void {
+    setTimeout(() => {
+      void this.settleEntity();
+    }, Math.max(20, delay));
+  }
+
+  /**
+   * Две фазы казни: сначала луч пошёл (его видят все), потом кубик вспыхнул и
+   * вернулся на точку возрождения. Функция идемпотентна: её зовут и таймер, и
+   * шаг игрока — кто первый, тот и прав.
+   */
+  private async settleEntity(): Promise<void> {
+    const queue = this.entity.pending;
+    if (!queue || queue.length === 0) return;
+    const now = Date.now();
+    const head = queue[0];
+
+    if (now < head.killAt) {
+      this.scheduleEntity(head.killAt - now + 20);
+      return;
+    }
+
+    const me = this.players[head.playerId];
+    const at = { x: me.x + 0.5, y: me.y + 0.5 };
+
+    if (!head.firedAt) {
+      head.firedAt = now;
+      this.entity.shot = { playerId: head.playerId, at, shotAt: now };
+      await this.persist();
+      this.broadcastPlayers();
+      this.scheduleEntity(GAME_ENTITY_BEAM_MS + 20);
+      return;
+    }
+
+    queue.shift();
+    const respawn = respawnCellFor(head.playerId);
+    me.x = respawn.x;
+    me.y = respawn.y;
+    await this.persist();
+    await this.explode(head.playerId, at, respawn, now, 'eye');
+    // Следующий в очереди ждёт своей очереди: свой луч, своя смерть.
+    if (queue.length > 0) this.scheduleEntity(40);
+  }
+
+  /** Задержан ли кубик взглядом сущности: шаг ему сейчас запрещён. */
+  private frozenBy(pendingId: GameCubeId): boolean {
+    return this.entity.pending.some((kill) => kill.playerId === pendingId);
+  }
+
+  /**
+   * Что происходит на клетке, куда встал кубик: белый шум растворяет его,
+   * вторая клетка моста будит сущность. Обе смерти — не «стены», а часть карты.
+   */
+  private async handleCellEvents(playerId: GameCubeId): Promise<void> {
+    const me = this.players[playerId];
+
+    if (isNoiseCell(me.x, me.y)) {
+      const at = { x: me.x + 0.5, y: me.y + 0.5 };
+      const respawn = respawnCellFor(playerId);
+      const now = Date.now();
+      me.x = respawn.x;
+      me.y = respawn.y;
+      await this.persist();
+      await this.explode(playerId, at, respawn, now, 'noise');
+      return;
+    }
+
+    if (me.x === GAME_ENTITY_TRIGGER_CELL.x && me.y === GAME_ENTITY_TRIGGER_CELL.y) {
+      this.triggerEntity(playerId);
+      return;
+    }
+  }
+
   // -------------------------------------------------------------------- чат
 
   /** Игрок говорит: текст висит над его кубиком три секунды. */
@@ -700,6 +1070,39 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     };
   }
 
+  /** Радио глазами клиента: горит ровно до конца передачи. */
+  private radioState(now: number): GameRadioState {
+    const active = this.radio.untilAt > now;
+    return {
+      active,
+      startedAt: this.radio.startedAt,
+      untilAt: this.radio.untilAt,
+      by: active ? this.radio.by : null,
+    };
+  }
+
+  private lockState(): GameLockState {
+    return {
+      solved: this.lock.solved,
+      owner: this.lock.owner,
+      entry: this.lock.entry,
+      length: GAME_LOCK_CODE.length,
+    };
+  }
+
+  /**
+   * Сущность глазами клиента. Луч живёт в снапшоте недолго: он уже нарисован,
+   * а висеть в состоянии ему незачем — иначе он вспыхивал бы после перезахода.
+   */
+  private entityState(now: number): GameEntityState {
+    const message = this.entity.message && this.entity.message.expiresAt > now ? this.entity.message : null;
+    const shot =
+      this.entity.shot && now - this.entity.shot.shotAt < GAME_ENTITY_BEAM_MS + 620
+        ? this.entity.shot
+        : null;
+    return { message, shot };
+  }
+
   private snapshotFor(attachment: GameAttachment | null): GamePlayerState[] {
     const { online, present } = this.presence();
     return this.snapshotPlayers(attachment, online, present);
@@ -753,6 +1156,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
           now,
           cooldownMs: GAME_STEP_COOLDOWN_MS,
           tv: this.tvState(now),
+          radio: this.radioState(now),
+          lock: this.lockState(),
+          entity: this.entityState(now),
         },
       });
     }
@@ -787,6 +1193,13 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const playerId = attachment.playerId;
     if (!playerId) {
       this.deny(ws, 'spectator');
+      return;
+    }
+
+    // Сущность держит кубик взглядом, пока говорит: уйти с моста нельзя —
+    // это и есть её казнь, а не случайная смерть на бегу.
+    if (this.frozenBy(playerId)) {
+      this.deny(ws, 'frozen');
       return;
     }
 
@@ -853,7 +1266,14 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       })),
       cubeKeyOf(playerId)
     );
-    const outcome = evaluateTeleport(playerId, from, target, isOccupied, this.gateOpened());
+    const outcome = evaluateTeleport(
+      playerId,
+      from,
+      target,
+      isOccupied,
+      this.gateOpened(),
+      this.lock.solved
+    );
     if (outcome.kind === 'blocked') {
       this.deny(ws, outcome.reason);
       return;
@@ -877,6 +1297,8 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     this.broadcastPlayers();
     // Кубик ушёл с плиты — ворота могли закрыться.
     await this.settleGate();
+    // Мастер тоже может поставить кубик на мост: сущность и шум работают и тут.
+    await this.handleCellEvents(playerId);
   }
 
   /**
@@ -951,8 +1373,8 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const isOccupied = makeOccupancyCheck(otherCells, cubeKeyOf(playerId));
 
     const from: GameCell = { x: me.x, y: me.y };
-    // Открыт ли барьер — решают плиты, а их состояние целиком выводится из клеток.
-    const outcome = evaluateStep(from, dir, playerId, isOccupied, this.gateOpened());
+    // Первый барьер решают плиты, второй — код: оба состояния сервер знает.
+    const outcome = evaluateStep(from, dir, playerId, isOccupied, this.gateOpened(), this.lock.solved);
 
     if (outcome.kind === 'blocked') {
       this.deny(ws, outcome.reason);
@@ -982,6 +1404,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     // Шаг мог снять кого-то с плиты: если барьер закрылся, а кто-то стоит на
     // пороге — стекло прорастает сквозь кубик, и он умирает.
     await this.settleGate();
+    // Клетка могла оказаться не простой: белый шум на конце моста или вторая
+    // клетка моста, где кубик замечает сущность.
+    await this.handleCellEvents(playerId);
   }
 
   /**
@@ -993,7 +1418,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     at: { x: number; y: number },
     respawn: GameCell,
     now: number,
-    kind: 'barrier' | 'lightning' = 'barrier'
+    kind: 'barrier' | 'lightning' | 'eye' | 'noise' = 'barrier'
   ): Promise<void> {
     const color = this.players[playerId].color;
     const payload = { playerId, color, at, respawn, kind, serverNow: now };

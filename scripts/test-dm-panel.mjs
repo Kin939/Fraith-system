@@ -109,6 +109,18 @@ try {
     logLevel: 'error',
   });
   const { GameRenderer } = await import(pathToFileURL(bundle).href);
+  // Геометрия мира — тем же модулем, что у клиента: границы и проходимость
+  // проверяются по общим правилам, а не по числам в тесте.
+  const mapBundle = path.join(dir, 'map.mjs');
+  await esbuild.build({
+    entryPoints: ['src/lib/gameMap.ts'],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    outfile: mapBundle,
+    logLevel: 'error',
+  });
+  const map = await import(pathToFileURL(mapBundle).href);
 
   const state = (online = true, present = true) => [
     { key: 'p1', playerId: 1, cell: { x: 2, y: 2 }, color: '#67e8f9', online, present, readyAt: 0 },
@@ -229,9 +241,18 @@ try {
     const players = state();
     const occupied = new Set(players.filter((p) => p.playerId !== 1).map((p) => `${p.cell.x}:${p.cell.y}`));
     check('кандидаты есть', cells.length > 20, `cells=${cells.length}`);
+    // Мир длиннее прежних двух комнат: третья, мост и белый шум входят в него,
+    // поэтому границы берём из общей геометрии, а не из чисел на глаз.
     check(
       'в кандидатах нет стен',
-      cells.every((cell) => cell.x >= 0 && cell.x <= 12 && cell.y >= 0 && cell.y <= 4)
+      cells.every(
+        (cell) =>
+          cell.x >= map.GAME_WORLD.minX &&
+          cell.x < map.GAME_WORLD.maxX &&
+          cell.y >= Math.ceil(map.GAME_WORLD.minY) &&
+          cell.y < map.GAME_WORLD.maxY &&
+          map.isWalkable(cell.x, cell.y)
+      )
     );
     check('в кандидатах нет занятых клеток', cells.every((cell) => !occupied.has(`${cell.x}:${cell.y}`)));
     check(
