@@ -10,9 +10,39 @@
  * код, у «ё» — как у «е», у знаков препинания — стандартные международные.
  */
 
-/** Что радио передаёт. Текст писал мастер, менять его в коде нельзя. */
-export const GAME_RADIO_TEXT =
-  'Т учцсмо, ихпм ця ымцдиьа бцт хттеэисми иэи си утлзст утёифсчца сдлдз. Удфтпа: пожалуиста';
+/*
+ * Текст передачи в открытом виде здесь не лежит: он хранится числами, каждый
+ * символ завёрнут своим ключом. Так его нельзя вычитать в исходниках страницы —
+ * а расшифровка в рантайме нужна, чтобы считать ленту Морзе и звук.
+ *
+ * Открытый вид — в `workers/secrets.ts` (файл попадает только в воркер, к
+ * игрокам он не уезжает). Скрипт `scripts/morse-secret.mjs` показывает текст и
+ * пересобирает эти числа, если мастер решит его поменять.
+ */
+const RADIO_TEXT_WORDS: number[] = [
+  32275, 39168, 48204, 53945, 61867, 4253, 14327, 22148, 29061, 37048, 43967, 51763,
+  59738, 2152, 11107, 20084, 28014, 34864, 41652, 49618, 57499, 2040, 9859, 17894,
+  25769, 32680, 39494, 47392, 55319, 64356, 7798, 15712, 23635, 29493, 37282, 45286,
+  55180, 63104, 5523, 12474, 19377, 27189, 35167, 44150, 52996, 60940, 2307, 11345,
+  17219, 25035, 33000, 42895, 50943, 57740, 1240, 7112, 14888, 22864, 30739, 40711,
+  48754, 56674, 64547, 5922, 12720, 20692, 30708, 38538, 46490, 53426, 61355, 2649,
+  10589, 18460, 28421, 36361, 44309, 51246, 59171, 461, 8415, 18406, 26255, 34197,
+  42206, 48052, 55866, 63784, 6249,
+];
+const RADIO_TEXT_KEY = 0x7a31;
+
+/** Текст передачи: собирается из чисел на месте и запоминается. */
+let decodedRadioText: string | null = null;
+export function radioText(): string {
+  if (decodedRadioText !== null) return decodedRadioText;
+  let text = '';
+  for (let index = 0; index < RADIO_TEXT_WORDS.length; index += 1) {
+    const key = (RADIO_TEXT_KEY + index * 7919) & 0xffff;
+    text += String.fromCharCode(RADIO_TEXT_WORDS[index] ^ key);
+  }
+  decodedRadioText = text;
+  return text;
+}
 
 /** Коды букв. Точка = `.`, тире = `-`. */
 const MORSE: Record<string, string> = {
@@ -126,9 +156,10 @@ let cachedDuration = 0;
 
 /** Лента передачи для текста радио — считается один раз и живёт в кэше. */
 export function radioSignals(): MorseSignal[] {
-  if (cachedText !== GAME_RADIO_TEXT) {
-    cachedText = GAME_RADIO_TEXT;
-    cachedSignals = morseSignals(GAME_RADIO_TEXT);
+  const text = radioText();
+  if (cachedText !== text) {
+    cachedText = text;
+    cachedSignals = morseSignals(text);
     const last = cachedSignals[cachedSignals.length - 1];
     cachedDuration = last ? last.at + last.dur : 0;
   }
