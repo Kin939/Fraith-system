@@ -400,15 +400,6 @@ export function tvTextLifetime(chars: number): number {
   return GAME_TV_TEXT_BASE_MS + extra * GAME_TV_TEXT_PER_CHAR_MS;
 }
 
-/**
- * Видит ли игрок телевизор: только из второй комнаты. Это единственное
- * исключение из тумана войны — экран висит на стене этой комнаты, и снаружи
- * (даже через коридор) его не видно.
- */
-export function canSeeTvFrom(cell: GameCell): boolean {
-  return isRoomBCell(cell.x, cell.y);
-}
-
 /** Насколько мелко шагает луч света: четверть клетки. */
 const VISION_STEP = 0.25;
 

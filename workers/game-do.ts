@@ -13,7 +13,6 @@ import {
   GAME_TV_SLEEP_MS,
   GAME_TV_TEXT_MAX_CHARS,
   GAME_TV_WAKE_MS,
-  canSeeTvFrom,
   clampTvPoint,
   crushedByGate,
   cubeKeyOf,
@@ -284,7 +283,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         players: this.snapshotFor(attachment),
         now,
         cooldownMs: GAME_STEP_COOLDOWN_MS,
-        tv: this.tvVisibleFor(attachment) ? this.tvState(now) : null,
+        tv: this.tvState(now),
       },
     });
     this.broadcastPlayers();
@@ -332,7 +331,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
           players: this.snapshotFor(attachment),
           now,
           cooldownMs: GAME_STEP_COOLDOWN_MS,
-          tv: this.tvVisibleFor(attachment) ? this.tvState(now) : null,
+          tv: this.tvState(now),
         },
       });
       return;
@@ -507,20 +506,12 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
     const state = this.tvState(now);
     if (this.tv.message) {
-      this.broadcastToTvViewers({
+      // Экран и его текст видны всем: туман войны телевизор не закрывает, а
+      // голос клиент озвучивает сам по напечатанным буквам.
+      this.broadcastAll({
         type: 'tv-say',
         payload: { ...this.tv.message, phase: state.phase, phaseAt: state.phaseAt, emotion: state.emotion },
       });
-      // Кто телевизор не видит — всё равно слышит его голос через стены.
-      const voice = {
-        type: 'tv-voice' as const,
-        payload: { emotion: state.emotion, chars, startedAt: now },
-      };
-      for (const socket of this.ctx.getWebSockets()) {
-        const att = socket.deserializeAttachment() as GameAttachment | null;
-        if (this.tvVisibleFor(att)) continue;
-        safeSend(socket, voice);
-      }
     }
     // Панель мастера и жители комнаты видят ещё и фазу (сообщение могло её разбудить).
     this.broadcastPlayers();
@@ -544,7 +535,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
     this.tv.lookX = x;
     this.tv.lookY = y;
-    this.broadcastToTvViewers({ type: 'tv-look', payload: { x, y } });
+    this.broadcastAll({ type: 'tv-look', payload: { x, y } });
   }
 
   /**
@@ -688,18 +679,6 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
   // ------------------------------------------------------------------ helpers
 
-  /**
-   * Виден ли телевизор этому соединению: мастеру — всегда, игроку — только из
-   * второй комнаты. Вне комнаты не уходит ни экран, ни эмоции, ни текст.
-   */
-  private tvVisibleFor(attachment: GameAttachment | null): boolean {
-    if (!attachment) return false;
-    if (attachment.role === 'dm') return true;
-    if (!attachment.playerId) return false;
-    const me = this.players[attachment.playerId];
-    return canSeeTvFrom({ x: me.x, y: me.y });
-  }
-
   /** Телевизор глазами клиента: переходные фазы доезжают по времени. */
   private tvState(now: number): GameTvState {
     let phase = this.tv.phase;
@@ -773,18 +752,19 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
           players: this.snapshotFor(att),
           now,
           cooldownMs: GAME_STEP_COOLDOWN_MS,
-          tv: this.tvVisibleFor(att) ? this.tvState(now) : null,
+          tv: this.tvState(now),
         },
       });
     }
   }
 
-  /** Рассылка только тем, кто видит телевизор (мастер + жители второй комнаты). */
-  private broadcastToTvViewers(message: GameServerMessage): void {
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as GameAttachment | null;
-      if (this.tvVisibleFor(att)) safeSend(ws, message);
-    }
+  /**
+   * Рассылка всем в комнате. Так уходят сообщения телевизора: туман войны его не
+   * прячет, поэтому экран, текст и взгляд видят и Мастер, и все игроки — где бы
+   * кубик ни стоял.
+   */
+  private broadcastAll(message: GameServerMessage): void {
+    for (const ws of this.ctx.getWebSockets()) safeSend(ws, message);
   }
 
   private deny(ws: WebSocket, reason: GameDenyReason, retryAt?: number): void {

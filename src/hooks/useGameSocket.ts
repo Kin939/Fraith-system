@@ -36,13 +36,6 @@ export interface TvLookEvent {
   look: { x: number; y: number };
 }
 
-export interface TvVoiceEvent {
-  id: number;
-  emotion: GameTvEmotion;
-  chars: number;
-  startedAt: number;
-}
-
 interface DeniedEvent {
   id: number;
   reason: GameDenyReason;
@@ -71,7 +64,6 @@ export function useGameSocket(enabled: boolean) {
   const [tv, setTv] = useState<GameTvState | null>(null);
   const [tvLook, setTvLook] = useState<TvLookEvent | null>(null);
   const [chat, setChat] = useState<ChatEvent | null>(null);
-  const [tvVoice, setTvVoice] = useState<TvVoiceEvent | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -111,7 +103,7 @@ export function useGameSocket(enabled: boolean) {
           setPlayers(parsed.payload.players);
           applyServerTime(parsed.payload.now);
           // `tv === null` — игрок не в комнате телевизора: ни экрана, ни текста.
-          setTv(parsed.payload.tv ?? null);
+          setTv(parsed.payload.tv);
           break;
         case 'tv-say': {
           // Новое сообщение сразу перебивает предыдущее — и на экране, и в чате.
@@ -144,15 +136,6 @@ export function useGameSocket(enabled: boolean) {
         case 'say':
           eventIdRef.current += 1;
           setChat({ id: eventIdRef.current, entry: parsed.payload });
-          break;
-        case 'tv-voice':
-          eventIdRef.current += 1;
-          setTvVoice({
-            id: eventIdRef.current,
-            emotion: parsed.payload.emotion,
-            chars: parsed.payload.chars,
-            startedAt: parsed.payload.startedAt,
-          });
           break;
         case 'clock':
           applyServerTime(parsed.payload.now);
@@ -370,7 +353,6 @@ export function useGameSocket(enabled: boolean) {
     tv,
     tvLook,
     chat,
-    tvVoice,
     sendMove,
     sendDmMove,
     sendDmTeleport,

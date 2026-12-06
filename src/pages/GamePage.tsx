@@ -7,8 +7,6 @@ import { GameAudio, isSingleStep } from '../lib/gameAudio';
 import {
   GAME_CHAT_MAX_CHARS,
   GAME_TV_TEXT_MAX_CHARS,
-  GAME_TV_SYLLABLE_CHARS,
-  GAME_TV_TYPE_MS,
   type GameCell,
   type GameCubeId,
   type GameDir,
@@ -169,7 +167,6 @@ export const GamePage: React.FC = () => {
     tv,
     tvLook,
     chat,
-    tvVoice,
     sendMove,
     sendDmMove,
     sendDmTeleport,
@@ -425,31 +422,6 @@ export const GamePage: React.FC = () => {
     if (!chat) return;
     rendererRef.current?.pushChat(chat.entry);
   }, [chat]);
-
-  /**
-   * Голос телевизора из-за стены: тем, кто не видит экран, приходит только
-   * «писк». Ставим его по буквам с тем же шагом, что и печать на экране.
-   */
-  useEffect(() => {
-    if (!tvVoice) return;
-    let index = 0;
-    const total = Math.max(0, Math.min(tvVoice.chars, 280));
-    // Голос идёт по слогам, как и рот на экране: один писк на слог, а не на
-    // каждую букву — иначе из-за стены слышен треск вместо речи.
-    const syllables = Math.ceil(total / GAME_TV_SYLLABLE_CHARS);
-    const step = GAME_TV_TYPE_MS * GAME_TV_SYLLABLE_CHARS;
-    const startedAt = performance.now();
-    const timer = setInterval(() => {
-      // Догоняем реальное время: если вкладка подвисла, лишние слоги не копим.
-      const due = Math.min(syllables, Math.floor((performance.now() - startedAt) / step) + 1);
-      while (index < due) {
-        audioRef.current?.playTvBeep(tvVoice.emotion, index);
-        index += 1;
-      }
-      if (index >= syllables) clearInterval(timer);
-    }, step);
-    return () => clearInterval(timer);
-  }, [tvVoice]);
 
   // Мастер отпустил контроль — строку ввода закрываем, чтобы не печатать в пустоту.
   useEffect(() => {
