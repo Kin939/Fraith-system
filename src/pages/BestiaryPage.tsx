@@ -10,6 +10,7 @@ import {
   type BestiaryImportProgress,
 } from '../lib/bestiaryImport';
 import { SectionSkeleton } from '../components/common/SectionSkeleton';
+import { Pagination } from '../components/common/Pagination';
 import { useCampaignStore, useSectionData } from '../lib/store';
 import type { BestiaryCreature, BestiaryImportStatus } from '../lib/types';
 
@@ -49,7 +50,7 @@ export const BestiaryPage: React.FC = () => {
   const [crFilter, setCrFilter] = useState<CrBucket>('all');
   const [revealFilter, setRevealFilter] = useState<RevealFilter>('all');
   const [sortMode, setSortMode] = useState<'cr' | 'name'>('cr');
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [page, setPage] = useState(1);
 
   const [importStatus, setImportStatus] = useState<BestiaryImportStatus | null>(null);
   const [importProgress, setImportProgress] = useState<BestiaryImportProgress | null>(null);
@@ -121,10 +122,6 @@ export const BestiaryPage: React.FC = () => {
     void runImport();
   }, [isDm, importStatus, importing, runImport, catalogNeedsRefresh]);
 
-  useEffect(() => {
-    setVisibleCount(PAGE_SIZE);
-  }, [query, typeFilter, crFilter, revealFilter, sortMode]);
-
   const typeOptions = useMemo(() => {
     const unique = new Set<string>();
     creatures.forEach((c) => {
@@ -160,7 +157,15 @@ export const BestiaryPage: React.FC = () => {
     return list;
   }, [creatures, crFilter, isDm, query, revealFilter, sortMode, typeFilter]);
 
-  const visible = filtered.slice(0, visibleCount);
+  // Номера страниц вместо «показать ещё»: каталог большой, и до дальней
+  // страницы иначе не добраться.
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const visible = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+
+  useEffect(() => {
+    setPage(1);
+  }, [query, typeFilter, crFilter, revealFilter, sortMode]);
   const filtersActive =
     Boolean(query.trim()) || typeFilter !== 'all' || crFilter !== 'all' || revealFilter !== 'all';
 
@@ -388,7 +393,7 @@ export const BestiaryPage: React.FC = () => {
       </div>
 
       <div className="text-xs text-muted font-mono tabular-nums">
-        Найдено {filtered.length} · показано {visible.length}
+        Найдено {filtered.length}
       </div>
 
       {visible.length === 0 ? (
@@ -411,16 +416,14 @@ export const BestiaryPage: React.FC = () => {
         </div>
       )}
 
-      {filtered.length > visible.length && (
-        <div className="flex justify-center">
-          <button
-            type="button"
-            onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
-            className="hud-btn-secondary h-10 px-5 text-xs"
-          >
-            Показать ещё {Math.min(PAGE_SIZE, filtered.length - visible.length)}
-          </button>
-        </div>
+      {filtered.length > 0 && (
+        <Pagination
+          page={currentPage}
+          pageCount={pageCount}
+          onChange={setPage}
+          total={filtered.length}
+          pageSize={PAGE_SIZE}
+        />
       )}
 
       <BestiaryDetail

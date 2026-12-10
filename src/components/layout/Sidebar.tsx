@@ -18,8 +18,7 @@ import {
   Swords,
   Trash2,
   User,
-  Users,
-} from 'lucide-react';
+  Users, Award } from 'lucide-react';
 import { resolvePublicAssetUrl } from '../../lib/cdnAssets';
 import { apiFetch } from '../../lib/api';
 import { CampaignTabId, useCampaignStore } from '../../lib/store';
@@ -87,12 +86,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ),
     },
     { id: 'quests', label: 'Квесты', icon: <ScrollText className="w-4 h-4" strokeWidth={1.5} /> },
-    { id: 'bestiary', label: 'Бестиарий', icon: <Skull className="w-4 h-4" strokeWidth={1.5} /> },
     { id: 'spells', label: 'Заклинания', icon: <BookOpen className="w-4 h-4" strokeWidth={1.5} /> },
+    { id: 'bestiary', label: 'Бестиарий', icon: <Skull className="w-4 h-4" strokeWidth={1.5} /> },
     // Компендиум — строго после «Заклинаний» и перед «Связями»
     { id: 'artifacts', label: 'Артефакты', icon: <Gem className="w-4 h-4" strokeWidth={1.5} /> },
     { id: 'species', label: 'Рассы', icon: <Dna className="w-4 h-4" strokeWidth={1.5} /> },
     { id: 'backgrounds', label: 'Предыстории', icon: <Feather className="w-4 h-4" strokeWidth={1.5} /> },
+    { id: 'feats', label: 'Черты', icon: <Award className="w-4 h-4" strokeWidth={1.5} /> },
     { id: 'connections', label: 'Связи', icon: <Network className="w-4 h-4" strokeWidth={1.5} /> },
     // «Бой» — строго после «Связей» и перед «Мастером»
     { id: 'combat', label: 'Бой', icon: <Swords className="w-4 h-4" strokeWidth={1.5} /> },

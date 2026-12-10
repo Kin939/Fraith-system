@@ -38,6 +38,7 @@ export type CampaignTabId =
   | 'artifacts'
   | 'species'
   | 'backgrounds'
+  | 'feats'
   | 'connections'
   | 'combat'
   | 'talents'

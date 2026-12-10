@@ -21,6 +21,7 @@ const QuestsPage = lazyPage(() => import('./pages/QuestsPage'), 'QuestsPage');
 const BestiaryPage = lazyPage(() => import('./pages/BestiaryPage'), 'BestiaryPage');
 const SpellsPage = lazyPage(() => import('./pages/SpellsPage'), 'SpellsPage');
 const CompendiumPage = lazyPage<{ kind: CompendiumKind }>(() => import('./pages/CompendiumPage'), 'CompendiumPage');
+const FeatsPage = lazyPage(() => import('./pages/FeatsPage'), 'FeatsPage');
 const TalentsPage = lazyPage(() => import('./pages/TalentsPage'), 'TalentsPage');
 const ConnectionsPage = lazyPage(() => import('./pages/ConnectionsPage'), 'ConnectionsPage');
 const MessengerPage = lazyPage(() => import('./pages/MessengerPage'), 'MessengerPage');
@@ -46,6 +47,7 @@ const TAB_SECTIONS: Partial<Record<CampaignTabId, SectionId[]>> = {
   artifacts: ['characters'],
   species: ['characters'],
   backgrounds: ['characters'],
+  feats: ['characters'],
   connections: ['npcs'],
   talents: ['talents'],
   chat: ['characters'],
@@ -298,12 +300,13 @@ export const App: React.FC = () => {
           >
             {activeTab === 'character' && <CharacterPage />}
             {activeTab === 'quests' && <QuestsPage />}
-            {activeTab === 'bestiary' && <BestiaryPage />}
             {activeTab === 'spells' && <SpellsPage />}
+            {activeTab === 'bestiary' && <BestiaryPage />}
             {/* Компендиум — строго после «Заклинаний» и перед «Связями» */}
             {activeTab === 'artifacts' && <CompendiumPage kind="artifact" />}
             {activeTab === 'species' && <CompendiumPage kind="race" />}
             {activeTab === 'backgrounds' && <CompendiumPage kind="background" />}
+            {activeTab === 'feats' && <FeatsPage />}
             {activeTab === 'connections' && <ConnectionsPage />}
             {activeTab === 'combat' && <CombatPage />}
             {activeTab === 'talents' && <TalentsPage />}

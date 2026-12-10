@@ -19,6 +19,10 @@ on:
         description: 'Сколько записей на раздел (0 — все)'
         required: false
         default: '0'
+      only:
+        description: 'Что обновлять: feats, races, backgrounds, artifacts (пусто — всё)'
+        required: false
+        default: ''
   push:
     paths:
       - 'scripts/sync-dndsu-compendium.trigger'
@@ -34,7 +38,7 @@ jobs:
       TARGET_BRANCH: ${{ github.event_name == 'workflow_dispatch' && inputs.target_branch || github.ref_name }}
       ENTRY_LIMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.limit || '0' }}
       PROBE_ARGS: ${{ github.event_name == 'workflow_dispatch' && inputs.probe || '' }}
-      SYNC_ONLY: ''
+      SYNC_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.only || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
