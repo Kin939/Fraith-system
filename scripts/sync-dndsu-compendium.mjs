@@ -824,6 +824,14 @@ async function syncFeats() {
     readIndex(`${BASE}/feats/`, featMatcher, 'feats'),
     readIndex(`${BASE}/homebrew/feats/`, featMatcher, 'homebrew-feats'),
   ]);
+  try {
+    const indexHtml = await fetchHtml(`${BASE}/feats/`);
+    await writeFile(path.join(OUT_DIR, '_debug-index.html'), indexHtml.slice(0, 200000), 'utf8');
+    const pageHtml = await fetchHtml(`${BASE}/feats/101-actor/`);
+    await writeFile(path.join(OUT_DIR, '_debug-page.html'), pageHtml.slice(0, 200000), 'utf8');
+  } catch (err) {
+    REPORT.warnings = [...(REPORT.warnings ?? []), { debug: String(err.message) }];
+  }
   REPORT.featHeads = [...(await (async () => {
     try {
       return await (await fetch(`${BASE}/feats/`)).text();
