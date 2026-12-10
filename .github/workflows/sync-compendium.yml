@@ -19,6 +19,10 @@ on:
         description: 'Сколько записей на раздел (0 — все)'
         required: false
         default: '0'
+      only:
+        description: 'Что обновлять: feats, races, backgrounds, artifacts (пусто — всё)'
+        required: false
+        default: ''
   push:
     paths:
       - 'scripts/sync-dndsu-compendium.trigger'
@@ -34,7 +38,7 @@ jobs:
       TARGET_BRANCH: ${{ github.event_name == 'workflow_dispatch' && inputs.target_branch || github.ref_name }}
       ENTRY_LIMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.limit || '0' }}
       PROBE_ARGS: ${{ github.event_name == 'workflow_dispatch' && inputs.probe || '' }}
-      SYNC_ONLY: ''
+      SYNC_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.only || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -47,17 +51,45 @@ jobs:
         with:
           node-version: '20'
 
+      # Пуш в файл-триггер запускает синхронизацию без прав на workflow_dispatch:
+      # содержимое файла — список разделов (feats, races, backgrounds, artifacts).
+      - name: Read sync target from trigger file
+        if: github.event_name == 'push'
+        run: |
+          value="$(tr -d '[:space:]' < scripts/sync-dndsu-compendium.trigger)"
+          echo "SYNC_ONLY=$value" >> "$GITHUB_ENV"
+
       - name: Crawl dnd.su
         id: crawl
         continue-on-error: true
-        run: node scripts/sync-dndsu-compendium.mjs --concurrency=4 --limit="$ENTRY_LIMIT" $PROBE_ARGS ${SYNC_ONLY:+--only=$SYNC_ONLY}
+        run: |
+          # Логи Actions нам недоступны, поэтому хвост вывода краулера
+          # коммитим рядом с данными: без него непонятно, почему справочник
+          # не обновился.
+          mkdir -p public/data/compendium
+          # set +e: иначе bash -e оборвёт шаг на первой же ошибке краулера и
+          # хвост лога не попадёт в коммит.
+          set +e
+          node scripts/sync-dndsu-compendium.mjs --concurrency=4 --limit="$ENTRY_LIMIT" $PROBE_ARGS ${SYNC_ONLY:+--only=$SYNC_ONLY} > /tmp/crawl.log 2>&1
+          status=$?
+          echo "SYNC_ONLY='$SYNC_ONLY' exit=$status" >> /tmp/crawl.log
+          tail -c 30000 /tmp/crawl.log > public/data/compendium/_crawl.log
+          exit $status
+
+      # Краулер идёт по живой разметке и иногда цепляет обрывок текста вместо
+      # источника — чистка идемпотентная, поэтому гоняем её после каждого синка.
+      - name: Чистка источников и дублей
+        if: always()
+        run: node scripts/patch-compendium-data.mjs
 
       - name: Commit data
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f public/data/compendium/_crawl.log 2>/dev/null || true
           git add public/data/compendium
+          git add -f public/data/compendium/_sync-report.json 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "Нет изменений — данные уже актуальны"
             exit 0

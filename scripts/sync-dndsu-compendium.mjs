@@ -146,9 +146,29 @@ const SOURCE_BADGES = [
   ['The Book of Many Things', 'BMT'],
   ["Baldur's Gate: Descent Into Avernus", 'BGDIA'],
   ['Homebrew', 'HB'],
-  ['Plane Shift: Amonkhet', 'PS:A'],
-  ['Plane Shift: Innistrad', 'PS:In'],
+  // «PS:A» уже занят Planescape, поэтому у Plane Shift свои трёхбуквенные коды.
+  ['Plane Shift: Amonkhet', 'PSA'],
+  ['Plane Shift: Innistrad', 'PSI'],
 ];
+
+/**
+ * Отсев мусора из «Источника».
+ *
+ * Если на странице нет блока «Источник», `findSource` цепляет первый обрывок
+ * текста карточки: «ов Авторизуйтесь, чтоб…», «и, откуда они произошл…».
+ * В карточке такой обрывок выглядит как настоящее происхождение, поэтому
+ * пускаем дальше только код книги («PH14», «XGE») или название с заглавной.
+ */
+function trustworthySource(value) {
+  const clean = collapse(value ?? '').replace(/[«»"]/g, '').trim();
+  if (clean.length < 3 || clean.length > 60) return '';
+  if (/…|\.\.\./.test(clean)) return '';
+  if (/[;,]$/.test(clean)) return '';
+  if (clean.split(/\s+/).length > 6) return '';
+  if (!/^[A-ZА-ЯЁ0-9]/.test(clean)) return '';
+  if (/^(Авторизуйтесь|Поделиться|Распечатать|Галерея|Комментарии)/i.test(clean)) return '';
+  return clean;
+}
 
 function sourceBadge(title) {
   const clean = collapse(title).replace(/[«»"]/g, '');
@@ -178,9 +198,51 @@ function parseIndexLinks(html, matcher) {
     if (!text || text.length > 200) continue;
     if (seen.has(parsed.url)) continue;
     seen.add(parsed.url);
-    links.push({ ...parsed, indexText: text });
+    links.push({ ...parsed, indexText: text, at: match.index });
   }
   return links;
+}
+
+/**
+ * Источник и имя прямо из индекса.
+ *
+ * Каждая карточка списка несёт `data-letter` (код книги) и `data-search`
+ * («Бдительный,Alert,»), а внутри — ссылку и заголовок. На самой странице
+ * черты/расы блока «Источник» часто нет, поэтому раньше источник уезжал в
+ * обрывок текста или в заголовок группы («Черты»). Индекс — единственное
+ * место, где источник проставлен сайтом явно.
+ */
+function indexSourceHints(html, matcher) {
+  const hints = new Map();
+  // В разметке списка кавычки местами экранированы (`class=\"col …\"`).
+  const raw = html.replace(/\\"/g, '"');
+  // Именно карточка (`list-item__spell`/`list-item__race`), а не заголовок
+  // внутри неё (`list-item-title`): иначе источник берётся у соседа.
+  const itemRe = /<div\b([^>]*class=["'][^"']*list-item__[^"']*["'][^>]*)>/gi;
+  let match;
+  while ((match = itemRe.exec(raw)) !== null) {
+    const attrs = match[1];
+    const tail = raw.slice(match.index, match.index + 1200);
+    const href = tail.match(/href=["']([^"']+)["']/);
+    if (!href) continue;
+    const parsed = matcher(decodeEntities(href[1]));
+    if (!parsed) continue;
+    const attr = (name) => {
+      const hit = attrs.match(new RegExp(`${name}=["']([^"']*)["']`, 'i'));
+      return hit ? decodeEntities(hit[1]) : '';
+    };
+    const badge = collapse(attr('data-letter'));
+    const search = attr('data-search');
+    const [searchRu, searchEn] = search.split(',').map((part) => collapse(part));
+    const titleHit = tail.match(/list-item-title[^>]*>([\s\S]*?)<\//);
+    const title = titleHit ? collapse(stripTags(titleHit[1])) : '';
+    hints.set(parsed.url, {
+      badge,
+      name: title || searchRu,
+      nameEn: searchEn,
+    });
+  }
+  return hints;
 }
 
 function raceMatcher(href) {
@@ -196,6 +258,17 @@ function raceMatcher(href) {
 
 function backgroundMatcher(href) {
   const m = href.match(/^\/(?:(multiverse|homebrew)\/)?backgrounds?\/(\d+)-([a-z0-9_-]+)\/?$/i);
+  if (!m) return null;
+  return {
+    id: Number(m[2]),
+    slug: m[3],
+    url: `${BASE}${href.startsWith('/') ? '' : '/'}${href.replace(/\/?$/, '/')}`,
+    section: m[1] ?? 'official',
+  };
+}
+
+function featMatcher(href) {
+  const m = href.match(/^\/(?:(homebrew)\/)?feats\/(\d+)-([a-z0-9_-]+)\/?$/i);
   if (!m) return null;
   return {
     id: Number(m[2]),
@@ -541,9 +614,18 @@ async function loadEntry(link, kind) {
   const meta = extractMeta(html);
   const body = extractBody(html);
   const headline = findHeadline(html) || (meta.title ?? '').split('/')[0] || link.slug;
-  const { name, nameEn } = splitNames(headline);
+  const parsedNames = splitNames(headline);
+  // Имя из индекса точнее заголовка страницы: там же лежит и английское.
+  const { name, nameEn } =
+    link.indexName && kind !== 'artifact'
+      ? { name: link.indexName, nameEn: link.indexNameEn || parsedNames.nameEn }
+      : parsedNames;
   const text = collapse(stripTags(body));
-  let sourceTitle = findSource(html) || readLabel(text, ['Источник']) || '';
+  let sourceTitle =
+    trustworthySource(findSource(html)) ||
+    trustworthySource(readLabel(text, ['Источник'])) ||
+    trustworthySource(link.sectionTitle) ||
+    '';
   const paragraphs = extractParagraphs(body);
   const traits = extractTraits(body);
   const details = {};
@@ -586,6 +668,14 @@ async function loadEntry(link, kind) {
     const speedRaw = traitValue(traits, ['Скорость']) || readField(html, text, ['Скорость'], 40);
     const speedFeet = speedRaw.match(/(\d+)\s*фут/i)?.[0];
     if (speedFeet) details.speed = speedFeet;
+  } else if (kind === 'feat') {
+    // У черты в шапке карточки стоит «Преимущество» (prerequisite) — раньше
+    // оно попадало в общий текст и терялось среди прозы.
+    const prerequisite =
+      readField(html, text, ['Преимущество', 'Требование', 'Требования'], 120) ||
+      traitValue(traits, ['Преимущество', 'Требование']);
+    if (prerequisite) details.prerequisite = prerequisite;
+    details.section = link.section === 'homebrew' ? 'homebrew' : 'official';
   } else {
     const skills = readField(html, text, ['Навыки']) || traitValue(traits, ['Навыки']);
     if (skills) details.skills = skills;
@@ -609,11 +699,21 @@ async function loadEntry(link, kind) {
     });
   }
 
+  // «DnD.su» — заголовок страницы не разобрался; настоящее имя есть в индексе.
+  const indexName = collapse(link.indexText ?? '').replace(RARITY_CODES, '').trim();
+  const fallbackName = /^dnd\.?su$/i.test(name ?? '') ? indexName : name;
   return {
     key: link.slug,
-    name: name || link.slug,
+    name: fallbackName || indexName || link.slug,
     nameEn,
-    source: sourceBadge(sourceTitle),
+    ...(kind === 'feat'
+      ? {
+          prerequisite: details.prerequisite ?? '',
+          section: details.section === 'homebrew' ? 'homebrew' : 'official',
+        }
+      : {}),
+    // Код из индекса приоритетнее разбора страницы: он проставлен сайтом.
+    source: link.sourceBadge || sourceBadge(sourceTitle),
     subtitle: details.rarity || details.size || details.skills || details.type || '',
     description: truncate(paragraphs.join('\n\n') || meta.description || '', 1200),
     traits,
@@ -677,6 +777,31 @@ async function readIndex(url, matcher, label) {
   try {
     const html = await fetchHtml(url);
     const links = parseIndexLinks(html, matcher);
+    const hints = indexSourceHints(html, matcher);
+    for (const link of links) {
+      const hint = hints.get(link.url);
+      if (!hint) continue;
+      link.sourceBadge = hint.badge;
+      if (hint.name) link.indexName = hint.name;
+      if (hint.nameEn) link.indexNameEn = hint.nameEn;
+    }
+    // Список черт сгруппирован по книгам: «Player's Handbook», «Tasha's…».
+    // На самой странице черты источника часто нет, поэтому берём его из
+    // ближайшего заголовка перед ссылкой.
+    const headings = [...html.matchAll(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/gi)].map((hit) => ({
+      index: hit.index ?? 0,
+      text: collapse(stripTags(hit[1])),
+    }));
+    if (headings.length > 0) {
+      for (const link of links) {
+        let title = '';
+        for (const heading of headings) {
+          if (heading.index <= (link.at ?? 0)) title = heading.text;
+          else break;
+        }
+        link.sectionTitle = title;
+      }
+    }
     const generic = (html.match(/href="[^"]*\/\d+-[a-z0-9-]+\/?"/gi) ?? []).length;
     const probeKey = label === 'items' ? 'items' : 'backgrounds';
     REPORT.indexes.push({
@@ -686,6 +811,12 @@ async function readIndex(url, matcher, label) {
       anchorsWithId: generic,
       links: links.length,
       firstLinks: links.slice(0, 3).map((link) => ({ url: link.url, text: link.indexText })),
+      // Диагностика пустого индекса: что вообще есть в разметке по теме.
+      hrefSample: Array.from(
+        new Set(
+          (html.match(/href=["'][^"']*(?:feat|race|background)[^"']*["']/gi) ?? []).slice(0, 12)
+        )
+      ),
       scripts: Array.from(html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi))
         .map((match) => match[1])
         .slice(0, 12),
@@ -742,6 +873,60 @@ async function syncBackgrounds() {
   const chosen = LIMIT ? links.slice(0, LIMIT) : links;
   const entries = await mapLimit(chosen, CONCURRENCY, (link) => loadEntry(link, 'background'));
   return sortEntries(dedupeKeys(entries));
+}
+
+async function syncFeats() {
+  console.log('→ черты: /feats/ + /homebrew/feats/');
+  const [official, homebrew] = await Promise.all([
+    readIndex(`${BASE}/feats/`, featMatcher, 'feats'),
+    readIndex(`${BASE}/homebrew/feats/`, featMatcher, 'homebrew-feats'),
+  ]);
+  REPORT.featHeads = [...(await (async () => {
+    try {
+      return await (await fetch(`${BASE}/feats/`)).text();
+    } catch {
+      return '';
+    }
+  })()).matchAll(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi)]
+    .map((hit) => collapse(stripTags(hit[1])))
+    .slice(0, 40);
+  if (official.length === 0 && homebrew.length === 0) {
+    // Индекс не разобрался: кладём сырую разметку рядом с данными, чтобы
+    // увидеть, чем отличаются ссылки раздела черт (отчёт в лог CI не попадает).
+    for (const [name, url] of [
+      ['feats', `${BASE}/feats/`],
+      ['homebrew-feats', `${BASE}/homebrew/feats/`],
+    ]) {
+      try {
+        const html = await fetchHtml(url);
+        await writeFile(path.join(OUT_DIR, `_debug-${name}.html`), html.slice(0, 120000), 'utf8');
+      } catch (err) {
+        await writeFile(
+          path.join(OUT_DIR, `_debug-${name}.html`),
+          `FETCH ERROR: ${err.message}`,
+          'utf8'
+        );
+      }
+    }
+  }
+  // На индексе хоумбрю ссылки бывают без префикса `/homebrew/` — доопределяем.
+  const links = [...official, ...homebrew.map((link) => ({ ...link, section: 'homebrew' }))];
+  const seen = new Set();
+  const unique = links.filter((link) => {
+    if (seen.has(link.url)) return false;
+    seen.add(link.url);
+    return true;
+  });
+  console.log(`  найдено ${unique.length}`);
+  const chosen = LIMIT ? unique.slice(0, LIMIT) : unique;
+  const entries = await mapLimit(chosen, CONCURRENCY, (link) => loadEntry(link, 'feat'));
+  return sortEntries(
+    dedupeKeys(
+      entries.filter(
+        (entry) => entry.name && entry.description && !/^dnd\.?su$/i.test(entry.name.trim())
+      )
+    )
+  );
 }
 
 async function syncArtifacts() {
@@ -1331,6 +1516,7 @@ async function main() {
   }
   const tasks = [
     ['races.json', syncRaces],
+    ['feats.json', syncFeats],
     ['backgrounds.json', syncBackgrounds],
     ['artifacts.json', syncArtifacts],
     ['homebrew-classes.json', syncHomebrewClasses],
@@ -1344,6 +1530,8 @@ async function main() {
     artifact: 'artifacts',
     race: 'races',
     background: 'backgrounds',
+    feats: 'feats',
+    feat: 'feats',
     classes: 'homebrew-classes',
     homebrew: 'homebrew-classes',
     'homebrew-classes': 'homebrew-classes',

@@ -18,6 +18,7 @@ import { apiFetch } from '../lib/api';
 import {
   COMPENDIUM_META,
   compendiumMatches,
+  isHomebrewSource,
   mergeCompendium,
   type CompendiumCustomRow,
   type CompendiumEntry,
@@ -26,11 +27,15 @@ import {
 } from '../lib/compendium';
 import { filterCompendiumResponse, loadStaticCompendium } from '../lib/compendiumData';
 import { SectionSkeleton } from '../components/common/SectionSkeleton';
+import { Pagination } from '../components/common/Pagination';
 import { useCampaignStore, useSectionData } from '../lib/store';
 import type { PlayerId } from '../lib/types';
 
 type EntryFilter = 'all' | 'obtained' | 'missing' | 'selected' | 'free';
-type ArtifactSort = 'name' | 'name-desc' | 'rarity' | 'obtained' | 'source';
+type EntrySort = 'name' | 'name-desc' | 'rarity' | 'rarity-asc' | 'obtained' | 'source' | 'vanilla';
+
+/** Сколько карточек на страницу: столько же, сколько в бестиарии. */
+const PAGE_SIZE = 24;
 
 const ARTIFACT_FILTERS: Array<{ id: EntryFilter; label: string }> = [
   { id: 'all', label: 'Все' },
@@ -44,13 +49,32 @@ const SELECTION_FILTERS: Array<{ id: EntryFilter; label: string }> = [
   { id: 'free', label: 'Не выбраны' },
 ];
 
-const ARTIFACT_SORTS: Array<{ id: ArtifactSort; label: string }> = [
+const ARTIFACT_SORTS: Array<{ id: EntrySort; label: string }> = [
+  { id: 'rarity-asc', label: 'Редкость: от обычного к легендарному' },
+  { id: 'rarity', label: 'Редкость: легендарные сверху' },
   { id: 'name', label: 'Название: А–Я' },
   { id: 'name-desc', label: 'Название: Я–А' },
-  { id: 'rarity', label: 'Редкость: сильнейшие сверху' },
   { id: 'obtained', label: 'Сначала полученные' },
   { id: 'source', label: 'Источник' },
 ];
+
+/**
+ * Расы и предыстории сортируются «сначала ванильное D&D»: базовые книги
+ * (PH14) → остальные официальные → UA и записи без источника → хоумбрю.
+ * Так игрок читает знакомый ему список, а не алфавитную кашу из всех книг.
+ */
+const SELECTION_SORTS: Array<{ id: EntrySort; label: string }> = [
+  { id: 'vanilla', label: 'Сначала ванильное D&D' },
+  { id: 'name', label: 'Название: А–Я' },
+  { id: 'name-desc', label: 'Название: Я–А' },
+  { id: 'source', label: 'Источник' },
+];
+
+const DEFAULT_SORT: Record<CompendiumKind, EntrySort> = {
+  artifact: 'rarity-asc',
+  race: 'vanilla',
+  background: 'vanilla',
+};
 
 /** Порядок редкостей для сортировки артефактов (сильные — выше). */
 const RARITY_RANK: Array<[string, number]> = [
@@ -76,7 +100,21 @@ function rarityRank(entry: CompendiumEntry): number {
   return 0;
 }
 
-function sortEntries(entries: CompendiumEntry[], sort: ArtifactSort): CompendiumEntry[] {
+/** Базовые книги: их содержимое игрок знает наизусть, оно идёт первым. */
+const VANILLA_SOURCES = new Set(['PH14', 'PHB', 'PH']);
+
+/** 0 — ванильное D&D, 1 — прочие официальные книги, 2 — UA/без источника, 3 — хоумбрю. */
+function sourceTier(entry: CompendiumEntry): number {
+  const raw = (entry.source ?? '').trim();
+  if (!raw) return 2;
+  const upper = raw.toUpperCase();
+  if (VANILLA_SOURCES.has(upper)) return 0;
+  if (upper === 'UA' || upper === 'HB') return upper === 'HB' ? 3 : 2;
+  if (isHomebrewSource(raw)) return 3;
+  return 1;
+}
+
+function sortEntries(entries: CompendiumEntry[], sort: EntrySort): CompendiumEntry[] {
   const list = [...entries];
   switch (sort) {
     case 'name-desc':
@@ -84,6 +122,18 @@ function sortEntries(entries: CompendiumEntry[], sort: ArtifactSort): Compendium
     case 'rarity':
       return list.sort(
         (a, b) => rarityRank(b) - rarityRank(a) || a.name.localeCompare(b.name, 'ru')
+      );
+    case 'rarity-asc':
+      // Слабые предметы первыми: список читается как лестница редкости.
+      return list.sort(
+        (a, b) => rarityRank(a) - rarityRank(b) || a.name.localeCompare(b.name, 'ru')
+      );
+    case 'vanilla':
+      return list.sort(
+        (a, b) =>
+          sourceTier(a) - sourceTier(b) ||
+          (a.source || 'Я').localeCompare(b.source || 'Я', 'ru') ||
+          a.name.localeCompare(b.name, 'ru')
       );
     case 'obtained':
       return list.sort(
@@ -131,7 +181,8 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [entryFilter, setEntryFilter] = useState<EntryFilter>('all');
-  const [artifactSort, setArtifactSort] = useState<ArtifactSort>('name');
+  const [sort, setSort] = useState<EntrySort>(DEFAULT_SORT[kind]);
+  const [page, setPage] = useState(1);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -189,7 +240,15 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
     setExpandedKey(null);
     setQuery('');
     setEntryFilter('all');
+    setSort(DEFAULT_SORT[kind]);
+    setPage(1);
   }, [kind]);
+
+  // Смена фильтра/сортировки/поиска возвращает на первую страницу: иначе
+  // после узкого фильтра можно оказаться на пустой седьмой.
+  useEffect(() => {
+    setPage(1);
+  }, [deferredQuery, entryFilter, sort]);
 
   const entries = useMemo(() => {
     const scoped = filterCompendiumResponse(response, kind);
@@ -236,8 +295,15 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
       }
       return compendiumMatches(entry, deferredQuery);
     });
-    return isArtifact ? sortEntries(matched, artifactSort) : matched;
-  }, [artifactSort, deferredQuery, entries, entryFilter, isArtifact, selectionsByKey]);
+    return sortEntries(matched, sort);
+  }, [deferredQuery, entries, entryFilter, selectionsByKey, sort]);
+
+  const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const pageItems = useMemo(
+    () => visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    [visible, currentPage]
+  );
 
   const handleToggleObtained = async (entry: CompendiumEntry) => {
     if (!isDm) {
@@ -305,6 +371,7 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
   };
 
   const filters = isArtifact ? ARTIFACT_FILTERS : SELECTION_FILTERS;
+  const sorts = isArtifact ? ARTIFACT_SORTS : SELECTION_SORTS;
 
   if (!ready) return <SectionSkeleton title="Компендиум" />;
 
@@ -372,32 +439,30 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
           />
         </div>
 
-        {isArtifact ? (
-          <label className="flex items-center gap-2">
-            <span className="sr-only">Сортировка артефактов</span>
-            <span className="text-muted" aria-hidden="true">
-              {artifactSort === 'name-desc' ? (
-                <ArrowUpAZ className="w-4 h-4" strokeWidth={1.5} />
-              ) : artifactSort === 'rarity' ? (
-                <Gem className="w-4 h-4" strokeWidth={1.5} />
-              ) : (
-                <ArrowDownAZ className="w-4 h-4" strokeWidth={1.5} />
-              )}
-            </span>
-            <select
-              className="anime-input h-9 py-0"
-              value={artifactSort}
-              onChange={(event) => setArtifactSort(event.target.value as ArtifactSort)}
-              title="Сортировка артефактов"
-            >
-              {ARTIFACT_SORTS.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
+        <label className="flex items-center gap-2">
+          <span className="sr-only">Сортировка</span>
+          <span className="text-muted" aria-hidden="true">
+            {sort === 'name-desc' ? (
+              <ArrowUpAZ className="w-4 h-4" strokeWidth={1.5} />
+            ) : sort === 'rarity' || sort === 'rarity-asc' ? (
+              <Gem className="w-4 h-4" strokeWidth={1.5} />
+            ) : (
+              <ArrowDownAZ className="w-4 h-4" strokeWidth={1.5} />
+            )}
+          </span>
+          <select
+            className="anime-input h-9 py-0"
+            value={sort}
+            onChange={(event) => setSort(event.target.value as EntrySort)}
+            title="Сортировка"
+          >
+            {sorts.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
 
         <div className="flex items-center gap-1">
           {filters.map((filter) => {
@@ -443,31 +508,40 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
             : 'Ничего не найдено — измените запрос или фильтр.'}
         </div>
       ) : (
-        <div className="grid gap-3 lg:grid-cols-2">
-          {visible.map((entry) => (
-            <CompendiumCard
-              key={entry.key}
-              entry={entry}
-              kind={kind}
-              isDm={Boolean(isDm)}
-              expanded={expandedKey === entry.key}
-              busy={busyKey === entry.key}
-              selectedBy={selectionsByKey.get(entry.key) ?? []}
-              onToggleExpand={() =>
-                setExpandedKey((prev) => (prev === entry.key ? null : entry.key))
-              }
-              onToggleObtained={() => void handleToggleObtained(entry)}
-              onEdit={() => {
-                const custom = response.custom.find(
-                  (row) => row.kind === kind && `custom:${row.id}` === entry.key
-                );
-                if (!custom) return;
-                setEditing(custom);
-                setEditorOpen(true);
-              }}
-              onDelete={() => void handleDelete(entry)}
-            />
-          ))}
+        <div className="space-y-3">
+          <div className="grid gap-3 lg:grid-cols-2">
+            {pageItems.map((entry) => (
+              <CompendiumCard
+                key={entry.key}
+                entry={entry}
+                kind={kind}
+                isDm={Boolean(isDm)}
+                expanded={expandedKey === entry.key}
+                busy={busyKey === entry.key}
+                selectedBy={selectionsByKey.get(entry.key) ?? []}
+                onToggleExpand={() =>
+                  setExpandedKey((prev) => (prev === entry.key ? null : entry.key))
+                }
+                onToggleObtained={() => void handleToggleObtained(entry)}
+                onEdit={() => {
+                  const custom = response.custom.find(
+                    (row) => row.kind === kind && `custom:${row.id}` === entry.key
+                  );
+                  if (!custom) return;
+                  setEditing(custom);
+                  setEditorOpen(true);
+                }}
+                onDelete={() => void handleDelete(entry)}
+              />
+            ))}
+          </div>
+          <Pagination
+            page={currentPage}
+            pageCount={pageCount}
+            onChange={setPage}
+            total={visible.length}
+            pageSize={PAGE_SIZE}
+          />
         </div>
       )}
 
