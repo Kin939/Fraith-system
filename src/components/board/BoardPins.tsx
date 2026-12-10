@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { MessageSquare, ThumbsUp } from 'lucide-react';
-import { useValue, type Editor } from 'tldraw';
+import type { Editor } from 'tldraw';
+import { useThrottledCamera } from '../../hooks/useThrottledCamera';
 import type { BoardComment, BoardVotes } from '../../lib/boardProtocol';
 import { voteCountFor } from '../../lib/boardProtocol';
 
@@ -15,7 +16,7 @@ export const BoardCommentPins: React.FC<{
   onSelect: (commentId: string) => void;
   showResolved: boolean;
 }> = ({ editor, comments, activeCommentId, onSelect, showResolved }) => {
-  useValue('board-comment-pins-camera', () => editor.getCamera(), [editor]);
+  useThrottledCamera(editor);
 
   const visible = comments.filter((comment) => showResolved || !comment.resolved);
 
@@ -62,7 +63,7 @@ export const BoardVoteBadges: React.FC<{
   editor: Editor;
   votes: BoardVotes;
 }> = ({ editor, votes }) => {
-  useValue('board-vote-badges-camera', () => editor.getCamera(), [editor]);
+  useThrottledCamera(editor);
 
   return (
     <div className="absolute inset-0 pointer-events-none z-[3] overflow-hidden">
@@ -94,9 +95,43 @@ export const BoardVoteBadges: React.FC<{
 const MINIMAP_W = 168;
 const MINIMAP_H = 112;
 
+interface MiniRect {
+  minX: number;
+  minY: number;
+  width: number;
+  height: number;
+}
+
 export const BoardMinimap: React.FC<{ editor: Editor }> = ({ editor }) => {
-  useValue('board-minimap-camera', () => editor.getCamera(), [editor]);
-  useValue('board-minimap-shapes', () => editor.getCurrentPageShapeIds().size, [editor]);
+  // Прямоугольники фигур пересчитываются только при правках доски — не на каждом
+  // кадре панорамы (раньше миникарта перебирала до 250 фигур на каждый кадр).
+  const [shapeRects, setShapeRects] = useState<MiniRect[]>([]);
+
+  useEffect(() => {
+    let raf = 0;
+    const collect = () => {
+      raf = 0;
+      const next: MiniRect[] = [];
+      for (const shape of editor.getCurrentPageShapes()) {
+        if (next.length >= 250) break;
+        const bounds = editor.getShapePageBounds(shape);
+        if (!bounds) continue;
+        next.push({ minX: bounds.minX, minY: bounds.minY, width: bounds.width, height: bounds.height });
+      }
+      setShapeRects(next);
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(collect);
+    };
+    schedule();
+    const unsubscribe = editor.store.listen(schedule, { scope: 'document', source: 'all' });
+    return () => {
+      unsubscribe();
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [editor]);
+
+  useThrottledCamera(editor);
 
   const content = editor.getCurrentPageBounds();
   const viewport = editor.getViewportPageBounds();
@@ -120,11 +155,7 @@ export const BoardMinimap: React.FC<{ editor: Editor }> = ({ editor }) => {
     y: offsetY + (y - world.minY) * scale,
   });
 
-  const shapes = editor
-    .getCurrentPageShapes()
-    .map((shape) => editor.getShapePageBounds(shape))
-    .filter((bounds): bounds is NonNullable<typeof bounds> => Boolean(bounds))
-    .slice(0, 250);
+  const shapes = shapeRects;
 
   const viewportTopLeft = toMini(viewport.minX, viewport.minY);
   const viewportSize = {

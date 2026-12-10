@@ -22,6 +22,8 @@ import { SessionTimer } from './SessionTimer';
 import { BoardPresenceBar } from './BoardPresence';
 import type { BoardSocketApi } from '../../hooks/useBoardSocket';
 import { exportBoardPdf, exportBoardPng } from '../../lib/boardExport';
+import { BoardThemePicker } from './BoardThemePicker';
+import type { BoardThemeId } from '../../lib/boardTheme';
 
 export type BoardSidePanelId = 'comments' | 'templates' | 'votes' | null;
 
@@ -43,6 +45,9 @@ interface BoardToolbarProps {
   onToggleCompact: () => void;
   /** Удалять страницы может только Мастер или автор доски (игроки — нет) */
   canDeletePage: boolean;
+  /** Тема поля доски (личная настройка смотрящего) */
+  theme: BoardThemeId;
+  onThemeChange: (theme: BoardThemeId) => void;
 }
 
 const iconButton =
@@ -66,6 +71,8 @@ export const BoardToolbar: React.FC<BoardToolbarProps> = ({
   compact,
   onToggleCompact,
   canDeletePage,
+  theme,
+  onThemeChange,
 }) => {
   const [exporting, setExporting] = useState(false);
   const canWrite = permission === 'write';
@@ -152,6 +159,8 @@ export const BoardToolbar: React.FC<BoardToolbarProps> = ({
       />
 
       <div className="flex items-center gap-1 ml-auto">
+        <BoardThemePicker theme={theme} boardColor={board?.bgColor ?? undefined} onChange={onThemeChange} />
+        <span className="w-px h-5 bg-border mx-1" />
         <button
           type="button"
           className={`${iconButton} ${tool === 'comment' ? activeButton : ''}`}

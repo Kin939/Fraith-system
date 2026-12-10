@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Wifi, WifiOff } from 'lucide-react';
 import { PeerAvatar } from '../common/PeerAvatar';
-import { useValue, type Editor } from 'tldraw';
+import type { Editor } from 'tldraw';
+import { useThrottledCamera } from '../../hooks/useThrottledCamera';
 import type { BoardPeer } from '../../lib/boardProtocol';
 import type { BoardSocketApi } from '../../hooks/useBoardSocket';
 
@@ -32,7 +33,9 @@ export const BoardCursorOverlay: React.FC<{
 }> = ({ editor, socket, selfId }) => {
   const targetsRef = useRef<Record<number, LiveCursor>>({});
   const [cursors, setCursors] = useState<Record<number, LiveCursor>>({});
-  const camera = useValue('board-cursor-camera', () => editor.getCamera(), [editor]);
+  // Камера нужна только для пересчёта позиций: подписка троттлится, чтобы
+  // панорама не перерисовывала оверлей на каждом кадре.
+  useThrottledCamera(editor);
   const { subscribeEphemeral } = socket;
 
   useEffect(
@@ -114,7 +117,6 @@ export const BoardCursorOverlay: React.FC<{
   return (
     <div
       className="absolute inset-0 pointer-events-none z-[2] overflow-hidden"
-      data-camera={camera.x + camera.y + camera.z}
     >
       {visible.map(([id, cursor]) => {
         const point = editor.pageToViewport({ x: cursor.x, y: cursor.y });
@@ -178,7 +180,7 @@ export const BoardSelectionOverlay: React.FC<{
   selfId: number | null;
 }> = ({ editor, socket, selfId }) => {
   const [selections, setSelections] = useState<Record<number, PeerSelection>>({});
-  const camera = useValue('board-selection-camera', () => editor.getCamera(), [editor]);
+  useThrottledCamera(editor);
   const { subscribeEphemeral } = socket;
 
   useEffect(
@@ -225,7 +227,7 @@ export const BoardSelectionOverlay: React.FC<{
   }, [socket.peers]);
 
   return (
-    <div className="absolute inset-0 pointer-events-none z-[2] overflow-hidden" data-camera={camera.z}>
+    <div className="absolute inset-0 pointer-events-none z-[2] overflow-hidden">
       {Object.entries(selections).map(([rawId, selection]) => {
         const boxes = selection.ids
           .slice(0, 120)

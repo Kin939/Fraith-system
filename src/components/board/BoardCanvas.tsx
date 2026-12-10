@@ -4,7 +4,6 @@ import {
   getSnapshot,
   loadSnapshot,
   useEditor,
-  useValue,
   type Editor,
   type RecordsDiff,
   type TLAssetStore,
@@ -17,48 +16,90 @@ import './boardFonts.css';
 import type { AuthUser } from '../../lib/types';
 import type { BoardBackground, BoardPermission } from '../../lib/boards';
 import { uploadBoardFile } from '../../lib/boards';
+import { getAssetUrlsByImport } from '@tldraw/assets/imports.vite';
 import { TLDRAW_LICENSE_KEY } from '../../lib/boardConfig';
+import { resolveBoardTheme, type BoardThemeId } from '../../lib/boardTheme';
 import { fontPresetClass } from '../../lib/boardFonts';
 import type { BoardSocketApi } from '../../hooks/useBoardSocket';
 import { BoardCursorOverlay, BoardSelectionOverlay } from './BoardPresence';
 import { X } from 'lucide-react';
 import { BoardCommentPins, BoardMinimap, BoardVoteBadges } from './BoardPins';
 
+/**
+ * Иконки, шрифты и переводы tldraw по умолчанию грузятся с cdn.tldraw.com —
+ * по одному запросу на иконку. Если CDN недоступен (или медленный), кнопки
+ * панели остаются пустыми, а интерфейс подвисает. Берём те же файлы из
+ * пакета: Vite кладёт их рядом с приложением, запросы идут на свой домен.
+ */
+const TLDRAW_ASSET_URLS = getAssetUrlsByImport();
+
 /* -------------------------------------------------------------------------- */
 /*  Фон доски: точки / линии / клетки (в тёмной теме, движется с зумом)        */
 /* -------------------------------------------------------------------------- */
 
-const BoardBackgroundLayer: React.FC<{ variant: BoardBackground; size: number; color: string }> = ({
+interface BoardBackgroundLayerProps {
+  variant: BoardBackground;
+  size: number;
+  color: string;
+  themeId: BoardThemeId;
+}
+
+/**
+ * Фон рисуется без участия React: камера пишется прямо в инлайн-стили узла
+ * (позиция паттерна — каждый кадр, размер клетки — только при зуме). Раньше
+ * `useValue` на камеру перерисовывал компонент каждый кадр панорамы, и холст
+ * заметно тормозил.
+ */
+const BoardBackgroundLayer: React.FC<BoardBackgroundLayerProps> = ({
   variant,
   size,
   color,
+  themeId,
 }) => {
   const editor = useEditor();
-  const camera = useValue('board-bg-camera', () => editor.getCamera(), [editor]);
+  const gridRef = React.useRef<HTMLDivElement>(null);
+  const theme = resolveBoardTheme(themeId);
+  const base = theme.background || color || 'var(--bg-deep,#08090f)';
+  const lineColor = theme.grid;
 
-  const base = color || 'var(--bg-deep,#08090f)';
+  React.useEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+
+    let lastSpacing = 0;
+    const update = () => {
+      const camera = editor.getCamera();
+      const spacing = Math.max(8, size * camera.z);
+      if (Math.abs(spacing - lastSpacing) > 0.5) {
+        lastSpacing = spacing;
+        el.style.backgroundSize = `${spacing}px ${spacing}px`;
+      }
+      // Сдвиг паттерна — только инлайн-стиль, без React: панорама не
+      // перерисовывает ни один компонент дерева доски.
+      el.style.backgroundPosition = `${camera.x}px ${camera.y}px`;
+    };
+
+    if (variant === 'plain') return;
+    update();
+    return editor.store.listen(update, { scope: 'session', source: 'all' });
+  }, [editor, size, variant]);
 
   if (variant === 'plain') {
     return <div className="absolute inset-0" style={{ backgroundColor: base }} />;
   }
 
-  const spacing = Math.max(8, size * camera.z);
-  const lineColor = 'rgba(148,163,184,0.22)';
-  const styles: React.CSSProperties = {
-    backgroundColor: base,
-    backgroundPosition: `${camera.x}px ${camera.y}px`,
-    backgroundSize: `${spacing}px ${spacing}px`,
-  };
+  const gridImage =
+    variant === 'dots'
+      ? `radial-gradient(circle, ${lineColor} 1px, transparent 1.4px)`
+      : variant === 'lines'
+        ? `linear-gradient(to right, ${lineColor} 1px, transparent 1px)`
+        : `linear-gradient(to right, ${lineColor} 1px, transparent 1px), linear-gradient(to bottom, ${lineColor} 1px, transparent 1px)`;
 
-  if (variant === 'dots') {
-    styles.backgroundImage = `radial-gradient(circle, ${lineColor} 1px, transparent 1.4px)`;
-  } else if (variant === 'lines') {
-    styles.backgroundImage = `linear-gradient(to right, ${lineColor} 1px, transparent 1px)`;
-  } else {
-    styles.backgroundImage = `linear-gradient(to right, ${lineColor} 1px, transparent 1px), linear-gradient(to bottom, ${lineColor} 1px, transparent 1px)`;
-  }
-
-  return <div className="absolute inset-0" style={styles} />;
+  return (
+    <div className="absolute inset-0 overflow-hidden" style={{ backgroundColor: base }}>
+      <div ref={gridRef} className="absolute inset-0" style={{ backgroundImage: gridImage }} />
+    </div>
+  );
 };
 
 /**
@@ -78,6 +119,7 @@ interface BoardCanvasProps {
   background: BoardBackground;
   bgColor?: string;
   gridSize: number;
+  themeId: BoardThemeId;
   fontPreset: string;
   socket: BoardSocketApi;
   user: AuthUser;
@@ -120,6 +162,7 @@ export const BoardCanvas: React.FC<BoardCanvasProps> = ({
   background,
   bgColor,
   gridSize,
+  themeId,
   fontPreset,
   socket,
   tool,
@@ -153,9 +196,16 @@ export const BoardCanvas: React.FC<BoardCanvasProps> = ({
 
   const components = useMemo<TLComponents>(
     () => ({
-      Background: () => <BoardBackgroundLayer variant={background} size={gridSize} color={bgColor ?? ''} />,
+      Background: () => (
+        <BoardBackgroundLayer
+          variant={background}
+          size={gridSize}
+          color={bgColor ?? ''}
+          themeId={themeId}
+        />
+      ),
     }),
-    [background, gridSize]
+    [background, bgColor, gridSize, themeId]
   );
 
   const handleMount = useCallback(
@@ -480,6 +530,7 @@ export const BoardCanvas: React.FC<BoardCanvasProps> = ({
       <div ref={containerRef} className="absolute inset-0">
         <Tldraw
           licenseKey={TLDRAW_LICENSE_KEY}
+          assetUrls={TLDRAW_ASSET_URLS}
           onMount={handleMount}
           assets={assets}
           components={components}
