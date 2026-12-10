@@ -29,6 +29,7 @@ import { apiFetch, uploadImageAsset } from '../../lib/api';
 import { resolveImageUrl } from '../../lib/artwork';
 import { glyphToHudAssetKey } from '../../lib/hudIcons';
 import { HudIcon } from '../common/HudIcon';
+import { ModalPortal } from '../common/ModalPortal';
 import { FeatPickerModal } from './FeatPickerModal';
 import { appendFeatToRawLss, featsFromRawLss, type FeatEntry } from '../../lib/feats';
 import {
@@ -2091,34 +2092,40 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                   )}
                 </div>
 
-                {/* 2x2 Classic Fields: Background | Class / Species | Subclass */}
+                {/*
+                  2x2 Classic Fields: Background | Class / Species | Subclass.
+                  Значения приходят из конструктора («Класс и происхождение»),
+                  поэтому ячейки не редактируются, а ведут в него: подклассов у
+                  мультикласса столько же, сколько классов, и все они видны в
+                  подсказке.
+                */}
                 <div className="grid grid-cols-2 gap-x-3 gap-y-2">
-                  <div className="border-b border-border/60 pb-1 min-w-0">
-                    <div className="text-xs font-semibold text-text truncate">
-                      {sheet.background || '—'}
-                    </div>
-                    <div className="text-[11px]  text-muted">
-                      Предыстория
-                    </div>
-                  </div>
-                  <div className="border-b border-border/60 pb-1 min-w-0">
-                    <div className="text-xs font-bold text-accent truncate">
-                      {sheet.classLabel || '—'}
-                    </div>
-                    <div className="text-[11px]  text-muted">Класс</div>
-                  </div>
-                  <div className="border-b border-border/60 pb-1 min-w-0">
-                    <div className="text-xs font-semibold text-text truncate">
-                      {sheet.race || '—'}
-                    </div>
-                    <div className="text-[11px]  text-muted">Вид / Раса</div>
-                  </div>
-                  <div className="border-b border-border/60 pb-1 min-w-0">
-                    <div className="text-xs font-semibold text-primary truncate">
-                      {sheet.subclass || '—'}
-                    </div>
-                    <div className="text-[11px]  text-muted">Подкласс</div>
-                  </div>
+                  {(
+                    [
+                      { label: 'Предыстория', value: sheet.background, tone: 'text-text' },
+                      { label: 'Класс', value: sheet.classLabel, tone: 'text-accent font-bold' },
+                      { label: 'Вид / Раса', value: sheet.race, tone: 'text-text' },
+                      { label: 'Подкласс', value: sheet.subclass, tone: 'text-primary' },
+                    ] as const
+                  ).map((cell) => (
+                    <button
+                      key={cell.label}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() =>
+                        document
+                          .getElementById('class-origin')
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                      }
+                      title={`${cell.value || '—'} — меняется в разделе «Класс и происхождение»`}
+                      className={`border-b border-border/60 pb-1 min-w-0 text-left ${
+                        canEdit ? 'hover:border-primary/50 transition-colors' : 'cursor-default'
+                      }`}
+                    >
+                      <div className={`text-xs ${cell.tone} truncate`}>{cell.value || '—'}</div>
+                      <div className="text-[11px] text-muted">{cell.label}</div>
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -5255,17 +5262,15 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
 
       {/* Rich Text Block Editor Modal (with SelectionFormatToolbar + Live Preview!) */}
       {editingBlock && canEdit && (
-        <div
-          onClick={() => {
+        <ModalPortal
+          open
+          label={`Редактор: ${editingBlock.title}`}
+          onClose={() => {
             setEditingBlock(null);
             setRichPreviewMode(false);
           }}
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          className="glass-panel neon-border hud-cut max-w-2xl w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="glass-panel neon-border hud-cut max-w-2xl w-full p-6 space-y-4"
-          >
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h3 className="font-anime font-semibold text-base uppercase tracking-wide text-primary">
@@ -5351,20 +5356,20 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                 <span>Сохранить</span>
               </button>
             </div>
-          </div>
-        </div>
+        </ModalPortal>
       )}
 
       {/* Non-Slot / Innate / Resource-Powered / At-Will Spell Configuration Modal */}
       {editingSpellCast && canEdit && (
-        <div
-          onClick={() => setEditingSpellCast(null)}
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        <ModalPortal
+          open
+          label="Способ применения заклинания"
+          onClose={() => setEditingSpellCast(null)}
+          className="w-full max-w-md"
         >
           <form
-            onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleSaveSpellCastConfigModal(e)}
-            className="glass-panel neon-border hud-cut max-w-md w-full p-6 space-y-4 text-xs"
+            className="glass-panel neon-border hud-cut w-full p-6 space-y-4 text-xs max-h-[88vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -5518,7 +5523,7 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
               </button>
             </div>
           </form>
-        </div>
+        </ModalPortal>
       )}
 
       {/* Hero Identity Modal (No XP input for players — XP is Master-only!) */}
@@ -5526,15 +5531,20 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
         <HeroIdentityModal
           sheet={sheet}
           onClose={() => setHeroModalOpen(false)}
+          onOpenBuilder={() => {
+            setHeroModalOpen(false);
+            // Раздел живёт на этой же странице, ниже листа.
+            requestAnimationFrame(() =>
+              document
+                .getElementById('class-origin')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            );
+          }}
           onSave={(updates) => {
             commitMutation((s) => {
               setLssField(s, 'name', updates.name);
               const info = ensureObj(s, 'info');
-              setLssField(info, 'charClass', updates.charClass);
-              setLssField(info, 'charSubclass', updates.subclass);
-              setLssField(info, 'race', updates.race);
               setLssField(info, 'level', updates.level);
-              setLssField(info, 'background', updates.background);
               setLssField(info, 'alignment', updates.alignment);
             }, true);
             setHeroModalOpen(false);
@@ -5665,53 +5675,62 @@ const ClassicTextBox: React.FC<ClassicTextBoxProps> = ({
 interface HeroIdentityModalProps {
   sheet: LssParsedSheet;
   onClose: () => void;
-  onSave: (updates: {
-    name: string;
-    charClass: string;
-    subclass: string;
-    race: string;
-    level: number;
-    background: string;
-    alignment: string;
-  }) => void;
+  /** Переход к разделу «Класс и происхождение» — единственному источнику этих полей. */
+  onOpenBuilder: () => void;
+  onSave: (updates: { name: string; level: number; alignment: string }) => void;
 }
 
-const HeroIdentityModal: React.FC<HeroIdentityModalProps> = ({ sheet, onClose, onSave }) => {
+/**
+ * Шапка персонажа.
+ *
+ * Класс, подкласс, вид и предыстория здесь только показываются: их источник —
+ * раздел «Класс и происхождение» (`ClassBuilder`), который сам пишет
+ * `info.charClass`, `info.charSubclass`, `info.race`, `info.background` в лист.
+ * Ручные поля расходились с конструктором (например, подкласс можно было
+ * вписать один, сколько бы классов ни было), поэтому их убрали: у мультикласса
+ * подклассов столько же, сколько классов, и шапка показывает все.
+ */
+const HeroIdentityModal: React.FC<HeroIdentityModalProps> = ({
+  sheet,
+  onClose,
+  onOpenBuilder,
+  onSave,
+}) => {
   const [name, setName] = useState(sheet.name);
-  const [charClass, setCharClass] = useState(sheet.rawCharClass || 'Fighter');
-  const [subclass, setSubclass] = useState(sheet.subclass);
-  const [race, setRace] = useState(sheet.race);
   const [level, setLevel] = useState(sheet.level);
-  const [background, setBackground] = useState(sheet.background);
   const [alignment, setAlignment] = useState(sheet.alignment);
 
+  const linked = [
+    { label: 'Класс', value: sheet.classLabel || '—' },
+    { label: 'Подкласс', value: sheet.subclass || '—' },
+    { label: 'Вид / Раса', value: sheet.race || '—' },
+    { label: 'Предыстория', value: sheet.background || '—' },
+  ];
+
   return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+    <ModalPortal
+      open
+      onClose={onClose}
+      label="Шапка персонажа"
+      className="glass-panel neon-border hud-cut max-w-lg w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto"
     >
       <form
-        onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => {
           e.preventDefault();
           onSave({
             name: name.trim() || 'Герой',
-            charClass: charClass.trim(),
-            subclass: subclass.trim(),
-            race: race.trim(),
             level: Math.min(20, Math.max(1, level)),
-            background: background.trim(),
             alignment: alignment.trim(),
           });
         }}
-        className="glass-panel neon-border hud-cut max-w-lg w-full p-6 space-y-4"
+        className="space-y-4"
       >
         <div className="flex items-center justify-between">
           <h3 className="font-anime font-semibold text-lg">Шапка персонажа</h3>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5  border border-border text-muted hover:text-text"
+            className="p-1.5 rounded-lg border border-border text-muted hover:text-text"
           >
             <X className="w-4 h-4" />
           </button>
@@ -5739,131 +5758,55 @@ const HeroIdentityModal: React.FC<HeroIdentityModalProps> = ({ sheet, onClose, o
               className="anime-input w-full text-xs"
             />
           </div>
+        </div>
 
-          <div>
-            <label className="block text-xs text-muted mb-1">Класс</label>
-            {(() => {
-              const normCls = normalizeDndClass(charClass);
-              const matchedKey =
-                charClass in DND_CLASS_LABELS_RU
-                  ? charClass
-                  : normCls && normCls in DND_CLASS_LABELS_RU && !charClass.includes('/')
-                    ? normCls
-                    : 'custom';
-              const hbMeta = matchedKey !== 'custom' ? DND_HOMEBREW_CLASS_BY_KEY[matchedKey] : undefined;
-
-              return (
-                <>
-                  <select
-                    value={matchedKey}
-                    onChange={(e) => {
-                      if (e.target.value === 'custom') {
-                        setCharClass('');
-                      } else {
-                        setCharClass(e.target.value);
-                      }
-                    }}
-                    className="anime-input w-full text-xs"
-                  >
-                    <optgroup label="Официальные классы (D&D 5e)">
-                      {Object.entries(DND_OFFICIAL_CLASS_LABELS_RU).map(([en, ru]) => (
-                        <option key={en} value={en}>
-                          {ru}
-                        </option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="Homebrew классы (dnd.su — 15 классов)">
-                      {DND_HOMEBREW_CLASSES_META.map((hb) => (
-                        <option key={hb.key} value={hb.key}>
-                          {hb.labelRu} (HB • {hb.source})
-                        </option>
-                      ))}
-                    </optgroup>
-                    <option value="custom">Свой / мультикласс...</option>
-                  </select>
-                  {hbMeta && (
-                    <a
-                      href={hbMeta.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 mt-1 text-[11px] text-purple-300 hover:text-primary underline decoration-dotted"
-                    >
-                      <span>Открыть описание класса «{hbMeta.labelRu}» на dnd.su</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  )}
-                  {matchedKey === 'custom' && (
-                    <input
-                      value={charClass}
-                      onChange={(e) => setCharClass(e.target.value)}
-                      placeholder="Например: Магус 5 / Колдун 2"
-                      className="anime-input w-full text-xs mt-1.5"
-                    />
-                  )}
-                </>
-              );
-            })()}
+        <div className="sheet-frame p-3 space-y-2">
+          <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted">
+            <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
+            Из раздела «Класс и происхождение»
           </div>
-
-          <div>
-            <label className="block text-xs text-muted mb-1">Подкласс</label>
-            <input
-              list="hero-subclass-suggestions"
-              value={subclass}
-              onChange={(e) => setSubclass(e.target.value)}
-              placeholder="Орден Демиургов / Мастер боевых искусств..."
-              className="anime-input w-full text-xs"
-            />
-            {(() => {
-              const normCls = normalizeDndClass(charClass);
-              const hbMeta = normCls ? DND_HOMEBREW_CLASS_BY_KEY[normCls] : undefined;
-              if (!hbMeta || hbMeta.archetypes.length === 0) return null;
-              return (
-                <datalist id="hero-subclass-suggestions">
-                  {hbMeta.archetypes.map((arch) => (
-                    <option key={arch} value={arch} />
-                  ))}
-                </datalist>
-              );
-            })()}
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+            {linked.map((item) => (
+              <div key={item.label} className="min-w-0">
+                <div className="text-[11px] text-muted">{item.label}</div>
+                <div
+                  className="truncate text-xs text-text"
+                  title={item.value !== '—' ? item.value : undefined}
+                >
+                  {item.value}
+                </div>
+              </div>
+            ))}
           </div>
+          <p className="text-[11px] text-muted leading-snug">
+            Эти поля заполняет конструктор — вручную их вписывать не нужно. У мультикласса
+            подклассов столько же, сколько классов.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenBuilder}
+            className="h-8 px-3 inline-flex items-center gap-1.5 border border-border text-xs text-secondary hover:text-text hover:border-primary/50 transition-colors"
+          >
+            <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
+            Открыть «Класс и происхождение»
+          </button>
+        </div>
 
-          <div>
-            <label className="block text-xs text-muted mb-1">Вид / Раса</label>
-            <input
-              value={race}
-              onChange={(e) => setRace(e.target.value)}
-              placeholder="Человек / Эльф..."
-              className="anime-input w-full text-xs"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs text-muted mb-1">Предыстория</label>
-            <input
-              value={background}
-              onChange={(e) => setBackground(e.target.value)}
-              placeholder="Разорённый / Солдат..."
-              className="anime-input w-full text-xs"
-            />
-          </div>
-
-          <div className="sm:col-span-2">
-            <label className="block text-xs text-muted mb-1">Мировоззрение</label>
-            <input
-              value={alignment}
-              onChange={(e) => setAlignment(e.target.value)}
-              placeholder="Нейтрально-добрый..."
-              className="anime-input w-full text-xs"
-            />
-          </div>
+        <div>
+          <label className="block text-xs text-muted mb-1">Мировоззрение</label>
+          <input
+            value={alignment}
+            onChange={(e) => setAlignment(e.target.value)}
+            placeholder="Нейтрально-добрый..."
+            className="anime-input w-full text-xs"
+          />
         </div>
 
         <div className="flex justify-end gap-2 pt-2">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2  border border-border text-xs text-muted"
+            className="px-4 py-2 rounded-lg border border-border text-xs text-muted"
           >
             Отмена
           </button>
@@ -5872,7 +5815,7 @@ const HeroIdentityModal: React.FC<HeroIdentityModalProps> = ({ sheet, onClose, o
           </button>
         </div>
       </form>
-    </div>
+    </ModalPortal>
   );
 };
 

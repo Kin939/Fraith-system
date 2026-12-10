@@ -46,6 +46,8 @@ export const LiteratureViewer: React.FC<LiteratureViewerProps> = ({ file, onClos
   const [textError, setTextError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  /** Цвет свечения вокруг картинки — берём у самой картинки, а не голубой. */
+  const [glow, setGlow] = useState<[number, number, number] | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
 
   const url = useMemo(() => literatureFileUrl(file.id), [file.id]);
@@ -75,6 +77,7 @@ export const LiteratureViewer: React.FC<LiteratureViewerProps> = ({ file, onClos
     setTextBody(null);
     setTextError(null);
     setImgFailed(false);
+    setGlow(null);
 
     if (file.kind !== 'docx' && file.kind !== 'text') return;
     let cancelled = false;
@@ -116,6 +119,51 @@ export const LiteratureViewer: React.FC<LiteratureViewerProps> = ({ file, onClos
     };
   }, [file.id, file.kind, url]);
 
+  /**
+   * Средний цвет картинки — из него делаем свечение. Рисуем превью 24×24 на
+   * canvas и усредняем заметные пиксели: тёмный фон и прозрачность не
+   * участвуют, иначе у картинки с чёрными полями свечение было бы чёрным.
+   */
+  const pickGlowFromImage = (img: HTMLImageElement) => {
+    try {
+      const size = 24;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, size, size);
+      const { data } = ctx.getImageData(0, 0, size, size);
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 32) continue;
+        const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        if (lum < 16 || lum > 248) continue;
+        r += data[i];
+        g += data[i + 1];
+        b += data[i + 2];
+        count += 1;
+      }
+      if (count === 0) return;
+      const avg: [number, number, number] = [r / count, g / count, b / count];
+      // Средний цвет часто серый — подтягиваем насыщенность, чтобы свечение читалось.
+      const max = Math.max(...avg);
+      const min = Math.min(...avg);
+      const boost = max > 0 ? Math.min(1.9, Math.max(1, 190 / Math.max(1, max))) : 1;
+      const saturate = (value: number) => Math.min(255, Math.round(value * boost));
+      setGlow([saturate(avg[0]), saturate(avg[1]), saturate(avg[2])]);
+    } catch {
+      // Канвас может быть недоступен (CORS) — тогда просто без свечения.
+    }
+  };
+
+  const glowShadow = glow
+    ? `0 0 48px -4px rgba(${glow[0]}, ${glow[1]}, ${glow[2]}, 0.55), 0 0 140px -30px rgba(${glow[0]}, ${glow[1]}, ${glow[2]}, 0.45)`
+    : '0 12px 40px -18px rgba(0, 0, 0, 0.8)';
+
   const kindLabel =
     file.kind === 'pdf'
       ? 'PDF'
@@ -129,45 +177,40 @@ export const LiteratureViewer: React.FC<LiteratureViewerProps> = ({ file, onClos
 
   return (
     <div className="fixed inset-0 z-[130] flex flex-col bg-[#05070b]/97 backdrop-blur-sm">
-      <header className="flex items-center gap-3 border-b border-border bg-deep/90 px-3 sm:px-5 py-2.5">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="shrink-0 border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] font-mono uppercase tracking-wide text-primary">
-              {kindLabel}
-            </span>
-            <h3 className="truncate text-sm sm:text-base font-medium text-text" title={file.title}>
-              {file.title}
-            </h3>
-          </div>
-          <div className="truncate text-[11px] text-muted font-mono">
-            {file.fileName}
-            {file.description ? ` · ${file.description}` : ''}
-          </div>
-        </div>
-
+      {/* Компактная полоска: тип, название, иконки. Раньше блок с описанием
+          занимал четверть экрана — теперь он ужат в одну строку, а подпись
+          ушла в подсказку. */}
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-deep/95 px-2 sm:px-3">
+        <span className="shrink-0 border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] font-mono uppercase tracking-wide text-primary">
+          {kindLabel}
+        </span>
+        <h3
+          className="min-w-0 flex-1 truncate text-[13px] font-medium text-text"
+          title={`${file.title}${file.description ? ` · ${file.description}` : ''}\n${file.fileName}`}
+        >
+          {file.title}
+        </h3>
         <a
           href={url}
           target="_blank"
           rel="noreferrer"
-          className="h-9 px-3 inline-flex items-center gap-1.5 border border-border text-xs text-secondary hover:text-text hover:border-primary/50 transition-colors"
+          className="h-8 w-8 inline-flex shrink-0 items-center justify-center border border-border text-secondary hover:text-text hover:border-primary/50 transition-colors"
           title="Открыть в новой вкладке"
         >
           <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
-          <span className="hidden sm:inline">В новой вкладке</span>
         </a>
         <a
           href={downloadUrl}
-          className="h-9 px-3 inline-flex items-center gap-1.5 border border-border text-xs text-secondary hover:text-text hover:border-primary/50 transition-colors"
+          className="h-8 w-8 inline-flex shrink-0 items-center justify-center border border-border text-secondary hover:text-text hover:border-primary/50 transition-colors"
           title="Скачать файл"
         >
           <Download className="w-4 h-4" strokeWidth={1.5} />
-          <span className="hidden sm:inline">Скачать</span>
         </a>
         <button
           ref={closeRef}
           type="button"
           onClick={onClose}
-          className="h-9 w-9 inline-flex items-center justify-center border border-border text-secondary hover:text-text hover:border-negative/60 transition-colors"
+          className="h-8 w-8 inline-flex shrink-0 items-center justify-center border border-border text-secondary hover:text-text hover:border-negative/60 transition-colors"
           title="Закрыть (Esc)"
         >
           <X className="w-4 h-4" strokeWidth={1.75} />
@@ -204,28 +247,26 @@ export const LiteratureViewer: React.FC<LiteratureViewerProps> = ({ file, onClos
                 src={url}
                 alt={file.title}
                 onError={() => setImgFailed(true)}
+                onLoad={(event) => pickGlowFromImage(event.currentTarget)}
                 onClick={(event) => event.stopPropagation()}
-                className="max-h-full max-w-full object-contain cursor-default shadow-[0_0_60px_-20px_rgba(0,229,255,0.45)]"
+                style={{ boxShadow: glowShadow }}
+                className="max-h-full max-w-full object-contain cursor-default transition-shadow duration-500"
               />
             )}
           </div>
         )}
 
         {file.kind === 'docx' && (
-          <div className="mx-auto w-full max-w-4xl px-3 py-4 sm:px-6 sm:py-6">
-            <div className="bg-[#f7f7f2] text-[#16181d] shadow-2xl">
-              {loading && <ViewerStatus icon="loading" text="Читаем документ Word…" />}
+          /* Лист А4: 210 мм шириной, поля как у страницы, а не «на весь экран». */
+          <div className="mx-auto w-full max-w-[210mm] px-2 py-3 sm:px-4 sm:py-6">
+            <div className="literature-a4 literature-docx">
+              {loading && <ViewerStatus icon="loading" text="Читаем документ Word…" light />}
               {docxError && (
                 <ViewerFallback message={docxError} downloadUrl={downloadUrl} openUrl={url} dark />
               )}
-              {docxHtml && (
-                <div
-                  className="literature-docx px-5 py-6 sm:px-10 sm:py-10"
-                  dangerouslySetInnerHTML={{ __html: docxHtml }}
-                />
-              )}
+              {docxHtml && <div dangerouslySetInnerHTML={{ __html: docxHtml }} />}
               {!loading && !docxError && !docxHtml && (
-                <ViewerStatus icon="file" text="Документ пуст" />
+                <ViewerStatus icon="file" text="Документ пуст" light />
               )}
             </div>
           </div>
@@ -242,7 +283,7 @@ export const LiteratureViewer: React.FC<LiteratureViewerProps> = ({ file, onClos
         )}
 
         {file.kind === 'text' && (
-          <div className="mx-auto w-full max-w-4xl px-3 py-4 sm:px-6 sm:py-6">
+          <div className="mx-auto w-full max-w-[210mm] px-2 py-3 sm:px-4 sm:py-6">
             <div className="glass-panel hud-cut p-4 sm:p-6">
               {loading && <ViewerStatus icon="loading" text="Читаем текст…" />}
               {textError && <ViewerFallback message={textError} downloadUrl={downloadUrl} openUrl={url} dark />}
@@ -269,8 +310,16 @@ export const LiteratureViewer: React.FC<LiteratureViewerProps> = ({ file, onClos
   );
 };
 
-const ViewerStatus: React.FC<{ icon: 'loading' | 'file'; text: string }> = ({ icon, text }) => (
-  <div className="flex items-center justify-center gap-2 px-6 py-16 text-sm text-secondary">
+const ViewerStatus: React.FC<{ icon: 'loading' | 'file'; text: string; light?: boolean }> = ({
+  icon,
+  text,
+  light = false,
+}) => (
+  <div
+    className={`flex items-center justify-center gap-2 px-6 py-16 text-sm ${
+      light ? 'text-[#16181d]/70' : 'text-secondary'
+    }`}
+  >
     {icon === 'loading' ? (
       <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
     ) : (

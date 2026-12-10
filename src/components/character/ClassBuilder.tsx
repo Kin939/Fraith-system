@@ -644,21 +644,26 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
       })
       .join(' / ');
 
+  /**
+   * Подклассы всех классов, а не только основного: у мультикласса их столько
+   * же, сколько классов, и шапка должна показывать каждый.
+   */
+  const subclassLineForSheet = (sourceBuild: CharacterBuild) =>
+    sourceBuild.classes
+      .map((row) => {
+        const sub = findSubclass(findClass(compendium, row.classKey), row.subclassKey);
+        // У homebrew-архетипов английского названия нет — пишем русское.
+        return sub ? sub.nameEn || sub.name : null;
+      })
+      .filter((name): name is string => Boolean(name))
+      .join(' / ');
+
   const writeInfoToSheet = async (sourceBuild: CharacterBuild) => {
     if (!rawLssJson || sourceBuild.classes.length === 0) return;
-    const primarySubclass = findSubclass(
-      findClass(compendium, sourceBuild.classes[0]?.classKey ?? null),
-      sourceBuild.subclassKey
-    );
     const nextJson = mutateLssRawJson(rawLssJson, (sheet) => {
       const info = ensureObj(sheet, 'info');
       setLssField(info, 'charClass', classLineForSheet(sourceBuild));
-      // У homebrew-архетипов английского названия нет — пишем русское.
-      setLssField(
-        info,
-        'charSubclass',
-        primarySubclass ? primarySubclass.nameEn || primarySubclass.name : ''
-      );
+      setLssField(info, 'charSubclass', subclassLineForSheet(sourceBuild));
       setLssField(info, 'level', totalLevel(sourceBuild.classes));
       if (race) setLssField(info, 'race', race.name);
       if (background) setLssField(info, 'background', background.name);
@@ -796,7 +801,7 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
   }
 
   return (
-    <section className="hud-panel">
+    <section id="class-origin" className="hud-panel scroll-mt-24">
       <header className="flex flex-wrap items-center justify-between gap-3 p-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2">

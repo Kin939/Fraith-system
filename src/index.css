@@ -1117,6 +1117,24 @@ a.dndsu-source-plaque:hover {
 /* ==========================================================================
    ЛИТЕРАТУРА — DOCX, прочитанный mammoth, выглядит как страница документа
    ========================================================================== */
+/* Страница А4 для документов литературы: 210 мм шириной и с полями как у
+   настоящего листа — на большом экране текст больше не растягивается. */
+.literature-a4 {
+  width: 100%;
+  min-height: min(297mm, calc(100dvh - 4.5rem));
+  background: #f7f7f2;
+  color: #16181d;
+  padding: 14mm 12mm;
+  box-shadow: 0 24px 70px -28px rgba(0, 0, 0, 0.85);
+}
+
+@media (max-width: 640px) {
+  .literature-a4 {
+    min-height: auto;
+    padding: 18px 16px;
+  }
+}
+
 .literature-docx {
   font-family: 'Georgia', 'Times New Roman', serif;
   font-size: 15px;
