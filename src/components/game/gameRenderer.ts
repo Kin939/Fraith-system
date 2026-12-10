@@ -177,6 +177,36 @@ interface ChatView {
   expiresAt: number;
 }
 
+/**
+ * Пылинка пустоты. Живёт в нормализованных координатах экрана: камера
+ * сдвинулась — пыль плывёт с небольшим параллаксом, поэтому поле не выглядит
+ * наклейкой поверх картинки.
+ */
+interface VoidMote {
+  nx: number;
+  ny: number;
+  /** Дрейф в долях экрана за секунду. */
+  vx: number;
+  vy: number;
+  /** Радиус в пикселях. */
+  size: number;
+  alpha: number;
+  phase: number;
+  twinkle: number;
+  /** Пока глаз занял пылинку, она не рисуется. */
+  hiddenUntil: number;
+}
+
+/** Глаз: та же пылинка, но на секунду раскрывшаяся в глаз на картинке. */
+interface VoidEye {
+  nx: number;
+  ny: number;
+  radius: number;
+  startedAt: number;
+  seed: number;
+  alpha: number;
+}
+
 interface PlayerView {
   key: string;
   playerId: GameCubeId;
@@ -425,6 +455,18 @@ export class GameRenderer {
   private possessionCanvas: HTMLCanvasElement | null = null;
   /** Кубик игрока, который мастер выбрал для действий (панель справа). */
   private selectedCube: GameCubeId | null = null;
+  /**
+   * Кубик, глазами которого смотрит мастер: камера и обзор берутся у него.
+   * `null` — мастер-наблюдатель, который видит всю карту.
+   */
+  private perspectiveCube: GameCubeId | null = null;
+  /** Пыль пустоты: мелкие белые точки в чёрном поле вокруг комнаты. */
+  private motes: VoidMote[] = [];
+  private motesAnchor = { x: 0, y: 0 };
+  private motesCount = 0;
+  /** Глаза, в которые на секунду превращается пыль (только у наблюдателя). */
+  private eyes: VoidEye[] = [];
+  private nextEyesAt = 0;
   /** Режим телепорта: подсвечены клетки, куда можно перенести выбранный куб. */
   private teleportMode = false;
   /** Клетка под курсором в режиме телепорта — подсвечивается ярче. */
@@ -787,11 +829,11 @@ export class GameRenderer {
    * пропускают. Памяти о пройденном нет — обзор живёт только здесь и сейчас.
    */
   private updateFog(): void {
-    const me = this.selfView();
+    const me = this.visionView();
     // Открытые ворота открывают и обзор: видно узкий проход, а за ним коридор.
     const gate = this.gateOpen;
     const lock = Boolean(this.lock?.solved);
-    if (this.isDm) {
+    if (this.isDm && this.perspectiveCube === null) {
       if (this.fogKey !== 'dm') {
         this.fogKey = 'dm';
         this.visibleCells = new Set();
@@ -807,7 +849,7 @@ export class GameRenderer {
     // Кубик погиб — обзор ещё полторы секунды стоит там, где его настигли, и
     // только потом возвращается к кубу на точке возрождения. Без этого экран
     // чернел целиком, и кометы из чёрной комнаты не было видно.
-    const death = this.selfVisionDeath();
+    const death = this.visionDeath();
     const deathKey = death
       ? `d:${death.key}:${death.at.x.toFixed(2)}:${death.at.y.toFixed(2)}:${gate ? 1 : 0}:${lock ? 1 : 0}`
       : '';
@@ -833,7 +875,9 @@ export class GameRenderer {
    * растягивается с размытием, поэтому границ клеток не видно.
    */
   private drawFog(): void {
-    if (this.isDm || this.selfPlayerId === null) return;
+    // Мастер-наблюдатель видит всю карту; но если он смотрит глазами кубика,
+    // маска обзора — его собственная, как у игрока.
+    if (this.visionCubeId() === null) return;
     // Никаких «нечего рисовать — пропустим кадр»: раньше маска исчезала на
     // первом кадре (и при переподключении), и карта на миг открывалась целиком.
     // Маска рисуется всегда: нет света — значит темнота.
@@ -853,7 +897,7 @@ export class GameRenderer {
     const camY = Math.round(this.camera.y * px * 4) / 4;
     // Смерть своего кубика светит сквозь маску: пока идёт её анимация, подпись
     // меняется вместе с фазой, иначе свет «застыл» бы на первом кадре.
-    const deathLight = this.selfDeath();
+    const deathLight = this.visionDeath();
     const deathPhase = deathLight ? Math.round((performance.now() - deathLight.startedAt) / 40) : -1;
     const signature = `${fw}x${fh}|${camX}|${camY}|${this.zoom.toFixed(3)}|${this.fogKey}|${this.gateOpen ? 1 : 0}|${this.lock?.solved ? 1 : 0}|${this.dpr}|${deathPhase}`;
     if (!this.fogLayerCanvas) this.fogLayerCanvas = document.createElement('canvas');
@@ -958,7 +1002,7 @@ export class GameRenderer {
    * сплошной черноте.
    */
   private punchDeathLights(fctx: CanvasRenderingContext2D, scale: number): void {
-    const death = this.selfDeath();
+    const death = this.visionDeath();
     if (!death) return;
     const t = performance.now() - death.startedAt;
     const total = deathTotal(death) + COMET_ABSORB_MS;
@@ -992,7 +1036,7 @@ export class GameRenderer {
 
   /** 1 — клетка в обзоре куба прямо сейчас, 0 — её не видно (и не видно было). */
   private cellAlpha(x: number, y: number): number {
-    if (this.isDm || this.selfPlayerId === null) return 1;
+    if (this.visionCubeId() === null) return 1;
     return this.visibleCells.has(gameCellKey(x, y)) ? 1 : 0;
   }
 
@@ -1001,10 +1045,288 @@ export class GameRenderer {
    * удара, а дальше возвращается к кубу — за это время комета успевает
    * оторваться от стены, а игрок понимает, что произошло.
    */
-  private selfVisionDeath(): DeathAnim | null {
-    const death = this.selfDeath();
+  private visionDeath(): DeathAnim | null {
+    const id = this.visionCubeId();
+    if (id === null) return null;
+    const death = this.deaths.get(cubeKeyOf(id));
     if (!death) return null;
     return performance.now() - death.startedAt < GAME_VISION_DEATH_HOLD_MS ? death : null;
+  }
+
+  // ------------------------------------------------------------ пыль пустоты
+
+  /**
+   * Пыль вокруг комнаты. Когда-то там не было ничего, и пустота выглядела
+   * дырой в кадре; теперь в ней медленно и хаотично летят белые пылинки.
+   * Живут они в координатах экрана: камера сдвинулась — пыль уезжает с
+   * небольшим параллаксом, поэтому поле читается объёмным, а не наклейкой.
+   */
+  private ensureMotes(): void {
+    const area = this.width * this.height;
+    const target = Math.round(clamp(area / 24_000, 40, 150));
+    if (this.motesCount === target && this.motes.length === this.motesCount) return;
+    const motes: VoidMote[] = [];
+    for (let i = 0; i < target; i += 1) {
+      motes.push({
+        nx: Math.random(),
+        ny: Math.random(),
+        // Хаос: направление любое, скорость и яркость у каждой свои.
+        vx: (Math.random() - 0.5) * 0.026,
+        vy: (Math.random() - 0.5) * 0.026,
+        size: 0.7 + Math.random() * 1.9,
+        alpha: 0.2 + Math.random() * 0.65,
+        phase: Math.random() * Math.PI * 2,
+        twinkle: 0.6 + Math.random() * 2.4,
+        hiddenUntil: 0,
+      });
+    }
+    this.motes = motes;
+    this.motesCount = target;
+    this.motesAnchor = { x: this.camera.x, y: this.camera.y };
+  }
+
+  /** Дрейф пыли. Медленный и неровный: у каждой пылинки свой ход и своё мерцание. */
+  private stepMotes(dt: number): void {
+    this.ensureMotes();
+    for (const mote of this.motes) {
+      mote.nx += mote.vx * dt;
+      mote.ny += mote.vy * dt;
+      // Совсем немного «дыхания» — курс пылинки потихоньку меняется.
+      mote.vx += (Math.random() - 0.5) * 0.0009;
+      mote.vy += (Math.random() - 0.5) * 0.0009;
+      mote.vx = clamp(mote.vx, -0.03, 0.03);
+      mote.vy = clamp(mote.vy, -0.03, 0.03);
+      if (mote.nx < 0) mote.nx += 1;
+      if (mote.nx > 1) mote.nx -= 1;
+      if (mote.ny < 0) mote.ny += 1;
+      if (mote.ny > 1) mote.ny -= 1;
+    }
+  }
+
+  /**
+   * Раз в ~5 секунд случайная стая пыли превращается в глаза. Глаза
+   * раскрываются на секунду и закрываются — и снова становятся пылью.
+   * Только у мастера-наблюдателя: игроки смотрят из кубика и в пустоту не
+   * заглядывают.
+   */
+  private maybeSpawnEyes(nowMs: number): void {
+    const observer = this.isDm && this.perspectiveCube === null;
+    if (!observer) {
+      if (this.eyes.length > 0) this.eyes = [];
+      this.nextEyesAt = 0;
+      return;
+    }
+    this.ensureMotes();
+    if (this.nextEyesAt === 0) {
+      this.nextEyesAt = nowMs + 1_200 + Math.random() * 2_400;
+      return;
+    }
+    if (nowMs < this.nextEyesAt) return;
+    // Следующая стая — через четыре-шесть секунд: примерно раз в пять.
+    this.nextEyesAt = nowMs + 4_000 + Math.random() * 2_000;
+
+    const free = this.motes.filter(
+      (mote) => mote.hiddenUntil < nowMs && this.isVoidPoint(mote.nx, mote.ny)
+    );
+    if (free.length < 6) return;
+    const center = free[Math.floor(Math.random() * free.length)];
+    // Глаза раскрываются стаей вокруг одной точки, а не по всему экрану:
+    // ближние пылинки идут первыми, дальние добирают волну до нужного числа.
+    const cluster = free
+      .map((mote) => ({
+        mote,
+        distance: Math.hypot(mote.nx - center.nx, mote.ny - center.ny) + Math.random() * 0.06,
+      }))
+      .sort((a, b) => a.distance - b.distance)
+      .map((entry) => entry.mote);
+    // Существенная стая: от десяти до восемнадцати глаз.
+    const count = Math.min(cluster.length, 10 + Math.floor(Math.random() * 9));
+    const life = 1_000;
+    for (let i = 0; i < count; i += 1) {
+      const mote = cluster[i];
+      // Открываются не все разом: стая идёт волной миллисекунд за двести.
+      const startedAt = nowMs + i * (140 / Math.max(1, count));
+      mote.hiddenUntil = startedAt + life + 60;
+      this.eyes.push({
+        nx: mote.nx,
+        ny: mote.ny,
+        radius: 14 + Math.random() * 18,
+        startedAt,
+        seed: Math.floor(Math.random() * 1_000_000),
+        alpha: 0.55 + Math.random() * 0.45,
+      });
+    }
+  }
+
+  /** Точка экрана в пустоте, а не над полом комнаты. */
+  private isVoidPoint(nx: number, ny: number): boolean {
+    const px = this.cell * this.zoom;
+    const wx = this.camera.x + (nx * this.width - this.width / 2) / px;
+    const wy = this.camera.y + (ny * this.height - this.height / 2) / px;
+    if (nx < 0.02 || nx > 0.98 || ny < 0.14 || ny > 0.94) return false;
+    const cx = Math.floor(wx);
+    const cy = Math.floor(wy);
+    if (isFloorCell(cx, cy) || isFloorCell(cx + 1, cy) || isFloorCell(cx, cy + 1) || isFloorCell(cx + 1, cy + 1)) {
+      return false;
+    }
+    return true;
+  }
+
+  /** Пыль и глаза — сразу над маской обзора: пустота светится в темноте. */
+  private drawVoidDust(nowMs: number): void {
+    this.ensureMotes();
+    this.maybeSpawnEyes(nowMs);
+    const ctx = this.ctx;
+    const px = this.cell * this.zoom;
+    // Параллакс: насколько сдвинулась камера с момента, когда поле засеяли.
+    const parX = (this.camera.x - this.motesAnchor.x) * px * 0.24;
+    const parY = (this.camera.y - this.motesAnchor.y) * px * 0.24;
+    const fogOn = this.visionCubeId() !== null;
+
+    // Пылинки — точки и штрихи, а не картинки: `drawImage` в кадре дорог, а
+    // белая точка на чёрном и так читается. Аддитивное сложение даёт свечение
+    // там, где пылинки ложатся близко друг к другу.
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = '#ffffff';
+    for (const mote of this.motes) {
+      if (mote.hiddenUntil > nowMs) continue;
+      const x = (((mote.nx * this.width - parX) % this.width) + this.width) % this.width;
+      const y = (((mote.ny * this.height - parY) % this.height) + this.height) % this.height;
+      // Над комнатой пыль почти не видна: она живёт в пустоте, а не в комнате.
+      const wx = this.camera.x + (x - this.width / 2) / px;
+      const wy = this.camera.y + (y - this.height / 2) / px;
+      const lit = fogOn
+        ? this.visibleCells.has(gameCellKey(Math.floor(wx), Math.floor(wy)))
+        : isFloorCell(Math.floor(wx), Math.floor(wy));
+      const twinkle = 0.6 + 0.4 * Math.sin(nowMs * 0.0008 * mote.twinkle + mote.phase);
+      const alpha = mote.alpha * twinkle * (lit ? 0.1 : 1);
+      if (alpha <= 0.01) continue;
+      const half = mote.size * 1.6;
+      // Мягкий ореол — едва заметный квадрат побольше, ядро — точка в пиксель.
+      ctx.globalAlpha = Math.min(0.5, alpha * 0.33);
+      ctx.fillRect(Math.round(x - half), Math.round(y - half), Math.max(2, Math.round(half * 2)), Math.max(2, Math.round(half * 2)));
+      ctx.globalAlpha = Math.min(1, alpha * 1.15);
+      const core = Math.max(1, Math.round(mote.size * 0.7));
+      ctx.fillRect(Math.round(x), Math.round(y), core, core);
+      // Самые яркие — редкие искорки: крестик из двух тонких штрихов.
+      if (mote.twinkle > 2.7 && alpha > 0.35) {
+        ctx.globalAlpha = Math.min(1, alpha * 0.55);
+        const arm = Math.round(mote.size * 2.2) + 1;
+        ctx.fillRect(Math.round(x) - arm, Math.round(y), arm * 2 + 1, 1);
+        ctx.fillRect(Math.round(x), Math.round(y) - arm, 1, arm * 2 + 1);
+      }
+    }
+    ctx.restore();
+
+    // Глаза идут поверх пыли: это её же точки, только раскрывшиеся.
+    for (const eye of this.eyes) {
+      const t = nowMs - eye.startedAt;
+      if (t < 0 || t > 1_000) continue;
+      const x = (((eye.nx * this.width - parX) % this.width) + this.width) % this.width;
+      const y = (((eye.ny * this.height - parY) % this.height) + this.height) % this.height;
+      // Раскрылся за 130 мс, держится, закрывается за последние 220 мс.
+      const open = Math.min(1, t / 130) * Math.min(1, (1_000 - t) / 220);
+      this.drawSketchEye(ctx, x, y, eye.radius, Math.max(0, open), eye.alpha, eye.seed);
+    }
+    // Долго держать погасшие глаза незачем: следующая стая сеет их заново.
+    this.eyes = this.eyes.filter((eye) => nowMs - eye.startedAt <= 1_000);
+  }
+
+  /**
+   * Глаз с картинки: ромбовидный контур белыми штрихами, как от руки, и
+   * вертикальный зрачок-щель. Каждый контур рисуется двумя-тремя проходами с
+   * дрожью, углы с «перехлёстом» — поэтому линия живая, а не векторная.
+   */
+  private drawSketchEye(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+    open: number,
+    alpha: number,
+    seed: number,
+  ): void {
+    if (open <= 0.02) return;
+    let state = seed >>> 0 || 1;
+    const rand = () => {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      state >>>= 0;
+      return state / 4_294_967_296;
+    };
+    // Ромб: левый и правый углы, верх и низ чуть смещены — глаз «повёрнут».
+    const corners: Array<[number, number]> = [
+      [-1.02, 0.1],
+      [0.06, -0.66],
+      [1.0, -0.02],
+      [-0.04, 0.62],
+    ];
+    // Верхнее правое ребро на картинке прорисовано плотнее остальных — отсюда
+    // и разное число проходов у рёбер.
+    const edges: Array<[number, number, number]> = [
+      [0, 1, 2],
+      [1, 2, 3],
+      [2, 3, 2],
+      [3, 0, 2],
+    ];
+    ctx.save();
+    ctx.translate(cx, cy);
+    // Каждый глаз чуть повёрнут по-своему: стая не выглядит строем.
+    ctx.rotate(-0.055 + (rand() - 0.5) * 0.16);
+    ctx.scale(radius, radius * open);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = `rgba(255, 255, 255, ${Math.min(1, alpha)})`;
+    ctx.globalCompositeOperation = 'lighter';
+
+    for (const [from, to, passes] of edges) {
+      const a = corners[from];
+      const b = corners[to];
+      for (let pass = 0; pass < passes; pass += 1) {
+        // Проход дрожит целиком: чуть другой наклон, чуть другой изгиб.
+        const jx = (rand() - 0.5) * 0.05;
+        const jy = (rand() - 0.5) * 0.05;
+        const ax = a[0] + jx + (rand() - 0.5) * 0.055;
+        const ay = a[1] + jy + (rand() - 0.5) * 0.055;
+        const bx = b[0] + jx + (rand() - 0.5) * 0.055;
+        const by = b[1] + jy + (rand() - 0.5) * 0.055;
+        // Линия выходит за угол: на картинке штрихи перехлёстывают друг друга.
+        const over = 0.06 + rand() * 0.12;
+        const sx = ax + (ax - bx) * over;
+        const sy = ay + (ay - by) * over;
+        const ex = bx + (bx - ax) * over * 0.6;
+        const ey = by + (by - ay) * over * 0.6;
+        const mx = (sx + ex) / 2 + (rand() - 0.5) * 0.08;
+        const my = (sy + ey) / 2 + (rand() - 0.5) * 0.08;
+        ctx.lineWidth = (1.3 + rand() * 1.5) / radius;
+        ctx.globalAlpha = (0.5 + rand() * 0.5) * Math.min(1, alpha * 1.15);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(mx, my, ex, ey);
+        ctx.stroke();
+      }
+    }
+
+    // Зрачок: узкая вертикальная щель — не тонкая линия, а вытянутый листок,
+    // нарисованный двумя штрихами с тем же перехлёстом, что и контур.
+    const pupilH = 0.36;
+    const pupilW = 0.055 + rand() * 0.022;
+    ctx.globalAlpha = Math.min(1, alpha * 1.1);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+    for (let pass = 0; pass < 3; pass += 1) {
+      const ox = (rand() - 0.5) * 0.06;
+      const oy = (rand() - 0.5) * 0.05;
+      const h = pupilH * (0.9 + rand() * 0.2);
+      const w = pupilW * (0.85 + rand() * 0.35);
+      ctx.beginPath();
+      ctx.moveTo(ox, oy - h);
+      ctx.quadraticCurveTo(ox + w * 2.6, oy - h * 0.15, ox + (rand() - 0.5) * 0.02, oy + h);
+      ctx.quadraticCurveTo(ox - w * 2.6, oy + h * 0.15, ox, oy - h);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   // -------------------------------------------------------------- телевизор
@@ -1736,8 +2058,8 @@ export class GameRenderer {
       : Math.min(width / 7.2, height / 6.4);
     this.baseCell = clamp(fitted, this.isDm ? 34 : 52, 132);
 
-    const me = this.selfView();
-    if (!this.isDm && me) {
+    const me = this.visionView();
+    if (me) {
       this.camera.x = me.x;
       this.camera.y = me.y;
     }
@@ -1761,6 +2083,35 @@ export class GameRenderer {
   private selfView(): PlayerView | null {
     if (this.selfPlayerId === null) return null;
     return this.views.get(`p${this.selfPlayerId}`) ?? null;
+  }
+
+  /**
+   * Чьими глазами смотрит зритель: свой кубик у игрока, выбранный кубик у
+   * мастера. `null` — свободный обзор мастера-наблюдателя.
+   */
+  private visionCubeId(): GameCubeId | null {
+    return this.isDm ? this.perspectiveCube : this.selfPlayerId;
+  }
+
+  /** Снапшот того кубика, из которого сейчас смотрим. */
+  private visionView(): PlayerView | null {
+    const id = this.visionCubeId();
+    if (id === null) return null;
+    return this.views.get(cubeKeyOf(id)) ?? null;
+  }
+
+  /**
+   * Мастер выбирает кубик, на чью перспективу перейти (панель с тремя кубами),
+   * или `null` — вернуться в наблюдателя. Камера, обзор и маска — как у
+   * игрока: ничего не переключаем и не ждём.
+   */
+  setPerspective(playerId: GameCubeId | null): void {
+    const next = this.isDm ? playerId : null;
+    if (this.perspectiveCube === next) return;
+    this.perspectiveCube = next;
+    // Подпись маски задаёт её кэш: пустая подпись заставляет собрать слой заново.
+    this.fogKey = '';
+    this.cameraInitialised = true;
   }
 
   /**
@@ -1864,13 +2215,16 @@ export class GameRenderer {
 
     this.advanceDeaths(now);
     this.advanceFlights(performance.now());
+    this.stepMotes(dt);
     this.updateFog();
     this.updateTv(dt, now);
     this.updateRadio();
     this.updateEntityBeeps();
 
-    const me = this.selfView();
-    if (!this.isDm && me) {
+    // Камера едет за кубиком: у игрока — за своим, у мастера — за тем, чью
+    // перспективу он выбрал. Свободный обзор остался только у наблюдателя.
+    const me = this.visionView();
+    if (me) {
       this.camera.x += (me.x - this.camera.x) * (1 - Math.pow(0.0008, dt));
       this.camera.y += (me.y - this.camera.y) * (1 - Math.pow(0.0008, dt));
       this.cameraInitialised = true;
@@ -2244,6 +2598,9 @@ export class GameRenderer {
     // Обзор — мягкая маска поверх мира: она гасит всё, что куб сейчас не видит.
     // Памяти о пройденном нет: комнату видно, только пока она в круге зрения.
     this.drawFog();
+    // Пыль и глаза пустоты — сразу над маской: вокруг комнаты темно, и только
+    // в этой темноте что-то живёт.
+    this.drawVoidDust(nowMs);
     // Радио и панель замка стоят в клетках, куда нельзя ступить: полигон
     // зрения такие клетки не накрывает, и маска съела бы их целиком. Поэтому
     // они идут поверх неё — но только там, где рядом есть свет: прозрачность
@@ -3675,8 +4032,10 @@ export class GameRenderer {
    * с репликой выскакивал на секунду даже из второй комнаты, сквозь маску обзора.
    */
   private entityVisible(): boolean {
-    if (this.isDm) return true;
-    const me = this.selfView();
+    // Наблюдатель видит сущность всегда; тот, кто смотрит из кубика (игрок или
+    // мастер в перспективе), — только из третьей комнаты и с моста.
+    if (this.visionCubeId() === null) return true;
+    const me = this.visionView();
     if (!me) return false;
     return isRoomCCell(me.cell.x, me.cell.y) || isBridgeCell(me.cell.x, me.cell.y);
   }

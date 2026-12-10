@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, X } from 'lucide-react';
 import { GameRenderer } from '../components/game/gameRenderer';
 import { PinPanel } from '../components/game/PinPanel';
 import { RadioPanel } from '../components/game/RadioPanel';
@@ -279,6 +279,23 @@ export const GamePage: React.FC = () => {
   }, []);
 
   /*
+   * Перспектива мастера. Сверху — маленькая панель с тремя кубами: клик
+   * переводит взгляд в выбранный куб (камера и маска обзора как у игрока),
+   * плитка сворачивается в одну с крестиком — возврат в наблюдателя. Ничего
+   * переключать и ждать не нужно.
+   */
+  const [perspectiveCube, setPerspectiveCube] = useState<GameCubeId | null>(null);
+  const perspectiveCubeRef = useRef<GameCubeId | null>(null);
+  perspectiveCubeRef.current = perspectiveCube;
+
+  /** Короткая строка снизу: что произошло и почему. */
+  const flashNotice = useCallback((text: string) => {
+    const id = Date.now() + Math.random();
+    setNotice({ id, text });
+    setTimeout(() => setNotice((current) => (current?.id === id ? null : current)), 2_800);
+  }, []);
+
+  /*
    * Радио и кодовый замок. Кнопка взаимодействия появляется сверху, когда
    * кубик подошёл: у радио — чтобы включить передачу, у замка — чтобы открыть
    * матрицу. Матрицу видит только тот, кто её открыл; мастер смотрит журнал
@@ -296,6 +313,10 @@ export const GamePage: React.FC = () => {
       const near = players.filter((player) => predicate(player.cell));
       if (near.length === 0) return null;
       if (isDm) {
+        // В перспективе куба действует тот куб, чьими глазами мастер смотрит.
+        if (perspectiveCube !== null && near.some((player) => player.playerId === perspectiveCube)) {
+          return perspectiveCube;
+        }
         if (selectedCube !== null && near.some((player) => player.playerId === selectedCube)) {
           return selectedCube;
         }
@@ -304,7 +325,7 @@ export const GamePage: React.FC = () => {
       if (selfPlayerId === null) return null;
       return near.some((player) => player.playerId === selfPlayerId) ? selfPlayerId : null;
     },
-    [players, isDm, selectedCube, selfPlayerId]
+    [players, isDm, selectedCube, perspectiveCube, selfPlayerId]
   );
 
   /** Кубик, который стоит у радио: за него мастер и открывает интерфейс. */
@@ -677,6 +698,31 @@ export const GamePage: React.FC = () => {
     if (tvMoveMode && !tvControlled) setTvMoveMode(false);
   }, [tvMoveMode, tvControlled]);
 
+  // Перспектива — состояние движка: камера и маска переезжают к выбранному кубу.
+  useEffect(() => {
+    rendererRef.current?.setPerspective(isDm ? perspectiveCube : null);
+  }, [isDm, perspectiveCube]);
+
+  /*
+   * Игрок зашёл на сайт, пока мастер смотрел его глазами, — мастера тут же
+   * возвращает в наблюдателя: чужой кубик в руках у живого игрока не держим.
+   * Пока игрок в сети, его куб в панели не выбирается.
+   */
+  useEffect(() => {
+    if (!isDm || perspectiveCube === null) return;
+    const target = players.find((player) => player.playerId === perspectiveCube);
+    if (target?.online) {
+      setPerspectiveCube(null);
+      flashNotice(`кубик ${perspectiveCube} в сети — снова наблюдатель`);
+    }
+  }, [isDm, players, perspectiveCube, flashNotice]);
+
+  // Куб ушёл из комнаты — перспективу закрываем, смотреть больше не из чего.
+  useEffect(() => {
+    if (perspectiveCube === null) return;
+    if (!players.some((player) => player.playerId === perspectiveCube)) setPerspectiveCube(null);
+  }, [players, perspectiveCube]);
+
   // Сервер подтвердил перенос: кубик летит маленькой кометой на новую клетку,
   // а панель закрывается — действие сделано.
   useEffect(() => {
@@ -773,6 +819,8 @@ export const GamePage: React.FC = () => {
       onInteract: (what, playerId) => interactRef.current(what, playerId),
     });
     rendererRef.current = renderer;
+    // Движок новый — возвращаем ему текущую перспективу мастера.
+    renderer.setPerspective(isDm ? perspectiveCubeRef.current : null);
     renderer.start();
     return () => {
       renderer.destroy();
@@ -911,6 +959,10 @@ export const GamePage: React.FC = () => {
           clearCubeSelection();
           return;
         }
+        if (perspectiveCubeRef.current !== null) {
+          setPerspectiveCube(null);
+          return;
+        }
         setActiveTab(isDm ? 'dm' : 'character');
         return;
       }
@@ -946,8 +998,9 @@ export const GamePage: React.FC = () => {
         openInput();
         return;
       }
-      // У мастера ход только мышью: клавиши ему ничего не двигают.
-      if (isDm) return;
+      // У мастера-наблюдателя ход только мышью: клавиши ему ничего не двигают.
+      // А вот в перспективе куба он ходит им же — как игрок, без своего аккаунта.
+      if (isDm && perspectiveCubeRef.current === null) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       const dir = stepByKey[event.code] ?? stepByKey[event.key];
       if (dir) {
@@ -983,6 +1036,73 @@ export const GamePage: React.FC = () => {
           strokeWidth={1.4}
         />
       </button>
+
+      {/*
+        Панель взгляда мастера: три куба сверху по центру. Клик — смотрим
+        глазами куба; панель сворачивается в одну плитку с крестиком, крестик
+        возвращает в наблюдателя. Куб игрока, который сейчас в сети, выбрать
+        нельзя: чужой кубик у живого игрока не отбираем.
+      */}
+      {isDm && (
+        <div className="absolute top-4 left-1/2 z-20 -translate-x-1/2">
+          {perspectiveCube === null ? (
+            <div className="flex items-stretch gap-1 border border-white/10 bg-black/55 p-1 backdrop-blur-sm">
+              <span className="flex items-center px-2 text-[8px] uppercase tracking-[0.32em] text-white/30">
+                взгляд
+              </span>
+              {players.map((player) => {
+                const busy = player.online;
+                return (
+                  <button
+                    key={player.playerId}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setPerspectiveCube(player.playerId)}
+                    title={
+                      busy
+                        ? `Кубик ${player.playerId} в сети — взгляд занят`
+                        : `Смотреть глазами кубика ${player.playerId}`
+                    }
+                    aria-label={`Перспектива кубика ${player.playerId}`}
+                    className={`group relative flex h-9 w-9 items-center justify-center border transition-all duration-200 ${
+                      busy
+                        ? 'cursor-not-allowed border-white/10 opacity-30'
+                        : 'border-white/15 hover:border-white/70 hover:bg-white/5'
+                    }`}
+                  >
+                    <span
+                      className="h-3.5 w-3.5 transition-transform duration-200 group-hover:scale-110"
+                      style={{ background: player.color, boxShadow: `0 0 12px ${player.color}99` }}
+                    />
+                    <span className="absolute bottom-0 right-1 text-[7px] tabular-nums text-white/30">
+                      {player.playerId}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setPerspectiveCube(null)}
+              title="Вернуться в наблюдателя (Esc)"
+              className="group flex h-11 items-center gap-2.5 border border-white/60 bg-black/70 px-2.5 backdrop-blur-sm transition-all duration-200 hover:border-white"
+            >
+              <span
+                className="h-4 w-4"
+                style={{
+                  background: players.find((player) => player.playerId === perspectiveCube)?.color ?? '#ffffff',
+                  boxShadow: '0 0 14px rgba(255,255,255,0.35)',
+                }}
+              />
+              <span className="text-[10px] uppercase tracking-[0.22em] text-white/70">
+                кубик {perspectiveCube}
+              </span>
+              <X className="h-3.5 w-3.5 text-white/45 transition-colors duration-200 group-hover:text-white" strokeWidth={1.6} />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Отказ сервера — короткая строка снизу. */}
       <div
