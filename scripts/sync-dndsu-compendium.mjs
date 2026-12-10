@@ -440,9 +440,6 @@ function extractParagraphs(body) {
     if (/^[А-ЯЁ\s,.:«»()-]{0,40}$/.test(text)) continue;
     // Заглушка галереи — не текст черты, но попадала в описание.
     if (/на данный момент в галерее нет изображений/i.test(text)) continue;
-    // «Бдительный — Черты … Распечатать» — это шапка карточки, а не пункт.
-    if (/Распечатать/i.test(text)) continue;
-    if (/—\s*Черты\b/i.test(text)) continue;
     paragraphs.push(text);
     if (paragraphs.join(' ').length > 1400) break;
   }
@@ -463,6 +460,10 @@ function extractListItems(body, limit = 12) {
     const text = collapse(stripTags(match[1]));
     if (text.length < 12) continue;
     if (/на данный момент в галерее нет изображений/i.test(text)) continue;
+    // «Бдительный — Черты Бдительный [Alert]PH14 PH24 Распечатать» — шапка
+    // карточки, а не пункт преимуществ.
+    if (/Распечатать/i.test(text)) continue;
+    if (/—\s*Черты\b/i.test(text)) continue;
     if (items.includes(text)) continue;
     items.push(text);
     if (items.length >= limit) break;
@@ -491,7 +492,7 @@ function cleanPrerequisite(value) {
  * («м спасброски Телосложения для поддержания концентрации…»).
  */
 function readPrerequisiteFromText(text) {
-  for (const hit of text.matchAll(/Преимущество\s*[:.]?\s*([^.;•]{2,90})/gi)) {
+  for (const hit of text.matchAll(/(?:Требование|Требования|Преимущество)\s*[:.]?\s*([^.;•]{2,90})/gi)) {
     const value = cleanPrerequisite(hit[1]);
     if (value) return value;
   }
@@ -500,7 +501,7 @@ function readPrerequisiteFromText(text) {
 
 /** Строка «Преимущество: …» из своей же карточки, а не из прозы. */
 function readPrerequisiteBlock(html) {
-  const re = /<(p|li|div)[^>]*>\s*(?:<[^>]+>\s*)*Преимущество\s*:?\s*([\s\S]*?)<\/\1>/i;
+  const re = /<(p|li|div)[^>]*>\s*(?:<[^>]+>\s*)*(?:Требование|Требования|Преимущество)\s*:?\s*([\s\S]*?)<\/\1>/i;
   const hit = html.match(re);
   if (!hit) return '';
   return cleanPrerequisite(collapse(stripTags(hit[2])));
@@ -735,10 +736,14 @@ async function loadEntry(link, kind) {
     if (prerequisite) details.prerequisite = prerequisite;
     details.section = link.section === 'homebrew' ? 'homebrew' : 'official';
     // Список преимуществ без жирных заголовков дописываем в описание.
-    const bullets = extractListItems(body);
-    if (bullets.length > 0 && !bullets.some((item) => paragraphs.includes(item))) {
-      details.bullets = bullets;
-    }
+    const paragraphText = paragraphs.join(' ');
+    const bullets = extractListItems(body).filter((item) => {
+      // Требование уже лежит в отдельном поле карточки.
+      if (/^(?:Требование|Требования|Преимущество)\s*:/i.test(item)) return false;
+      // Пункт повторяет абзац — второй раз в описании он не нужен.
+      return !paragraphText.includes(item.slice(0, 60));
+    });
+    if (bullets.length > 0) details.bullets = bullets;
   } else {
     const skills = readField(html, text, ['Навыки']) || traitValue(traits, ['Навыки']);
     if (skills) details.skills = skills;
