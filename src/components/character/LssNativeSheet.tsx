@@ -7,6 +7,8 @@ import {
   Crown,
   Dices,
   Edit3,
+  Eye,
+  EyeOff,
   ExternalLink,
   Image as ImageIcon,
   Moon,
@@ -38,6 +40,7 @@ import {
 import {
   ABILITY_META,
   AbilityCode,
+  LssAbilityBuilderMeta,
   computeRecoveredResourceCurrent,
   createBlankLssStructures,
   DND_CONDITIONS_RU,
@@ -67,6 +70,13 @@ import {
   ResourceRecoverMode,
 } from '../../lib/lssResources';
 import { formatSpellCastBadge, SPELL_CAST_MODE_OPTIONS } from '../../lib/spellCasting';
+import { collectSpellCombatRows } from '../../lib/spellCombat';
+import {
+  ABILITY_CODES,
+  type AbilitySetMeta,
+} from '../../lib/abilityScores';
+import { fetchCharacterBuildCached } from '../../lib/characterBuildApi';
+import type { CharacterBuild } from '../../lib/characterBuild';
 import { useCampaignStore } from '../../lib/store';
 import {
   beginSheetNetworkSync,
@@ -80,6 +90,7 @@ import type {
   SpellCastMode,
 } from '../../lib/types';
 import { FormattedText } from '../common/FormattedText';
+import { AbilityScoreBuilder } from './AbilityScoreBuilder';
 import { JournalEditor } from './JournalEditor';
 
 interface LssNativeSheetProps {
@@ -406,6 +417,13 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
   } | null>(null);
 
   const [richPreviewMode, setRichPreviewMode] = useState(false);
+  // Раскрыта, пока лист не знает про набор: на новом персонаже это первый
+  // шаг, а на старом панель не должна занимать пол-экрана.
+  const [abilityPanelOpen, setAbilityPanelOpen] = useState(() => !initialParsed.parsed?.abilityBuilder);
+
+  // Конструктор нужен листу ради взятых воззваний: «Мучительный взрыв»
+  // добавляет Харизму к урону Мистического заряда прямо в таблице атак.
+  const [build, setBuild] = useState<CharacterBuild | null>(null);
 
   // Coins manager & attunement
   const [coinManageOpen, setCoinManageOpen] = useState(false);
@@ -693,6 +711,78 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
       isCrit: false,
       critKind: null,
     });
+  };
+
+  /**
+   * Потратить кость хитов без броска.
+   *
+   * Кубы на нашем столе кидают в реале, поэтому лист не должен требовать
+   * кнопку «бросить»: отмечаем только расход кости, а лечение вписывают
+   * вручную через «Леч.».
+   */
+  const handleSpendHitDieManual = () => {
+    const curSheet = liveSheetRef.current;
+    if (!canEdit || !curSheet || curSheet.combat.hitDiceCurrent <= 0) return;
+    commitMutation((s) => {
+      const vit = ensureObj(s, 'vitality');
+      setLssField(vit, 'hp-dice-current', Math.max(0, curSheet.combat.hitDiceCurrent - 1));
+    }, true);
+  };
+
+  /** Вернуть кость хитов (перекинули куб за столом, поправили отдых). */
+  const handleRestoreHitDie = () => {
+    const curSheet = liveSheetRef.current;
+    if (!canEdit || !curSheet) return;
+    const max = Math.max(1, curSheet.level);
+    commitMutation((s) => {
+      const vit = ensureObj(s, 'vitality');
+      setLssField(vit, 'hp-dice-current', Math.min(max, curSheet.combat.hitDiceCurrent + 1));
+    }, true);
+  };
+
+  /** Ручная правка спасбросков смерти: ± успех/провал без броска. */
+  const adjustDeathSave = (kind: 'success' | 'fail', delta: number) => {
+    const curSheet = liveSheetRef.current;
+    if (!canEdit || !curSheet) return;
+    commitMutation((s) => {
+      const vit = ensureObj(s, 'vitality');
+      const next = {
+        success: curSheet.deathSaves.success,
+        fail: curSheet.deathSaves.fail,
+      };
+      next[kind] = Math.max(0, Math.min(3, next[kind] + delta));
+      vit.deathSaves = next;
+    }, true);
+  };
+
+  /** Ручной флаг боевой таблицы: true — показать, false — скрыть, нет ключа — авто. */
+  const setCombatFlag = (key: string, value: boolean) => {
+    commitMutation((s) => {
+      const si = ensureObj(s, 'spellsInfo');
+      const flags =
+        si.combatFlags && typeof si.combatFlags === 'object'
+          ? (si.combatFlags as Record<string, unknown>)
+          : (si.combatFlags = {} as Record<string, unknown>);
+      flags[key] = value;
+    }, true);
+  };
+
+  /** Записать набор характеристик: режим, оба набора и базу в `stats`. */
+  const handleAbilityCommit = (next: LssAbilityBuilderMeta) => {
+    commitMutation((s) => {
+      const builder = ensureObj(s, 'abilityBuilder');
+      builder.mode = next.mode;
+      builder.budget = next.budget;
+      builder.pointBuy = { ...next.pointBuy };
+      builder.rolled = { ...next.rolled };
+      const chosen = next.mode === 'pointbuy' ? next.pointBuy : next.rolled;
+      const stats = ensureObj(s, 'stats');
+      for (const code of ABILITY_CODES) {
+        const cur = ensureObj(stats, code);
+        cur.name = code;
+        cur.score = chosen[code];
+      }
+    }, true);
   };
 
   const handleShortRest = () => {
@@ -1441,6 +1531,51 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
     }
   };
 
+  useEffect(() => {
+    let alive = true;
+    fetchCharacterBuildCached(profile.playerId)
+      .then((next) => {
+        if (alive) setBuild(next);
+      })
+      .catch(() => {
+        if (alive) setBuild(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [profile.playerId]);
+
+  /** Ключи взятых опциональных умений (воззвания, стили, метамагия). */
+  const invocationKeys = useMemo(() => {
+    if (!build) return [] as string[];
+    return Object.values(build.choices ?? {}).flat();
+  }, [build]);
+
+  /** Строки атакующих заклинаний — считаются из изученных, без ручного ввода. */
+  const combatSpellRows = useMemo(() => {
+    if (!sheet) return [];
+    const spells = learnedSpells.map((rec) => ({
+      key: `cat-${rec.spell.id}`,
+      spell: rec.spell,
+    }));
+    return collectSpellCombatRows({
+      spells,
+      characterLevel: sheet.level,
+      attackBonus: sheet.spellcasting.attackBonus,
+      saveDc: sheet.spellcasting.saveDc,
+      abilityMods: {
+        str: sheet.abilities.str.mod,
+        dex: sheet.abilities.dex.mod,
+        con: sheet.abilities.con.mod,
+        int: sheet.abilities.int.mod,
+        wis: sheet.abilities.wis.mod,
+        cha: sheet.abilities.cha.mod,
+      },
+      invocationKeys,
+      manualFlags: sheet.spellcasting.combatFlags,
+    });
+  }, [sheet, learnedSpells, invocationKeys]);
+
   const openBlockEditor = (key: string, title: string) => {
     if (!canEdit || !sheet) return;
     const currentText = sheet.textByKey[key]?.plainText ?? '';
@@ -2150,7 +2285,7 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                   {sheet.combat.hitDiceCurrent} / {sheet.level}
                 </div>
 
-                <div className="w-full flex items-center justify-center gap-1">
+                <div className="w-full flex flex-wrap items-center justify-center gap-1">
                   <select
                     disabled={!canEdit}
                     value={sheet.combat.hitDie}
@@ -2169,15 +2304,37 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                     ))}
                   </select>
 
-                  {canEdit && sheet.combat.hitDiceCurrent > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleSpendHitDie}
-                      className="px-1.5 py-0.5 bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold inline-flex items-center justify-center"
-                      title="Потратить 1 кость хитов для броска исцеления"
-                    >
-                      <HudIcon asset="dice" size="xs" />
-                    </button>
+                  {canEdit && (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={sheet.combat.hitDiceCurrent <= 0}
+                        onClick={handleSpendHitDieManual}
+                        className="w-5 h-5 bg-surface border border-border text-[11px] font-bold text-text hover:border-primary disabled:opacity-40"
+                        title="Потратить 1 кость без броска — кубы кидаете в реале"
+                      >
+                        −
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sheet.combat.hitDiceCurrent >= Math.max(1, sheet.level)}
+                        onClick={handleRestoreHitDie}
+                        className="w-5 h-5 bg-surface border border-border text-[11px] font-bold text-text hover:border-primary disabled:opacity-40"
+                        title="Вернуть 1 кость хитов"
+                      >
+                        +
+                      </button>
+                      {sheet.combat.hitDiceCurrent > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleSpendHitDie}
+                          className="px-1.5 py-0.5 bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold inline-flex items-center justify-center"
+                          title="Потратить 1 кость хитов и бросить исцеление кубом"
+                        >
+                          <HudIcon asset="dice" size="xs" />
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -2200,65 +2357,81 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                 </div>
 
                 <div className="space-y-1.5 my-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-emerald-300 font-semibold">Успехи</span>
-                    <div className="flex items-center gap-1.5">
-                      {[1, 2, 3].map((i) => {
-                        const filled = sheet.deathSaves.success >= i;
-                        return (
+                  {/* Успехи и провалы правятся и кубом, и руками: на нашем столе
+                      кубы кидают в реале, поэтому ± рядом с ромбиками. */}
+                  {(
+                    [
+                      {
+                        kind: 'success' as const,
+                        label: 'Успехи',
+                        labelClass: 'text-emerald-300 font-semibold',
+                        pipOn: 'bg-emerald-400 border-emerald-200 shadow-sm',
+                        pipHover: 'hover:border-emerald-400',
+                        btnClass: 'text-emerald-300 hover:text-emerald-200',
+                      },
+                      {
+                        kind: 'fail' as const,
+                        label: 'Провалы',
+                        labelClass: 'text-rose-300 font-semibold',
+                        pipOn: 'bg-rose-500 border-rose-200 shadow-sm',
+                        pipHover: 'hover:border-rose-400',
+                        btnClass: 'text-rose-300 hover:text-rose-200',
+                      },
+                    ] satisfies Array<{
+                      kind: 'success' | 'fail';
+                      label: string;
+                      labelClass: string;
+                      pipOn: string;
+                      pipHover: string;
+                      btnClass: string;
+                    }>
+                  ).map((row) => {
+                    const value = sheet.deathSaves[row.kind];
+                    return (
+                      <div
+                        key={row.kind}
+                        className="flex items-center justify-between text-[11px]"
+                      >
+                        <span className={row.labelClass}>{row.label}</span>
+                        <div className="flex items-center gap-1">
                           <button
-                            key={`ds-s-${i}`}
                             type="button"
-                            disabled={!canEdit}
-                            onClick={() =>
-                              commitMutation((s) => {
-                                const vit = ensureObj(s, 'vitality');
-                                vit.deathSaves = {
-                                  success: filled ? i - 1 : i,
-                                  fail: sheet.deathSaves.fail,
-                                };
-                              }, true)
-                            }
-                            className={`w-3.5 h-3.5 rotate-45 border transition-colors ${
-                              filled
-                                ? 'bg-emerald-400 border-emerald-200 shadow-sm'
-                                : 'bg-surface border-border hover:border-emerald-400'
-                            }`}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-rose-300 font-semibold">Провалы</span>
-                    <div className="flex items-center gap-1.5">
-                      {[1, 2, 3].map((i) => {
-                        const filled = sheet.deathSaves.fail >= i;
-                        return (
+                            disabled={!canEdit || value <= 0}
+                            onClick={() => adjustDeathSave(row.kind, -1)}
+                            className={`w-4 h-4 leading-none border border-border bg-surface text-[11px] font-bold disabled:opacity-40 ${row.btnClass}`}
+                            title={`Убрать один ${row.kind === 'success' ? 'успех' : 'провал'} без броска`}
+                          >
+                            −
+                          </button>
+                          <div className="flex items-center gap-1.5">
+                            {[1, 2, 3].map((i) => {
+                              const filled = value >= i;
+                              return (
+                                <button
+                                  key={`ds-${row.kind}-${i}`}
+                                  type="button"
+                                  disabled={!canEdit}
+                                  onClick={() => adjustDeathSave(row.kind, filled ? i - 1 - value : i - value)}
+                                  className={`w-3.5 h-3.5 rotate-45 border transition-colors ${
+                                    filled ? row.pipOn : `bg-surface border-border ${row.pipHover}`
+                                  }`}
+                                />
+                              );
+                            })}
+                          </div>
                           <button
-                            key={`ds-f-${i}`}
                             type="button"
-                            disabled={!canEdit}
-                            onClick={() =>
-                              commitMutation((s) => {
-                                const vit = ensureObj(s, 'vitality');
-                                vit.deathSaves = {
-                                  success: sheet.deathSaves.success,
-                                  fail: filled ? i - 1 : i,
-                                };
-                              }, true)
-                            }
-                            className={`w-3.5 h-3.5 rotate-45 border transition-colors ${
-                              filled
-                                ? 'bg-rose-500 border-rose-200 shadow-sm'
-                                : 'bg-surface border-border hover:border-rose-400'
-                            }`}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
+                            disabled={!canEdit || value >= 3}
+                            onClick={() => adjustDeathSave(row.kind, 1)}
+                            className={`w-4 h-4 leading-none border border-border bg-surface text-[11px] font-bold disabled:opacity-40 ${row.btnClass}`}
+                            title={`Добавить один ${row.kind === 'success' ? 'успех' : 'провал'} без броска`}
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -2397,6 +2570,66 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                 >
                   Задать порог
                 </button>
+              </div>
+            )}
+          </div>
+
+          {/* Набор характеристик: очки по правилам или наши броски 4к6 */}
+          <div className="sheet-frame overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setAbilityPanelOpen((v) => !v)}
+              className="sheet-frame__header w-full text-left"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Dices className="w-3.5 h-3.5 text-accent" />
+                <span>Набор характеристик</span>
+                <span className="text-[11px] font-normal text-muted">
+                  {sheet.abilityBuilder?.mode === 'rolled'
+                    ? 'наши броски 4к6'
+                    : 'очки по правилам'}
+                </span>
+              </span>
+              <span className="text-[11px] text-accent">
+                {abilityPanelOpen ? 'Свернуть' : 'Раскрыть'}
+              </span>
+            </button>
+            {abilityPanelOpen && (
+              <div className="p-3">
+                <AbilityScoreBuilder
+                  meta={
+                    sheet.abilityBuilder ?? {
+                      mode: 'pointbuy',
+                      budget: 27,
+                      pointBuy: {
+                        str: sheet.abilities.str.baseScore,
+                        dex: sheet.abilities.dex.baseScore,
+                        con: sheet.abilities.con.baseScore,
+                        int: sheet.abilities.int.baseScore,
+                        wis: sheet.abilities.wis.baseScore,
+                        cha: sheet.abilities.cha.baseScore,
+                      },
+                      rolled: {
+                        str: sheet.abilities.str.baseScore,
+                        dex: sheet.abilities.dex.baseScore,
+                        con: sheet.abilities.con.baseScore,
+                        int: sheet.abilities.int.baseScore,
+                        wis: sheet.abilities.wis.baseScore,
+                        cha: sheet.abilities.cha.baseScore,
+                      },
+                    }
+                  }
+                  baseScores={{
+                    str: sheet.abilities.str.baseScore,
+                    dex: sheet.abilities.dex.baseScore,
+                    con: sheet.abilities.con.baseScore,
+                    int: sheet.abilities.int.baseScore,
+                    wis: sheet.abilities.wis.baseScore,
+                    cha: sheet.abilities.cha.baseScore,
+                  }}
+                  canEdit={canEdit}
+                  onCommit={handleAbilityCommit}
+                />
               </div>
             )}
           </div>
@@ -2900,9 +3133,10 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                 )}
 
                 <div className="p-2.5 overflow-x-auto">
-                  {sheet.weapons.length === 0 ? (
+                  {sheet.weapons.length === 0 && combatSpellRows.length === 0 ? (
                     <div className="text-xs text-muted py-3 text-center">
-                      Оружие не добавлено. Нажмите «+ Добавить» для создания строки атаки.
+                      Оружие не добавлено. Нажмите «+ Добавить» для строки атаки или изучите
+                      атакующее заклинание — оно появится здесь само.
                     </div>
                   ) : (
                     <table className="w-full text-xs border-collapse">
@@ -2962,6 +3196,83 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                                   className="p-1 text-muted hover:text-rose-400"
                                 >
                                   <Trash2 className="w-3 h-3" />
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+
+                        {/* Атакующие заклинания: строки считаются сами из изученных,
+                            чтобы игрок не переписывал урон с карточки каждый ход. */}
+                        {combatSpellRows.map((row) => (
+                          <tr key={row.key} className="hover:bg-surface/50 bg-accent/[0.04]">
+                            <td className="py-1.5 px-1.5 font-semibold text-text">
+                              {row.spell ? (
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToSpellInCatalog(row.spell!.id)}
+                                  className="hover:text-accent text-left inline-flex items-center gap-1"
+                                  title="Открыть описание заклинания в справочнике"
+                                >
+                                  <span>{row.name}</span>
+                                  <ExternalLink className="w-3 h-3 text-accent shrink-0" />
+                                </button>
+                              ) : (
+                                <span>{row.name}</span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-1.5 text-center">
+                              {row.attackBonus !== null ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleD20Roll(`Атака: ${row.name}`, row.attackBonus ?? 0)}
+                                  className="px-2 py-0.5 rounded-md bg-primary/20 hover:bg-primary/30 border border-primary/40 font-mono font-bold text-primary"
+                                  title="Атака заклинанием (1к20 + бонус)"
+                                >
+                                  {formatSigned(row.attackBonus)}
+                                </button>
+                              ) : row.saveAbilityRu ? (
+                                <span
+                                  className="text-[11px] font-bold text-amber-300 whitespace-nowrap"
+                                  title="Цель совершает спасбросок"
+                                >
+                                  Сл {sheet.spellcasting.saveDc ?? '—'} · {row.saveAbilityRu}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-muted">—</span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-1.5 text-center">
+                              {row.damage ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDamageRoll(`Урон (${row.name})`, row.damage)}
+                                  className="px-2 py-0.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 font-mono font-bold text-rose-300"
+                                  title="Бросить урон заклинания"
+                                >
+                                  {row.damage}
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-muted">по описанию</span>
+                              )}
+                              {row.damageType && (
+                                <span className="block text-[11px] text-muted">
+                                  {row.damageType}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-1.5 text-[11px] text-muted">
+                              {row.notes}
+                            </td>
+                            {canEdit && (
+                              <td className="py-1.5 px-1 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setCombatFlag(row.key, false)}
+                                  className="p-1 text-muted hover:text-rose-400"
+                                  title="Убрать из боевой таблицы (вернуть — на странице заклинаний)"
+                                >
+                                  <EyeOff className="w-3 h-3" />
                                 </button>
                               </td>
                             )}
@@ -4136,6 +4447,7 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                           const sp = rec.spell;
                           const hasMat = Boolean(sp.components?.includes('М'));
                           const cfgKey = `cat-${sp.id}`;
+                          const combatFlag = sheet.spellcasting.combatFlags[cfgKey];
                           const eff = resolveEffectiveSpellCast({
                             configKey: cfgKey,
                             spellLevel: sp.level,
@@ -4179,6 +4491,32 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                                     <span className="px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[11px] font-bold">
                                       DM
                                     </span>
+                                  )}
+                                  {canEdit && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCombatFlag(cfgKey, combatFlag === false ? true : false)
+                                      }
+                                      className={`p-0.5 ${
+                                        combatFlag === false
+                                          ? 'text-rose-300/70 hover:text-rose-200'
+                                          : combatFlag === true
+                                            ? 'text-emerald-300 hover:text-emerald-200'
+                                            : 'text-muted hover:text-text'
+                                      }`}
+                                      title={
+                                        combatFlag === false
+                                          ? 'Вернуть в таблицу оружия'
+                                          : 'Показывать в таблице «Оружие и боевые заговоры»'
+                                      }
+                                    >
+                                      {combatFlag === false ? (
+                                        <EyeOff className="w-3 h-3" />
+                                      ) : (
+                                        <Eye className="w-3 h-3" />
+                                      )}
+                                    </button>
                                   )}
                                 </div>
                               </td>

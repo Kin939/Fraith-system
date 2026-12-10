@@ -3,15 +3,13 @@ import {
   Download,
   FileJson,
   Lock,
-  Monitor,
   RefreshCw,
   RotateCcw,
-  ScrollText,
   Unlock,
   Upload,
   X,
 } from 'lucide-react';
-import { LSS_ALLOWED_ORIGINS, LSS_CHARACTER_LIST_EMBED_URL, LSS_SCHEMA_V1_URL } from '../../lib/lss';
+import { LSS_SCHEMA_V1_URL } from '../../lib/lss';
 import { packLssStructures, unwrapLssJsonMutable } from '../../lib/lssSheetParser';
 import { useCampaignStore } from '../../lib/store';
 import type {
@@ -52,7 +50,6 @@ export const LssSheetEmbed: React.FC<LssSheetEmbedProps> = ({
   );
 
   const [dmAllowEdit, setDmAllowEdit] = useState(false);
-  const [viewMode, setViewMode] = useState<'native' | 'iframe'>('native');
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [jsonText, setJsonText] = useState('');
   const [importing, setImporting] = useState(false);
@@ -66,21 +63,6 @@ export const LssSheetEmbed: React.FC<LssSheetEmbedProps> = ({
       setImportModalOpen(true);
     }
   }, [externalOpenImport]);
-
-  useEffect(() => {
-    if (viewMode !== 'iframe') return;
-    const onMessage = (ev: MessageEvent) => {
-      if (!LSS_ALLOWED_ORIGINS.includes(ev.origin)) return;
-      if (ev.data && typeof ev.data === 'object') {
-        const payload = ev.data as Record<string, unknown>;
-        if (payload.jsonType === 'character' || payload.data) {
-          void onSyncJson(payload);
-        }
-      }
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [viewMode, onSyncJson]);
 
   const canEdit = !isDm || dmAllowEdit;
 
@@ -155,7 +137,6 @@ export const LssSheetEmbed: React.FC<LssSheetEmbedProps> = ({
   };
 
   const hasCharacter = Boolean(profile.characterName.trim() || profile.rawLssJson);
-  const iframeSrc = profile.lssEmbedUrl?.trim() || LSS_CHARACTER_LIST_EMBED_URL;
 
   return (
     <div className="glass-panel hud-cut overflow-hidden flex flex-col">
@@ -165,32 +146,6 @@ export const LssSheetEmbed: React.FC<LssSheetEmbedProps> = ({
           <span className="text-sm font-medium text-text">Лист персонажа</span>
           <span className="text-xs text-muted">Игрок {profile.playerId}</span>
 
-          <div className="inline-flex items-center border border-border bg-bg p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode('native')}
-              className={`h-7 px-2.5 text-xs inline-flex items-center gap-1.5 transition-colors ${
-                viewMode === 'native'
-                  ? 'bg-raised text-text font-medium'
-                  : 'text-muted hover:text-text'
-              }`}
-            >
-              <ScrollText className="w-3.5 h-3.5" strokeWidth={1.5} />
-              <span>Нативный лист</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('iframe')}
-              className={`h-7 px-2.5 text-xs inline-flex items-center gap-1.5 transition-colors ${
-                viewMode === 'iframe'
-                  ? 'bg-raised text-text font-medium'
-                  : 'text-muted hover:text-text'
-              }`}
-            >
-              <Monitor className="w-3.5 h-3.5" strokeWidth={1.5} />
-              <span>Окно LSS</span>
-            </button>
-          </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -269,30 +224,19 @@ export const LssSheetEmbed: React.FC<LssSheetEmbedProps> = ({
       </div>
 
       {/* Main Sheet Body */}
-      {viewMode === 'iframe' ? (
-        <div className="w-full bg-bg relative">
-          <iframe
-            src={iframeSrc}
-            title={`Long Story Short — Игрок ${profile.playerId}`}
-            className="w-full h-[780px] border-0 bg-bg"
-            allow="clipboard-read; clipboard-write"
-          />
-        </div>
-      ) : (
-        <LssNativeSheet
-          profile={profile}
-          journal={journal}
-          learnedSpells={learnedSpells}
-          canEdit={canEdit}
-          isDm={isDm}
-          onQuickUploadFile={handleQuickUploadFile}
-          onOpenImportModal={() => setImportModalOpen(true)}
-          onSyncJson={onSyncJson}
-          onProfileUpdated={(nextProfile) =>
-            updateCharacterProfileInStore(profile.playerId, nextProfile)
-          }
-        />
-      )}
+      <LssNativeSheet
+        profile={profile}
+        journal={journal}
+        learnedSpells={learnedSpells}
+        canEdit={canEdit}
+        isDm={isDm}
+        onQuickUploadFile={handleQuickUploadFile}
+        onOpenImportModal={() => setImportModalOpen(true)}
+        onSyncJson={onSyncJson}
+        onProfileUpdated={(nextProfile) =>
+          updateCharacterProfileInStore(profile.playerId, nextProfile)
+        }
+      />
 
       {/* Quiet Sync Footer */}
       <div className="px-4 py-2.5 bg-deep border-t border-border text-xs text-muted flex flex-wrap items-center justify-between gap-2">

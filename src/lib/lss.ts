@@ -1,8 +1,11 @@
 import type { CharacterCoins, Spell } from './types';
 
 export const LSS_ORIGIN = 'https://longstoryshort.app';
-export const LSS_ALLOWED_ORIGINS = [LSS_ORIGIN];
-export const LSS_CHARACTER_LIST_EMBED_URL = 'https://longstoryshort.app/iframe/characters/list/';
+/**
+ * Портал больше не встраивает longstoryshort в iframe: «Окно LSS» убрали,
+ * лист живёт нативно, а обмен идёт файлом .json. Константа осталась только
+ * как ориентир для ссылки на схему в модалке импорта.
+ */
 export const LSS_SCHEMA_V1_URL = 'https://longstoryshort.app/schema/v1/character.json';
 
 export interface ParsedLssCharacter {

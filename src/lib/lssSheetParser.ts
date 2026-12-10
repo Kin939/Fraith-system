@@ -199,6 +199,20 @@ export interface LssParsedResource {
   notes: string;
 }
 
+/**
+ * Набор характеристик на старте.
+ *
+ * Живёт рядом со `stats`, чтобы режим «очки / наши броски» переживал
+ * перезагрузку: переключение режима переписывает `stats.*.score`,
+ * но второй набор остаётся в листе.
+ */
+export interface LssAbilityBuilderMeta {
+  mode: 'pointbuy' | 'rolled';
+  budget: number;
+  pointBuy: Record<AbilityCode, number>;
+  rolled: Record<AbilityCode, number>;
+}
+
 export interface LssSpellCastConfig {
   mode: SpellCastMode;
   maxUses: number;
@@ -324,7 +338,12 @@ export interface LssParsedSheet {
     preparedSlugs: string[];
     manualSpells: LssManualSpellRow[];
     castConfigs: Record<string, LssSpellCastConfig>;
+    /** Ручные флаги боевой таблицы: true — показать, false — скрыть. */
+    combatFlags: Record<string, boolean>;
   };
+
+  /** Метаданные набора характеристик (null — лист их ещё не знает). */
+  abilityBuilder: LssAbilityBuilderMeta | null;
 
   textBlocks: Array<{
     key: string;
@@ -348,6 +367,28 @@ function unwrapVal(v: unknown): unknown {
     return (v as Record<string, unknown>).value;
   }
   return v;
+}
+
+/**
+ * Приводит набор характеристик из JSON к допустимому диапазону.
+ *
+ * Нужен и для `abilityBuilder`: старые листы не знают этого блока, а правки
+ * могли сохранить что угодно — 0, строку, 40.
+ */
+function normalizeAbilityScores(
+  raw: unknown,
+  fallback: Record<AbilityCode, number>,
+  min: number,
+  max: number
+): Record<AbilityCode, number> {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const out = {} as Record<AbilityCode, number>;
+  for (const code of Object.keys(ABILITY_META) as AbilityCode[]) {
+    const value = asNum(src[code]);
+    out[code] =
+      value === undefined ? fallback[code] : Math.min(max, Math.max(min, Math.round(value)));
+  }
+  return out;
 }
 
 function asNum(v: unknown): number | undefined {
@@ -687,7 +728,13 @@ export function nodesToPlainText(nodes: LssRichParagraph[]): string {
       if (n.kind === 'bullet') return (n.items ?? []).map((it) => `• ${it}`).join('\n');
       if (n.kind === 'ordered')
         return (n.items ?? []).map((it, idx) => `${idx + 1}. ${it}`).join('\n');
-      if (n.kind === 'spoiler') return `${n.title ? `${n.title}:\n` : ''}${n.text}`;
+      // Спойлер сериализуем тем же синтаксисом, что и читаем: иначе правка
+      // блока из textarea сохранит «Заголовок:\nтекст» обычным абзацем и
+      // развернёт все свёрнутые особенности в простыню.
+      if (n.kind === 'spoiler') {
+        const title = n.title || 'Подробнее';
+        return `::: ${title}\n${n.text}\n:::`;
+      }
       return n.text;
     })
     .filter(Boolean)
@@ -763,6 +810,36 @@ export function plainTextToLssDoc(text: string): Record<string, unknown> {
     const trimmed = rawLine.trim();
     if (!trimmed) {
       i += 1;
+      continue;
+    }
+
+    // Спойлер: «::: Название» … «:::» — так особенности класса сворачиваются
+    // в листе в аккуратные раскрывашки вместо простыни жирного текста.
+    const spoilerOpen = trimmed.match(/^:::\s*(.+)$/);
+    if (spoilerOpen && !/^:::\s*$/.test(trimmed)) {
+      const title = spoilerOpen[1].trim();
+      const body: Array<Record<string, unknown>> = [];
+      i += 1;
+      while (i < lines.length && !/^:::\s*$/.test(lines[i].trim())) {
+        const raw = lines[i];
+        const line = raw.trim();
+        if (line) {
+          const inline = inlineLineToProseMirrorNodes(line);
+          body.push({
+            type: 'paragraph',
+            content: inline.length > 0 ? inline : [{ type: 'text', text: line }],
+          });
+        }
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      content.push({
+        type: 'spoiler',
+        content: [
+          { type: 'spoilerSummary', content: [{ type: 'text', text: title }] },
+          ...body,
+        ],
+      });
       continue;
     }
 
@@ -1184,6 +1261,23 @@ export function parseLssSheetFromObjects(
       baseScores[code] = entry;
     }
   }
+
+  const rawBuilder = (
+    sheet.abilityBuilder && typeof sheet.abilityBuilder === 'object'
+      ? sheet.abilityBuilder
+      : null
+  ) as Record<string, unknown> | null;
+  const abilityBuilder: LssAbilityBuilderMeta | null = rawBuilder
+    ? {
+        mode: rawBuilder.mode === 'rolled' ? 'rolled' : 'pointbuy',
+        budget:
+          asNum(rawBuilder.budget) && (asNum(rawBuilder.budget) as number) > 0
+            ? Math.min(60, asNum(rawBuilder.budget) as number)
+            : 27,
+        pointBuy: normalizeAbilityScores(rawBuilder.pointBuy, baseScores, 8, 15),
+        rolled: normalizeAbilityScores(rawBuilder.rolled, baseScores, 3, 20),
+      }
+    : null;
 
   const initialVars: FormulaVars = {
     LVL: level,
@@ -1684,6 +1778,19 @@ export function parseLssSheetFromObjects(
     };
   }
 
+  // Ручные флаги боевой таблицы: у заклинания может не быть атаки в описании,
+  // но игрок знает, что бьёт им каждый ход, — тогда флаг true.
+  const rawCombatFlags = (
+    spellsInfo.combatFlags && typeof spellsInfo.combatFlags === 'object'
+      ? spellsInfo.combatFlags
+      : {}
+  ) as Record<string, unknown>;
+  const combatFlags: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(rawCombatFlags)) {
+    if (key.length > 120) continue;
+    if (typeof value === 'boolean') combatFlags[key] = value;
+  }
+
   // Manual spell rows stored inside sheet.manualSpells
   const manualSpellsRaw = Array.isArray(sheet.manualSpells) ? sheet.manualSpells : [];
   const manualSpells: LssManualSpellRow[] = [];
@@ -1883,7 +1990,9 @@ export function parseLssSheetFromObjects(
       preparedSlugs,
       manualSpells,
       castConfigs,
+      combatFlags,
     },
+    abilityBuilder,
     textBlocks,
     textByKey,
   };
