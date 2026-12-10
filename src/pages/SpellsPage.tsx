@@ -36,7 +36,8 @@ import {
   formatCharacterClassesRu,
   MAGIC_SCHOOL_LABELS_RU,
 } from '../lib/lss';
-import { useCampaignStore } from '../lib/store';
+import { SectionSkeleton } from '../components/common/SectionSkeleton';
+import { useCampaignStore, useSectionData } from '../lib/store';
 import type {
   DndsuCategoryFilters,
   DndsuFilterGroup,
@@ -105,6 +106,10 @@ export const SpellsPage: React.FC = () => {
     () => new Set(learnedRecords.map((r) => r.spellId)),
     [learnedRecords]
   );
+
+  // Свой каталог заклинания грузят сами; из портала нужны профиль смотрящего
+  // и его изученные — оба живут в срезах, которые едут по открытию вкладки.
+  const ready = useSectionData('characters', 'spells', `player:${inspectedPlayerId ?? 1}`);
 
   useEffect(() => {
     let cancelled = false;
@@ -293,6 +298,8 @@ export const SpellsPage: React.FC = () => {
   const isCurrentCategoryLoading =
     (category === 'official' && loadingOfficial) ||
     ((category === 'homebrew' || category === 'all') && loadingHomebrew && homebrewSpells.length === 0);
+
+  if (!ready) return <SectionSkeleton title="Заклинания" />;
 
   return (
     <div className="space-y-6">

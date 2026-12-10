@@ -35,11 +35,25 @@ const LOADERS: Record<string, Loader> = {
 };
 
 /**
- * Порядок предзагрузки на простое: сначала то, куда заходят каждый день,
- * потом остальное. Доска (tldraw) сюда не входит — она весит как все
- * остальные разделы вместе.
+ * Что греем на простое. Список короткий намеренно: каждый лишний чанк — это
+ * трафик, отнятый у того, что человек открывает прямо сейчас. «Персонаж» тут
+ * не нужен — он вкладка по умолчанию и грузится сразу. Доска (tldraw) сюда
+ * не входит никогда: она весит как все остальные разделы вместе.
  */
-const IDLE_ORDER = ['character', 'combat', 'chat', 'quests', 'spells'];
+const IDLE_ORDER = ['chat', 'combat'];
+
+/** Экономия трафика или совсем слабая сеть — никакой фоновой загрузки. */
+function shouldSkipPrefetch(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const connection = (
+    navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }
+  ).connection;
+  if (!connection) return false;
+  if (connection.saveData) return true;
+  return connection.effectiveType === 'slow-2g' || connection.effectiveType === '2g';
+}
 
 const started = new Set<string>();
 
@@ -64,6 +78,8 @@ type IdleWindow = Window & {
  * пользователь уже авторизован: на экране логина качать разделы незачем.
  */
 export function prefetchSectionsOnIdle(): void {
+  if (shouldSkipPrefetch()) return;
+
   const run = () => {
     let index = 0;
     const step = () => {
@@ -84,6 +100,8 @@ export function prefetchSectionsOnIdle(): void {
     }
   };
 
-  // Даём первой отрисовке и первым запросам спокойно закончиться.
-  window.setTimeout(run, 1500);
+  // Даём первой отрисовке и первым запросам спокойно закончиться: раньше
+  // фоновые чанки стартовали через полторы секунды и отнимали канал у того,
+  // что игрок открывает прямо сейчас.
+  window.setTimeout(run, 2500);
 }

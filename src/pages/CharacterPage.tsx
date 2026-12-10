@@ -5,7 +5,8 @@ import { LssSheetEmbed } from '../components/character/LssSheetEmbed';
 import { AvatarUploader } from '../components/common/AvatarUploader';
 import { PlayerSwitcher } from '../components/dm/PlayerSwitcher';
 import { useLssSync } from '../hooks/useLssSync';
-import { useCampaignStore } from '../lib/store';
+import { SectionSkeleton } from '../components/common/SectionSkeleton';
+import { useCampaignStore, useSectionData } from '../lib/store';
 import { getSlotTheme, getUserThemeSlot } from '../lib/theme';
 import type { PlayerId } from '../lib/types';
 
@@ -16,6 +17,9 @@ export const CharacterPage: React.FC = () => {
 
   const isDm = user?.role === 'dm';
   const activePlayerId: PlayerId = isDm ? dmSelectedPlayerId : (user?.playerId ?? 1);
+
+  // Лист персонажа — свой срез: он едет, только когда вкладку открыли.
+  const ready = useSectionData(`player:${activePlayerId}`);
 
   const { profile, journal, learnedSpells, syncing, refreshNow, syncLssData } =
     useLssSync(activePlayerId);
@@ -55,6 +59,8 @@ export const CharacterPage: React.FC = () => {
   const slotAccent = getSlotTheme(
     getUserThemeSlot({ role: 'player', playerId: activePlayerId })
   ).primary;
+
+  if (!ready) return <SectionSkeleton title="Персонаж" />;
 
   return (
     <div className="space-y-6">

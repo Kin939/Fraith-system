@@ -27,6 +27,7 @@ export function useLssSync(playerId: PlayerId, pollIntervalMs = 45000) {
   const mergeCharacterMetadataInStore = useCampaignStore((s) => s.mergeCharacterMetadataInStore);
   const updateLearnedSpellsInStore = useCampaignStore((s) => s.updateLearnedSpellsInStore);
   const pushToast = useCampaignStore((s) => s.pushToast);
+  const ensureSections = useCampaignStore((s) => s.ensureSections);
 
   const [syncing, setSyncing] = useState(false);
 
@@ -73,18 +74,17 @@ export function useLssSync(playerId: PlayerId, pollIntervalMs = 45000) {
     }
   }, [playerId, updateCharacterProfileInStore]);
 
-  // Initial fetch on player switch (only if not already loaded in bootstrap!) + fallback poll
+  // Лист грузит общий срез портала: один запрос, и только когда вкладку
+  // действительно открыли. Повторные вызовы бесплатны, а ручное «Обновить»
+  // остаётся за `refreshNow`.
   useEffect(() => {
-    const alreadyLoaded = Boolean(useCampaignStore.getState().charactersById[playerId]);
-    if (!alreadyLoaded) {
-      void fetchFullPlayerBundle();
-    }
+    ensureSections([`player:${playerId}`]);
     if (pollIntervalMs <= 0) return;
     const timer = window.setInterval(() => {
       void pollCachedProfile();
     }, pollIntervalMs);
     return () => window.clearInterval(timer);
-  }, [playerId, fetchFullPlayerBundle, pollCachedProfile, pollIntervalMs]);
+  }, [playerId, ensureSections, pollCachedProfile, pollIntervalMs]);
 
   const syncLssData = useCallback(
     async (

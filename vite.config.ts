@@ -145,7 +145,10 @@ function fraithCdnBootstrapPlugin(): Plugin {
     bases.push("https://gcore.jsdelivr.net/gh/" + REPO + "@" + TAG + "/");
     bases.push("https://fastly.jsdelivr.net/gh/" + REPO + "@" + TAG + "/");
   }
-  bases.push("./");
+  // Origin в список попыток не ставим: он один раз в конце (tryManifestThenOrigin
+  // → tryOrigin), иначе Cloudflare пробуется дважды и второй раз — вслепую.
+  // А рантайму (chunkRecovery) origin в списке баз нужен: это последняя
+  // надежда догрузить чанк раздела, если зеркала мертвы.
 
   // Зеркало, с которого портал уже грузился в этой сессии, пробуем первым:
   // в РФ jsDelivr обычно живее Cloudflare, а лишние секунды на мёртвом хосте
@@ -157,21 +160,30 @@ function fraithCdnBootstrapPlugin(): Plugin {
   }
 
   // Список читает рантайм (src/lib/chunkRecovery.ts): по нему он решает, с
-  // какой базы перезагрузить портал, если чанк раздела не приехал.
+  // какой базы перезагрузить портал, если чанк раздела не приехал. Origin —
+  // последним: он же и самый ненадёжный в РФ.
+  var runtimeBases = bases.slice();
+  if (runtimeBases.indexOf("./") < 0) runtimeBases.push("./");
   window.__FRAITH_ASSET_BASE__ = "./";
-  window.__FRAITH_ASSET_BASES__ = bases.slice();
+  window.__FRAITH_ASSET_BASES__ = runtimeBases;
 
+
+  // Зеркало, которое не ответило за две секунды, дальше только тянет запуск:
+  // в РФ живое зеркало отдаёт первый байт заметно раньше.
+  var MIRROR_TIMEOUT = 2000;
+  var ORIGIN_TIMEOUT = 5000;
+  var MANIFEST_TIMEOUT = 1500;
 
   function tryManifestThenOrigin() {
     var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    var t = setTimeout(function () { if (ctrl) ctrl.abort(); }, 3500);
+    var t = setTimeout(function () { if (ctrl) ctrl.abort(); }, MANIFEST_TIMEOUT);
     fetch("https://gcore.jsdelivr.net/gh/" + REPO + "@gh-pages/cdn-manifest.json?t=" + Date.now(), ctrl ? { signal: ctrl.signal } : {})
       .then(function (r) { clearTimeout(t); return r.ok ? r.json() : Promise.reject(); })
       .then(function (m) {
         // Манифест ветки может быть устаревшим (jsDelivr кэширует gh-pages часами),
         // поэтому он используется только как последний шанс — после origin.
         if (m && m.js) {
-          loadBundle("https://gcore.jsdelivr.net/gh/" + REPO + "@gh-pages/", m.js, m.css || "", 6000, tryOrigin);
+          loadBundle("https://gcore.jsdelivr.net/gh/" + REPO + "@gh-pages/", m.js, m.css || "", ORIGIN_TIMEOUT, tryOrigin);
         } else {
           tryOrigin();
         }
@@ -183,7 +195,7 @@ function fraithCdnBootstrapPlugin(): Plugin {
   }
 
   function tryOrigin() {
-    loadBundle("./", ENTRY_JS, ENTRY_CSS, 6000, function () {
+    loadBundle("./", ENTRY_JS, ENTRY_CSS, ORIGIN_TIMEOUT, function () {
       if (!window.__FRAITH_MOUNTED__) {
         setStatus(
           "Не удалось загрузить скрипты портала.<br/><br/>" +
@@ -200,7 +212,9 @@ function fraithCdnBootstrapPlugin(): Plugin {
     if (window.__FRAITH_MOUNTED__) return;
     if (idx < bases.length) {
       var b = bases[idx++];
-      loadBundle(b, ENTRY_JS, ENTRY_CSS, 4000, nextMirror);
+      // Origin — единственный, кто умеет отдавать без зеркал, ему даём больше
+      // времени: в РФ соединение с Cloudflare либо рвётся сразу, либо идёт.
+      loadBundle(b, ENTRY_JS, ENTRY_CSS, b === "./" ? ORIGIN_TIMEOUT : MIRROR_TIMEOUT, nextMirror);
     } else {
       tryManifestThenOrigin();
     }

@@ -23,7 +23,8 @@ import {
   DND_OFFICIAL_CLASS_LABELS_RU,
   normalizeDndClass,
 } from '../lib/lss';
-import { useCampaignStore } from '../lib/store';
+import { SectionSkeleton } from '../components/common/SectionSkeleton';
+import { useCampaignStore, useSectionData } from '../lib/store';
 import type { CharacterProfile, PlayerId } from '../lib/types';
 
 type DmSection = 'accounts' | 'quests' | 'bestiary' | 'spells' | 'talents' | 'roster' | 'themes';
@@ -36,6 +37,14 @@ export const DmPage: React.FC = () => {
   const setActiveTab = useCampaignStore((s) => s.setActiveTab);
   const pushToast = useCampaignStore((s) => s.pushToast);
 
+  // Панель держим только на героях: остальные срезы нужны её же правкам,
+  // поэтому просим их сразу, но открытие панели из-за них не тормозим.
+  const ready = useSectionData('characters');
+  const ensureSections = useCampaignStore((s) => s.ensureSections);
+  useEffect(() => {
+    ensureSections(['quests', 'bestiary', 'spells', 'talents', 'npcs']);
+  }, [ensureSections]);
+
   const [section, setSection] = useState<DmSection>('accounts');
 
   if (user?.role !== 'dm') {
@@ -45,6 +54,8 @@ export const DmPage: React.FC = () => {
       </div>
     );
   }
+
+  if (!ready) return <SectionSkeleton title="Панель мастера" />;
 
   const sections: Array<{ id: DmSection; label: string; icon: React.ReactNode }> = [
     { id: 'accounts', label: 'Пароли и доступы', icon: <KeyRound className="w-4 h-4" strokeWidth={1.5} /> },
