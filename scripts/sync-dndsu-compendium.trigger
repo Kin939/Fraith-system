@@ -1,1 +1,1 @@
-feats,races,backgrounds,artifacts
+feats,races,backgrounds
