@@ -824,6 +824,15 @@ async function syncFeats() {
     readIndex(`${BASE}/feats/`, featMatcher, 'feats'),
     readIndex(`${BASE}/homebrew/feats/`, featMatcher, 'homebrew-feats'),
   ]);
+  REPORT.featHeads = [...(await (async () => {
+    try {
+      return await (await fetch(`${BASE}/feats/`)).text();
+    } catch {
+      return '';
+    }
+  })()).matchAll(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi)]
+    .map((hit) => collapse(stripTags(hit[1])))
+    .slice(0, 40);
   if (official.length === 0 && homebrew.length === 0) {
     // Индекс не разобрался: кладём сырую разметку рядом с данными, чтобы
     // увидеть, чем отличаются ссылки раздела черт (отчёт в лог CI не попадает).
