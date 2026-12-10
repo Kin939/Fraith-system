@@ -118,6 +118,56 @@ check(
 check('в шапке есть переход к конструктору', sheet.includes('onOpenBuilder'));
 check('модалка шапки показывает поля только для чтения', /Из раздела «Класс и происхождение»/.test(sheet));
 
+// ------------------------------------------------- владения и настройка плашки
+
+console.log('\nВладения без отдельной панели, настройка на плашке');
+
+check(
+  'панель «Владения и языки» удалена',
+  !existsSync(path.join(root, 'src/components/character/OriginChoicesPanel.tsx')) &&
+    !existsSync(path.join(root, 'src/lib/originChoices.ts'))
+);
+check(
+  'в конструкторе нет ссылок на старую панель',
+  !builder.includes('OriginChoicesPanel') && !builder.includes('originChoices.ts')
+);
+check(
+  'навыки класса стоят в блоке владений первого класса',
+  /index === 0 && originModel\.classSkills/.test(builder)
+);
+check(
+  'выборы расы и предыстории живут в их карточках',
+  builder.includes('Выборы расы') && builder.includes('Выборы предыстории')
+);
+const choiceChips = read('src/components/character/ChoiceChips.tsx');
+check('есть общий компонент выбора', choiceChips.includes('export const ChoiceChips'));
+const originProfs = read('src/lib/originProfs.ts');
+check(
+  'размер, черта и выборочная особенность расы разбираются',
+  originProfs.includes("kind: 'size'") &&
+    originProfs.includes("kind: 'feat'") &&
+    originProfs.includes("kind: 'feature'")
+);
+check(
+  'у предыстории есть навыки, инструменты и языки',
+  originProfs.includes("label: 'Владения навыками'") &&
+    originProfs.includes("label: 'Владения инструментами'") &&
+    originProfs.includes("label: 'Владения языками'")
+);
+check(
+  'выбор пишется в лист сразу (skills.isProf)',
+  originProfs.includes("ensureObj(sheet, 'skills')") && originProfs.includes('isProf = 1')
+);
+check(
+  'есть настройка характеристики с владениями навыками',
+  existsSync(path.join(root, 'src/components/character/AbilitySettingsModal.tsx')) &&
+    sheet.includes('AbilitySettingsModal')
+);
+check(
+  'шестерёнка на плашке открывает настройку',
+  /onClick=\{\(\) => setAbilitySettings\(code\)\}/.test(sheet)
+);
+
 // ------------------------------------------------------------------ квесты
 
 console.log('\nКвесты без плитки «Броски»');

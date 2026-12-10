@@ -30,6 +30,7 @@ import { resolveImageUrl } from '../../lib/artwork';
 import { glyphToHudAssetKey } from '../../lib/hudIcons';
 import { HudIcon } from '../common/HudIcon';
 import { ModalPortal } from '../common/ModalPortal';
+import { AbilitySettingsModal } from './AbilitySettingsModal';
 import { FeatPickerModal } from './FeatPickerModal';
 import { appendFeatToRawLss, featsFromRawLss, type FeatEntry } from '../../lib/feats';
 import {
@@ -357,6 +358,8 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
   const [customFormula, setCustomFormula] = useState('');
   const [editUnlocked, setEditUnlocked] = useState(false);
   const [heroModalOpen, setHeroModalOpen] = useState(false);
+  /** Какая характеристика открыта в настройках (шестерёнка на плашке). */
+  const [abilitySettings, setAbilitySettings] = useState<AbilityCode | null>(null);
   const [conditionsOpen, setConditionsOpen] = useState(false);
   const [hpDeltaInput, setHpDeltaInput] = useState('');
   const [dragOver, setDragOver] = useState(false);
@@ -1723,9 +1726,9 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
           {canEdit && (
             <button
               type="button"
-              onClick={() => setEditUnlocked((v) => !v)}
+              onClick={() => setAbilitySettings(code)}
               className="text-muted hover:text-primary transition-colors"
-              title="Изменить значение характеристики"
+              title="Настройка характеристики: значение, спасбросок и владение навыками"
             >
               <Settings2 className="w-3.5 h-3.5" />
             </button>
@@ -5525,6 +5528,57 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
           </form>
         </ModalPortal>
       )}
+
+      {/* Настройка характеристики: значение, спасбросок и владения навыками */}
+      {abilitySettings && canEdit ? (
+        <AbilitySettingsModal
+          abilityLabel={sheet.abilities[abilitySettings].fullRu}
+          baseScore={sheet.abilities[abilitySettings].baseScore}
+          score={sheet.abilities[abilitySettings].score}
+          mod={sheet.abilities[abilitySettings].mod}
+          saveProf={sheet.abilities[abilitySettings].saveProf}
+          saveBonus={sheet.abilities[abilitySettings].saveBonus}
+          skills={sheet.skills
+            .filter((skill) => skill.stat === abilitySettings)
+            .map((skill) => ({
+              key: skill.key,
+              labelRu: skill.labelRu,
+              profLevel: skill.profLevel,
+              total: skill.total,
+            }))}
+          canEdit={canEdit}
+          editScores={editUnlocked}
+          onToggleEditScores={() => setEditUnlocked((value) => !value)}
+          onScoreChange={(next) =>
+            commitMutation((s) => {
+              const st = ensureObj(s, 'stats');
+              const cur = ensureObj(st, abilitySettings);
+              cur.name = abilitySettings;
+              cur.score = Math.min(30, Math.max(1, next));
+            })
+          }
+          onToggleSave={() =>
+            commitMutation((s) => {
+              const sv = ensureObj(s, 'saves');
+              const cur = ensureObj(sv, abilitySettings);
+              cur.name = abilitySettings;
+              cur.isProf = !sheet.abilities[abilitySettings].saveProf;
+            }, true)
+          }
+          onCycleSkill={(key) => {
+            const skill = sheet.skills.find((entry) => entry.key === key);
+            if (!skill) return;
+            commitMutation((s) => {
+              const skObj = ensureObj(s, 'skills');
+              const cur = ensureObj(skObj, key);
+              cur.name = key;
+              cur.baseStat = skill.stat;
+              cur.isProf = ((skill.profLevel + 1) % 3) as 0 | 1 | 2;
+            }, true);
+          }}
+          onClose={() => setAbilitySettings(null)}
+        />
+      ) : null}
 
       {/* Hero Identity Modal (No XP input for players — XP is Master-only!) */}
       {heroModalOpen && canEdit && (
