@@ -2620,7 +2620,7 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
             >
               <span className="inline-flex items-center gap-1.5">
                 <Dices className="w-3.5 h-3.5 text-accent" />
-                <span>Набор характеристик</span>
+                <span>Набор характеристик (натуральные)</span>
                 <span className="text-[11px] font-normal text-muted">
                   {sheet.abilityBuilder?.mode === 'rolled'
                     ? 'наши броски 4к6'
@@ -2665,6 +2665,14 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                     cha: sheet.abilities.cha.baseScore,
                   }}
                   canEdit={canEdit}
+                  currentScores={{
+                    str: sheet.abilities.str.score,
+                    dex: sheet.abilities.dex.score,
+                    con: sheet.abilities.con.score,
+                    int: sheet.abilities.int.score,
+                    wis: sheet.abilities.wis.score,
+                    cha: sheet.abilities.cha.score,
+                  }}
                   onCommit={handleAbilityCommit}
                 />
               </div>
