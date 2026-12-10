@@ -38,6 +38,7 @@ jobs:
           node scripts/perf-render.mjs --tv
           node scripts/test-possession.mjs
           node scripts/test-tv-eyes.mjs
+          node scripts/test-entity-sketch.mjs
 
       - name: Verify Wrangler bundle & build
         run: npx wrangler deploy --dry-run

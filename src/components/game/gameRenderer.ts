@@ -86,6 +86,7 @@ import {
   radioTransmissionMs,
   type MorseTone,
 } from '../../lib/morse';
+import { drawEntitySketch } from './entitySketch';
 import { drawTelevision } from './tvView';
 import {
   boltTree,
@@ -4286,9 +4287,12 @@ export class GameRenderer {
   }
 
   /**
-   * Сущность — красный сгусток: круг в центре, вокруг него вращаются
-   * треугольники, внутри горит глаз. Она висит в пустоте, поэтому рисуется
-   * поверх маски обзора: свет от неё виден раньше, чем стены.
+   * Сущность над мостом: штриховой кокон из шипов и царапин, внутри которого
+   * горит глаз. Рисунок печётся в офскрин-канвасы (`entitySketch.ts`), живым
+   * остаётся только зрачок: он ведёт к цели выстрела и пульсирует на речи.
+   *
+   * Висит она в пустоте, поэтому рисуется поверх маски обзора: свет от неё
+   * виден раньше, чем стены.
    */
   private drawEntity(time: number, nowMs: number): void {
     if (!this.entityVisible()) return;
@@ -4302,70 +4306,15 @@ export class GameRenderer {
     }
 
     const speaking = Boolean(this.entity?.message);
-    // Тряска: сущность и сама мелко дрожит, а когда говорит — сильнее.
+    // Тряска: сущность и сама мелко дрожит, а когда говорит — сильнее. Дрожь
+    // короткая, чтобы штрихи «кипели» вокруг своей оси, а не улетали с места.
     const tremor = speaking ? 1 : 0.4;
     const jitterX = Math.sin(nowMs / 31) * cell * 0.012 * tremor + Math.sin(nowMs / 7.3) * cell * 0.004;
     const jitterY = Math.cos(nowMs / 27) * cell * 0.014 * tremor + Math.cos(nowMs / 9.1) * cell * 0.004;
     const px = cx + jitterX;
     const py = cy + jitterY;
 
-    ctx.save();
-
-    // Ореол: красный свет, который она разливает вокруг.
-    ctx.globalCompositeOperation = 'lighter';
-    const halo = ctx.createRadialGradient(px, py, 0, px, py, cell * 1.7);
-    const beat = 0.5 + 0.5 * Math.sin(time * 2.4);
-    halo.addColorStop(0, `rgba(255, 60, 60, ${0.22 + 0.1 * beat})`);
-    halo.addColorStop(0.35, `rgba(190, 30, 40, ${0.1 + 0.05 * beat})`);
-    halo.addColorStop(1, 'rgba(120, 10, 16, 0)');
-    ctx.fillStyle = halo;
-    ctx.fillRect(px - cell * 1.7, py - cell * 1.7, cell * 3.4, cell * 3.4);
-    ctx.globalCompositeOperation = 'source-over';
-
-    // Треугольники: вращаются вокруг ядра, каждый со своей фазой и размером.
-    const count = 15;
-    for (let index = 0; index < count; index += 1) {
-      const phase = index * 2.399 + time * (0.5 + (index % 3) * 0.13);
-      const radius = cell * (0.52 + 0.16 * Math.sin(time * 1.7 + index * 1.1));
-      const angle = phase;
-      const tx = px + Math.cos(angle) * radius;
-      const ty = py + Math.sin(angle) * radius;
-      const size = cell * (0.1 + 0.05 * Math.abs(Math.sin(index * 2.1 + time * 1.3)));
-      const spin = angle + Math.PI / 2 + Math.sin(time * 2 + index) * 0.35;
-      const alpha = 0.35 + 0.45 * Math.abs(Math.sin(time * 1.9 + index * 0.7));
-
-      ctx.save();
-      ctx.translate(tx, ty);
-      ctx.rotate(spin);
-      ctx.fillStyle = `rgba(255, ${44 + (index % 4) * 16}, ${52 + (index % 3) * 10}, ${alpha})`;
-      ctx.beginPath();
-      ctx.moveTo(0, -size);
-      ctx.lineTo(size * 0.72, size * 0.62);
-      ctx.lineTo(-size * 0.72, size * 0.62);
-      ctx.closePath();
-      ctx.fill();
-      // Внутренняя тёмная прожилка: треугольник читается как осколок, а не как флажок.
-      ctx.strokeStyle = `rgba(90, 6, 12, ${alpha * 0.7})`;
-      ctx.lineWidth = Math.max(0.6, cell * 0.008);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Ядро: круг, налитый кровью.
-    const coreR = cell * 0.44;
-    const core = ctx.createRadialGradient(px - coreR * 0.3, py - coreR * 0.3, 0, px, py, coreR);
-    core.addColorStop(0, 'rgba(255, 128, 118, 0.95)');
-    core.addColorStop(0.45, 'rgba(190, 26, 34, 0.92)');
-    core.addColorStop(1, 'rgba(64, 4, 10, 0.96)');
-    ctx.fillStyle = core;
-    ctx.beginPath();
-    ctx.arc(px, py, coreR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 150, 140, 0.35)';
-    ctx.lineWidth = Math.max(0.8, cell * 0.012);
-    ctx.stroke();
-
-    // Глаз: куда он смотрит — туда и придёт луч.
+    // Куда смотрит глаз: на цель выстрела, иначе прямо.
     const target = this.entity?.shot?.at ?? null;
     let lookX = 0;
     let lookY = 0;
@@ -4376,32 +4325,63 @@ export class GameRenderer {
       lookX = dx / len;
       lookY = dy / len;
     }
-    const eyeR = cell * 0.14;
-    const eyeX = px + lookX * coreR * 0.36;
-    const eyeY = py + lookY * coreR * 0.36;
-    const blink = Math.abs(Math.sin(time * 0.9)) > 0.985 ? 0.15 : 1;
 
-    ctx.fillStyle = `rgba(10, 0, 2, 0.9)`;
-    ctx.beginPath();
-    ctx.ellipse(eyeX, eyeY, eyeR * 1.7, eyeR * blink, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = `rgba(255, 236, 230, ${0.9 * blink})`;
-    ctx.beginPath();
-    ctx.ellipse(eyeX, eyeY, eyeR * 0.95, eyeR * 0.72 * blink, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(190, 10, 20, 0.95)';
-    ctx.beginPath();
-    ctx.arc(eyeX + lookX * eyeR * 0.25, eyeY + lookY * eyeR * 0.25, eyeR * 0.34 * blink, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.save();
+
+    // Ореол: красный свет, который она разливает вокруг. Он остаётся гладким —
+    // свечение не рисуют штрихами.
+    ctx.globalCompositeOperation = 'lighter';
+    const halo = ctx.createRadialGradient(px, py, 0, px, py, cell * 1.9);
+    const beat = 0.5 + 0.5 * Math.sin(time * 2.4);
+    halo.addColorStop(0, `rgba(255, 60, 60, ${0.2 + 0.09 * beat})`);
+    halo.addColorStop(0.35, `rgba(190, 30, 40, ${0.09 + 0.045 * beat})`);
+    halo.addColorStop(1, 'rgba(120, 10, 16, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(px - cell * 1.9, py - cell * 1.9, cell * 3.8, cell * 3.8);
+    ctx.globalCompositeOperation = 'source-over';
+
+    // Моргание: раз в две с половиной секунды веко схлопывается на ~60 мс.
+    // `blinkOpen` — 1 глаз открыт, 0 закрыт; закрытие приходится на 0.97 цикла.
+    const blinkCycle = (time * 0.4) % 1;
+    const blinkOpen = blinkCycle > 0.94 ? Math.min(1, Math.abs(blinkCycle - 0.97) / 0.03) : 1;
+
+    // Выстрел: глаз в это время раскрыт и горит ярче, а из него уже тянется луч.
+    const shot = this.entity?.shot;
+    const since = shot ? this.serverNow() - shot.shotAt : Infinity;
+    const shotLive = Boolean(shot) && since >= 0 && since < GAME_ENTITY_BEAM_MS + GAME_ENTITY_WAVE_MS;
+
+    const eye = drawEntitySketch({
+      ctx,
+      cx: px,
+      cy: py,
+      cell,
+      dpr: this.dpr,
+      time,
+      speaking: speaking ? 1 : 0,
+      charge: shotLive ? 1 : 0,
+      look: target ? { x: lookX, y: lookY } : null,
+      blink: shotLive ? 1 : blinkOpen,
+    });
+
+    // Накал в глазу: аддитивное свечение поверх штрихов, чтобы зрачок горел,
+    // а веко оставалось рисунком.
+    ctx.globalCompositeOperation = 'lighter';
+    const glowR = eye.rx * 1.5;
+    const glow = ctx.createRadialGradient(eye.x, eye.y, 0, eye.x, eye.y, glowR);
+    const burn = 0.5 + 0.5 * Math.sin(time * (speaking ? 6.5 : 2.2));
+    glow.addColorStop(0, `rgba(255, 96, 78, ${0.16 + 0.12 * burn})`);
+    glow.addColorStop(0.5, `rgba(190, 24, 30, ${0.06 + 0.05 * burn})`);
+    glow.addColorStop(1, 'rgba(120, 8, 16, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(eye.x - glowR, eye.y - glowR, glowR * 2, glowR * 2);
+    ctx.globalCompositeOperation = 'source-over';
 
     // Луч: от глаза к кубику. Он не вспыхивает целиком — кончик ползёт от
     // глаза к цели, и только потом в кубике вспыхивает свет.
-    const shot = this.entity?.shot;
-    const since = shot ? this.serverNow() - shot.shotAt : Infinity;
     if (shot && since >= 0 && since < GAME_ENTITY_BEAM_MS + GAME_ENTITY_WAVE_MS + LASER_AFTERGLOW_MS) {
       const tx = this.screenX(shot.at.x);
       const ty = this.screenY(shot.at.y);
-      this.drawKillBeam(eyeX, eyeY, tx, ty, since, cell);
+      this.drawKillBeam(eye.x, eye.y, tx, ty, since, cell);
     }
 
     ctx.restore();
