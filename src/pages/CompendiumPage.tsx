@@ -509,39 +509,39 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
         </div>
       ) : (
         <div className="space-y-3">
-        <div className="grid gap-3 lg:grid-cols-2">
-          {pageItems.map((entry) => (
-            <CompendiumCard
-              key={entry.key}
-              entry={entry}
-              kind={kind}
-              isDm={Boolean(isDm)}
-              expanded={expandedKey === entry.key}
-              busy={busyKey === entry.key}
-              selectedBy={selectionsByKey.get(entry.key) ?? []}
-              onToggleExpand={() =>
-                setExpandedKey((prev) => (prev === entry.key ? null : entry.key))
-              }
-              onToggleObtained={() => void handleToggleObtained(entry)}
-              onEdit={() => {
-                const custom = response.custom.find(
-                  (row) => row.kind === kind && `custom:${row.id}` === entry.key
-                );
-                if (!custom) return;
-                setEditing(custom);
-                setEditorOpen(true);
-              }}
-              onDelete={() => void handleDelete(entry)}
-            />
-          ))}
-        </div>
-        <Pagination
-          page={currentPage}
-          pageCount={pageCount}
-          onChange={setPage}
-          total={visible.length}
-          pageSize={PAGE_SIZE}
-        />
+          <div className="grid gap-3 lg:grid-cols-2">
+            {pageItems.map((entry) => (
+              <CompendiumCard
+                key={entry.key}
+                entry={entry}
+                kind={kind}
+                isDm={Boolean(isDm)}
+                expanded={expandedKey === entry.key}
+                busy={busyKey === entry.key}
+                selectedBy={selectionsByKey.get(entry.key) ?? []}
+                onToggleExpand={() =>
+                  setExpandedKey((prev) => (prev === entry.key ? null : entry.key))
+                }
+                onToggleObtained={() => void handleToggleObtained(entry)}
+                onEdit={() => {
+                  const custom = response.custom.find(
+                    (row) => row.kind === kind && `custom:${row.id}` === entry.key
+                  );
+                  if (!custom) return;
+                  setEditing(custom);
+                  setEditorOpen(true);
+                }}
+                onDelete={() => void handleDelete(entry)}
+              />
+            ))}
+          </div>
+          <Pagination
+            page={currentPage}
+            pageCount={pageCount}
+            onChange={setPage}
+            total={visible.length}
+            pageSize={PAGE_SIZE}
+          />
         </div>
       )}
 

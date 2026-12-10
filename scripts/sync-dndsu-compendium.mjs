@@ -731,6 +731,12 @@ async function readIndex(url, matcher, label) {
       anchorsWithId: generic,
       links: links.length,
       firstLinks: links.slice(0, 3).map((link) => ({ url: link.url, text: link.indexText })),
+      // Диагностика пустого индекса: что вообще есть в разметке по теме.
+      hrefSample: Array.from(
+        new Set(
+          (html.match(/href=["'][^"']*(?:feat|race|background)[^"']*["']/gi) ?? []).slice(0, 12)
+        )
+      ),
       scripts: Array.from(html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi))
         .map((match) => match[1])
         .slice(0, 12),

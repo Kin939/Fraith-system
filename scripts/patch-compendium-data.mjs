@@ -211,6 +211,10 @@ async function patchRaces() {
   // Ядро PHB — всегда PH14: краулер иногда цепляет чужую книгу на странице
   // базовой расы, и «Гном» уезжал в Princes of the Apocalypse.
   out = out.map((entry) => (core.has(entry.key) ? { ...entry, source: 'PH14' } : entry));
+  // «Своё происхождение» пришло из Tasha's Cauldron of Everything.
+  out = out.map((entry) =>
+    entry.key === 'custom-lineage' ? { ...entry, source: 'TCE' } : entry
+  );
   await save('races.json', dedupeName(out));
   console.log(`✓ races.json: ${rows.length} → ${out.length}`);
 }
