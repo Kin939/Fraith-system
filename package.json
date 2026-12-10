@@ -28,7 +28,8 @@
     "test:vision": "node scripts/test-vision.mjs",
     "test:entity-beam": "node scripts/test-entity-beam.mjs",
     "test:dm-panel": "node scripts/test-dm-panel.mjs",
-    "perf:render:effect": "node scripts/perf-render.mjs --effect"
+    "perf:render:effect": "node scripts/perf-render.mjs --effect",
+    "test:sheet": "node scripts/test-sheet-combat.mjs"
   },
   "dependencies": {
     "@fontsource/caveat": "^5.3.0",

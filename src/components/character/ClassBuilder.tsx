@@ -26,7 +26,7 @@ import {
   type CharacterBuild,
 } from '../../lib/characterBuild';
 import {
-  fetchCharacterBuild,
+  fetchCharacterBuildCached,
   saveCharacterBuild,
 } from '../../lib/characterBuildApi';
 import {
@@ -156,37 +156,53 @@ function summaryChips(
   return chips;
 }
 
+/**
+ * Особенности → текст блока «Классовые и расовые черты».
+ *
+ * Каждая особенность уходит в свой спойлер: в листе это свёрнутая раскрывашка
+ * с названием, а не простыня жирного текста. Классов может быть несколько —
+ * каждый со своим заголовком, подклассом (покровителем у колдуна) и
+ * хомбрюшными особенностями из компендиума.
+ */
 function featuresToSheetText(
   groups: FeatureGroup[],
   choices: Record<string, string[]>,
   compendium: ClassCompendium | null,
   primaryKey: string | null
 ): string {
-  const lines: string[] = [];
+  const blocks: string[] = [];
   for (const group of groups) {
-    lines.push(`# ${group.cls.name}${group.cls.nameEn ? ` (${group.cls.nameEn})` : ''}, ${clampLevel(group.level)} ур.`);
-    if (group.subclass) lines.push(`## Подкласс: ${group.subclass.name}`);
-    let currentLevel = -1;
+    const classTitle = `${group.cls.name}${group.cls.nameEn ? ` (${group.cls.nameEn})` : ''}, ${clampLevel(group.level)} ур.`;
+    blocks.push(`# ${classTitle}`);
+    if (group.subclass) {
+      const subTitle = `${group.subclass.name}${group.subclass.nameEn ? ` (${group.subclass.nameEn})` : ''}`;
+      blocks.push(`## Подкласс: ${subTitle}`);
+    }
     for (const feature of group.features) {
-      if (feature.level !== currentLevel) {
-        currentLevel = feature.level;
-        lines.push(`## ${currentLevel} уровень`);
-      }
-      lines.push(
-        `**${feature.name}**${feature.optional ? ' (опционально)' : ''} — ${feature.text}`
-      );
+      const titleParts = [feature.name, `${feature.level} ур.`];
+      if (feature.source === 'subclass') titleParts.push('подкласс');
+      if (feature.optional) titleParts.push('опционально');
+      const body: string[] = [];
+      if (feature.text) body.push(feature.text.trim());
       if (feature.choice) {
         const picked = choices[optionKeyFor(group.classKey, primaryKey, feature)] ?? [];
         const names = picked
-          .map((key) => poolOptions(compendium, feature.choice?.pool).find((o) => o.key === key)?.name)
+          .map(
+            (key) =>
+              poolOptions(compendium, feature.choice?.pool).find((o) => o.key === key)?.name
+          )
           .filter((value): value is string => Boolean(value));
         if (names.length > 0) {
-          lines.push(`> ${feature.choice.label}: ${names.join(', ')}`);
+          body.push(`Взято: ${names.join(', ')}`);
         }
       }
+      blocks.push(`::: ${titleParts.join(' · ')}`);
+      blocks.push(body.join('\n\n'));
+      blocks.push(':::');
+      blocks.push('');
     }
   }
-  return lines.join('\n');
+  return blocks.join('\n').trim();
 }
 
 export const ClassBuilder: React.FC<ClassBuilderProps> = ({
@@ -218,7 +234,7 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
         apiFetch<CompendiumResponse>('/api/compendium').catch(
           (): CompendiumResponse => ({ custom: [], obtained: [] })
         ),
-        fetchCharacterBuild(playerId),
+        fetchCharacterBuildCached(playerId),
       ]);
       setCompendium(classData);
       const raceCustom = server.custom.filter((row) => row.kind === 'race');
