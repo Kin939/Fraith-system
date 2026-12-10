@@ -31,7 +31,8 @@
     "perf:render:effect": "node scripts/perf-render.mjs --effect",
     "test:sheet": "node scripts/test-sheet-combat.mjs",
     "test:feats": "node scripts/test-feats.mjs",
-    "test:ability": "node scripts/test-ability-increases.mjs"
+    "test:ability": "node scripts/test-ability-increases.mjs",
+    "test:layer": "node scripts/test-interface-layer.mjs"
   },
   "dependencies": {
     "@fontsource/caveat": "^5.3.0",

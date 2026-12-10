@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Crown, Star } from 'lucide-react';
 import { TileSizeControl } from '../components/common/TileSizeControl';
 import { QuestDetail } from '../components/quests/QuestDetail';
-import { QuestDiceTile } from '../components/quests/QuestDiceTile';
 import { QuestTile } from '../components/quests/QuestTile';
 import { patchQuestTile } from '../lib/api';
 import { SectionSkeleton } from '../components/common/SectionSkeleton';
@@ -154,18 +153,13 @@ export const QuestsPage: React.FC = () => {
           )}
         </div>
 
-        <div className="lg:col-span-8 xl:col-span-6 lg:sticky lg:top-6">
+        <div className="lg:col-span-8 xl:col-span-9 lg:sticky lg:top-6">
           <QuestDetail
             quest={selectedQuest}
             isDm={Boolean(isDm)}
             onEditQuest={() => setActiveTab('dm')}
             onToggleImportant={isDm ? (q) => void handleToggleImportant(q) : undefined}
           />
-        </div>
-
-        {/* Броски — правая колонка, в палитре выбранного квеста */}
-        <div className="lg:col-span-12 xl:col-span-3 lg:sticky lg:top-6">
-          <QuestDiceTile quest={selectedQuest} />
         </div>
       </div>
     </div>
