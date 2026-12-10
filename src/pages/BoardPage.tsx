@@ -25,6 +25,7 @@ import { CommentPanel } from '../components/board/CommentPanel';
 import { TemplatePanel } from '../components/board/TemplatePanel';
 import { VotePanel } from '../components/board/VotePanel';
 import { addMindMapChild, type BuiltinTemplate } from '../components/board/boardTemplates';
+import { readBoardTheme, writeBoardTheme, type BoardThemeId } from '../lib/boardTheme';
 
 type BoardTool = 'comment' | 'vote' | null;
 
@@ -47,6 +48,7 @@ export const BoardPage: React.FC = () => {
   const [tool, setTool] = useState<BoardTool>(null);
   const [panel, setPanel] = useState<BoardSidePanelId>(null);
   const [compact, setCompact] = useState(false);
+  const [boardTheme, setBoardTheme] = useState<BoardThemeId>(() => readBoardTheme());
   const [listOpen, setListOpen] = useState(true);
   const [edgeHover, setEdgeHover] = useState(false);
   const [templates, setTemplates] = useState<BoardTemplateRecord[]>([]);
@@ -324,6 +326,11 @@ export const BoardPage: React.FC = () => {
           compact={compact}
           onToggleCompact={() => setCompact((prev) => !prev)}
           canDeletePage={isDm || Boolean(activeBoard?.canEdit)}
+          theme={boardTheme}
+          onThemeChange={(next) => {
+            setBoardTheme(next);
+            writeBoardTheme(next);
+          }}
         />
       </div>
 
@@ -336,6 +343,7 @@ export const BoardPage: React.FC = () => {
             background={activeBoard.background}
             bgColor={activeBoard.bgColor ?? ''}
             gridSize={activeBoard.gridSize}
+            themeId={boardTheme}
             fontPreset={activeBoard.fontPreset ?? 'classic'}
             socket={socket}
             user={user}
