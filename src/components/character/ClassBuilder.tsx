@@ -49,7 +49,7 @@ import {
 } from '../../lib/compendium';
 import { AbilityList, type AbilityItem } from '../compendium/AbilityList';
 import { AbilityIncreasePanel } from './AbilityIncreasePanel';
-import { OriginChoicesPanel } from './OriginChoicesPanel';
+import { ChoiceChips } from './ChoiceChips';
 import { featIncreases, raceIncreases, backgroundIncreases, classIncreases } from '../../lib/abilityIncreases';
 import { useCampaignStore } from '../../lib/store';
 import type { PlayerId } from '../../lib/types';
@@ -57,7 +57,6 @@ import {
   ensureObj,
   mutateLssRawJson,
   parseFullLssSheet,
-  SKILL_META,
   ABILITY_META,
   plainTextToLssDoc,
   setLssField,
@@ -66,12 +65,14 @@ import {
 } from '../../lib/lssSheetParser';
 import { loadStaticFeats, featsFromRawLss, type FeatEntry } from '../../lib/feats';
 import {
-  applyOriginSelections,
-  backgroundFixedSkills,
-  buildOriginChoices,
-  readOriginSelections,
-  type OriginSelections,
-} from '../../lib/originChoices';
+  applyOriginChoices,
+  buildOriginModel,
+  defaultSelections,
+  raceFixedSize,
+  readChoices,
+  type ChoiceSelections,
+} from '../../lib/originProfs';
+import { appendFeatToRawLss } from '../../lib/feats';
 import {
   applyIncreasesToSheet,
   autoFillSelections,
@@ -466,17 +467,18 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
     [canEdit, increases, onWriteToSheet, pushToast, rawLssJson]
   );
 
-  // ------------------------------------------------------- владения и языки
+  // ------------------------------------------- владения: класс, раса, предыстория
 
-  const originChoices = useMemo(
+  const originModel = useMemo(
     () =>
-      buildOriginChoices(
+      buildOriginModel(
         primaryClass
           ? {
               key: primaryClass.key,
               name: primaryClass.name,
+              armor: primaryClass.armor,
+              weapons: primaryClass.weapons,
               skills: primaryClass.skills,
-              tools: primaryClass.tools,
             }
           : null,
         background
@@ -487,29 +489,24 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
               details: background.details,
             }
           : null,
-        race ? { key: race.key, name: race.name, traits: race.traits } : null
+        race
+          ? { key: race.key, name: race.name, traits: race.traits, details: race.details }
+          : null
       ),
     [background, primaryClass, race]
   );
 
-  const originSelections = useMemo(() => readOriginSelections(sheetRaw), [sheetRaw]);
+  const originSelections = useMemo(() => readChoices(sheetRaw), [sheetRaw]);
+  const featNames = useMemo(() => feats.map((feat) => feat.name), [feats]);
 
-  const fixedSkillLabels = useMemo(() => {
-    const keys = backgroundFixedSkills(
-      background
-        ? { traits: background.traits, details: background.details }
-        : null
-    );
-    return keys.map((key) => ({
-      key,
-      label:
-        SKILL_META.find((skill) => skill.key === key)?.labelRu ??
-        key,
-    }));
-  }, [background]);
-
-  const writeOrigin = useCallback(
-    async (next: OriginSelections, toast?: { title: string; message: string }) => {
+  /**
+   * Записывает выборы в лист: навыки — во флаги `skills.*.isProf` (точка под
+   * характеристикой), доспехи и оружие — в `prof.*`, инструменты и языки — в
+   * блок владений, размер — в `info.size`, выборочная особенность — в черты.
+   * Разовая расовая черта добавляется настоящей записью в блок «Черты».
+   */
+  const writeOriginChoices = useCallback(
+    async (next: ChoiceSelections) => {
       if (!canEdit) return;
       if (!rawLssJson) {
         pushToast({
@@ -520,16 +517,20 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
         return;
       }
       try {
-        const json = mutateLssRawJson(rawLssJson, (sheet) => {
-          applyOriginSelections(sheet, originChoices, next, {
-            cls: primaryClass ? { armor: primaryClass.armor, weapons: primaryClass.weapons } : null,
-            background: background
-              ? { traits: background.traits, details: background.details }
-              : null,
-          });
+        let json = mutateLssRawJson(rawLssJson, (sheet) => {
+          applyOriginChoices(sheet, originModel, next);
         });
+        const featName = next['race:feat']?.[0];
+        if (featName) {
+          const feat = feats.find(
+            (entry) => entry.name.toLowerCase() === featName.toLowerCase()
+          );
+          const serialized = JSON.stringify(json);
+          if (feat && !featsFromRawLss(serialized).has(feat.name.toLowerCase())) {
+            json = appendFeatToRawLss(serialized, feat);
+          }
+        }
         await onWriteToSheet(json);
-        if (toast) pushToast({ ...toast, variant: 'success' });
       } catch (err) {
         pushToast({
           title: 'Не удалось записать владения',
@@ -538,8 +539,31 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
         });
       }
     },
-    [background, canEdit, onWriteToSheet, originChoices, primaryClass, pushToast, rawLssJson]
+    [canEdit, feats, onWriteToSheet, originModel, pushToast, rawLssJson]
   );
+
+  // Первое открытие листа: подставляем то, что даётся без выбора (навыки и
+  // инструменты предыстории, языки расы, доспехи класса).
+  useEffect(() => {
+    if (!canEdit || !rawLssJson || !sheetRaw) return;
+    if ('originChoices' in sheetRaw) return;
+    const hasChoices =
+      originModel.race.length > 0 ||
+      originModel.background.length > 0 ||
+      Boolean(originModel.classSkills);
+    if (!hasChoices) return;
+    void writeOriginChoices(defaultSelections(originModel));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canEdit, originModel, rawLssJson, sheetRaw]);
+
+  const patchChoice = (id: string, values: string[]) => {
+    const next: ChoiceSelections = { ...originSelections };
+    if (values.length === 0) delete next[id];
+    else next[id] = values;
+    void writeOriginChoices(next);
+  };
+
+  const fixedSizeLabel = raceFixedSize(race);
 
   // Фиксированные прибавки (например «Телосложение +2» у дварфа) — сразу в лист.
   useEffect(() => {
@@ -777,7 +801,13 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
 
   const proficiencyGroups = classRows
     .filter((item): item is { row: BuildClass; cls: ClassData; subclass: SubclassData | null } =>
-      Boolean(item.cls) && Boolean(item.cls?.armor || item.cls?.weapons || item.cls?.tools)
+      Boolean(item.cls) &&
+      Boolean(
+        item.cls?.armor ||
+          item.cls?.weapons ||
+          item.cls?.tools ||
+          (item.cls?.skills && item.cls.skills.count > 0)
+      )
     )
     .map((item) => ({ classKey: item.row.classKey, cls: item.cls }));
   const resourceRows = classRows.flatMap((item) =>
@@ -1047,7 +1077,7 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
           {proficiencyGroups.length > 0 ? (
             <div className="space-y-2">
               <h3 className="text-xs uppercase tracking-wide text-muted">Владения классов</h3>
-              {proficiencyGroups.map(({ classKey, cls: item }) => (
+              {proficiencyGroups.map(({ classKey, cls: item }, index) => (
                 <ul key={classKey} className="space-y-1 text-sm">
                   {featureGroups.length > 1 ? (
                     <li className="text-[11px] uppercase tracking-wide text-primary/80">{item.name}</li>
@@ -1064,6 +1094,21 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
                         <span>{value}</span>
                       </li>
                     ))}
+                  {/*
+                    Навыки класса выбираются здесь же — под доспехами и оружием
+                    первого класса. Выбор сразу ставит точку владения в листе,
+                    под нужной характеристикой.
+                  */}
+                  {index === 0 && originModel.classSkills ? (
+                    <li className="pt-1">
+                      <ChoiceChips
+                        spec={originModel.classSkills}
+                        value={originSelections[originModel.classSkills.id] ?? []}
+                        canEdit={canEdit}
+                        onChange={(values) => patchChoice(originModel.classSkills!.id, values)}
+                      />
+                    </li>
+                  ) : null}
                 </ul>
               ))}
             </div>
@@ -1263,6 +1308,30 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
                       };
                     })}
                   />
+
+                  {originModel.race.length > 0 || fixedSizeLabel ? (
+                    <div className="space-y-2 border-t border-border/60 pt-2">
+                      <div className="text-[10px] uppercase tracking-wide text-primary/80">
+                        Выборы расы
+                      </div>
+                      {fixedSizeLabel && !originModel.race.some((spec) => spec.kind === 'size') ? (
+                        <div className="flex items-center gap-1.5 text-[11px] text-muted">
+                          Размер:
+                          <span className="text-text">{fixedSizeLabel}</span>
+                        </div>
+                      ) : null}
+                      {originModel.race.map((spec) => (
+                        <ChoiceChips
+                          key={spec.id}
+                          spec={spec}
+                          value={originSelections[spec.id] ?? []}
+                          canEdit={canEdit}
+                          featNames={spec.kind === 'feat' ? featNames : undefined}
+                          onChange={(values) => patchChoice(spec.id, values)}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
               {background ? (
@@ -1282,20 +1351,41 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
                       text: trait.text,
                     }))}
                   />
+
+                  {originModel.background.length > 0 ||
+                  originModel.backgroundFixedTools.length > 0 ? (
+                    <div className="space-y-2 border-t border-border/60 pt-2">
+                      <div className="text-[10px] uppercase tracking-wide text-primary/80">
+                        Выборы предыстории
+                      </div>
+                      {originModel.backgroundFixedTools.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-1 text-[11px] text-muted">
+                          Инструменты:
+                          {originModel.backgroundFixedTools.map((tool) => (
+                            <span
+                              key={tool}
+                              className="h-6 px-2 inline-flex items-center border border-border/70 text-text"
+                            >
+                              {tool}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                      {originModel.background.map((spec) => (
+                        <ChoiceChips
+                          key={spec.id}
+                          spec={spec}
+                          value={originSelections[spec.id] ?? []}
+                          canEdit={canEdit}
+                          onChange={(values) => patchChoice(spec.id, values)}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </div>
           ) : null}
-
-          <div className="rim-card p-3">
-            <OriginChoicesPanel
-              choices={originChoices}
-              selections={originSelections}
-              fixedSkills={fixedSkillLabels}
-              canEdit={canEdit}
-              onChange={(next) => void writeOrigin(next)}
-            />
-          </div>
 
           <div id="ability-increases" className="rim-card p-3 space-y-2">
             <button

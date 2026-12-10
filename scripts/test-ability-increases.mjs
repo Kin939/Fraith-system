@@ -37,11 +37,11 @@ writeFileSync(
   entry,
   [
     `export * from '${path.join(root, 'src/lib/abilityIncreases.ts')}';`,
-    `export * from '${path.join(root, 'src/lib/originChoices.ts')}';`,
+    `export * from '${path.join(root, 'src/lib/originProfs.ts')}';`,
     `export { parseFullLssSheet, unwrapLssJsonMutable, packLssStructures } from '${path.join(root, 'src/lib/lssSheetParser.ts')}';`,
     // Панели рендерим тем же React, что и в приложении: проверка ловит падение
     // компонента, а не только арифметику прибавок.
-    `export { renderAbilityIncreasePanel, renderOriginChoicesPanel, renderAbilityBuilder } from '${path.join(root, 'scripts/sheet-render-probe.tsx')}';`,
+    `export { renderAbilityIncreasePanel, renderChoiceChips, renderAbilityBuilder } from '${path.join(root, 'scripts/sheet-render-probe.tsx')}';`,
   ].join('\n')
 );
 
@@ -181,60 +181,185 @@ lib.applyIncreasesToSheet(bundleObj.sheet, increases, { [dwarfIncrease.id]: manu
 const reparsed = lib.parseFullLssSheet(JSON.stringify(lib.packLssStructures(bundleObj)));
 check('смена характеристики переносит прибавку', reparsed.abilities.str.score === 12 && reparsed.abilities.con.score === 10);
 
-console.log('\nВладения от класса и предыстории');
+console.log('\nВладения: класс, раса, предыстория');
+
 const criminal = backgrounds.find((bg) => bg.name === 'Преступник');
-const originSheet = lib.unwrapLssJsonMutable(null);
-const originChoices = lib.buildOriginChoices(
-  { key: warlock.key, name: warlock.name, skills: warlock.skills, tools: warlock.tools },
-  criminal ? { key: criminal.key, name: criminal.name, traits: criminal.traits, details: criminal.details } : null,
-  null
-);
-const skillChoice = originChoices.find((choice) => choice.kind === 'skill');
-check('у колдуна есть выбор двух навыков', Boolean(skillChoice) && skillChoice.count === 2, originChoices.map((c) => c.id));
-check(
-  'в выборе только навыки класса',
-  skillChoice.skills.every((skill) =>
-    warlock.skills.from.map((name) => name.toLowerCase()).includes(skill.label.toLowerCase())
-  ),
-  skillChoice.skills.map((skill) => skill.label)
-);
-check(
-  'предыстория даёт навыки без выбора',
-  lib.backgroundFixedSkills(criminal ? { traits: criminal.traits, details: criminal.details } : null).length >= 1,
-  lib.backgroundFixedSkills(criminal ? { traits: criminal.traits, details: criminal.details } : null)
+const halfElf = races.find((race) => race.key === 'half-elf');
+const aasimarVariant = races.find((race) => race.key === 'aasimar-280');
+
+const model = lib.buildOriginModel(
+  { key: warlock.key, name: warlock.name, armor: warlock.armor, weapons: warlock.weapons, skills: warlock.skills },
+  { key: criminal.key, name: criminal.name, traits: criminal.traits, details: criminal.details },
+  { key: halfElf.key, name: halfElf.name, traits: halfElf.traits, details: halfElf.details }
 );
 
-const firstSkill = skillChoice.skills[0].key;
-lib.applyOriginSelections(
-  originSheet.sheet,
-  originChoices,
-  { [skillChoice.id]: [firstSkill] },
-  { cls: { armor: warlock.armor, weapons: warlock.weapons }, background: criminal ? { traits: criminal.traits, details: criminal.details } : null }
-);
-const originParsed = lib.parseFullLssSheet(JSON.stringify(lib.packLssStructures(originSheet)));
+const classSkills = model.classSkills;
+check('у колдуна есть выбор двух навыков', Boolean(classSkills) && classSkills.count === 2, classSkills?.count);
 check(
-  'выбранный навык стал профильным в листе',
+  'в выборе только навыки класса',
+  classSkills.options.every((option) =>
+    warlock.skills.from.map((name) => name.toLowerCase()).includes(option.label.toLowerCase())
+  ),
+  classSkills.options.map((option) => option.label)
+);
+check(
+  'у навыков класса отдельный ключ выбора',
+  /^class:.+:skills$/.test(classSkills.id),
+  classSkills.id
+);
+
+const bgSkills = model.background.find((spec) => spec.kind === 'skill');
+check('предыстория предлагает выбор навыков', Boolean(bgSkills) && bgSkills.count >= 2, bgSkills && bgSkills.count);
+check(
+  'навыки предыстории подставляются по тексту (Обман, Скрытность)',
+  model.backgroundFixedSkills.includes('deception') && model.backgroundFixedSkills.includes('stealth'),
+  model.backgroundFixedSkills
+);
+
+const raceLanguages = model.race.find((spec) => spec.kind === 'language');
+check('полуэльф выбирает ещё один язык', Boolean(raceLanguages) && raceLanguages.count === 1, raceLanguages && raceLanguages.count);
+check(
+  'языки, данные без выбора, распознаны',
+  model.raceFixedLanguages.includes('Общий') && model.raceFixedLanguages.includes('Эльфийский'),
+  model.raceFixedLanguages
+);
+
+const aasimarModel = lib.buildOriginModel(null, null, {
+  key: aasimarVariant.key,
+  name: aasimarVariant.name,
+  traits: aasimarVariant.traits,
+  details: aasimarVariant.details,
+});
+const sizeSpec = aasimarModel.race.find((spec) => spec.kind === 'size');
+check(
+  'размер с выбором даёт два варианта',
+  Boolean(sizeSpec) && sizeSpec.options.map((option) => option.value).join('/') === 'Маленький/Средний',
+  sizeSpec?.options.map((option) => option.value)
+);
+
+const defaults = lib.defaultSelections(model);
+check(
+  'по умолчанию подставлены навыки предыстории',
+  (defaults[bgSkills.id] ?? []).includes('deception'),
+  defaults[bgSkills.id]
+);
+
+const originSheet = lib.unwrapLssJsonMutable(null);
+const firstSkill = classSkills.options[0].value;
+const selections = {
+  ...defaults,
+  [classSkills.id]: [firstSkill],
+  [raceLanguages.id]: ['Драконий'],
+};
+lib.applyOriginChoices(originSheet.sheet, model, selections);
+const originParsed = lib.parseFullLssSheet(JSON.stringify(lib.packLssStructures(originSheet)));
+
+check(
+  'выбранный навык класса стал профильным в листе',
   originParsed.skills.some((skill) => skill.key === firstSkill && skill.profLevel === 1),
   originParsed.skills.filter((skill) => skill.profLevel > 0).map((skill) => skill.key)
+);
+check(
+  'навыки предыстории тоже стали профильными',
+  originParsed.skills.find((skill) => skill.key === 'stealth')?.profLevel === 1,
+  originParsed.skills.filter((skill) => skill.profLevel > 0).map((skill) => skill.key)
+);
+check(
+  'выбранный навык попал под свою характеристику',
+  ['str', 'dex', 'con', 'int', 'wis', 'cha'].includes(
+    originParsed.skills.find((skill) => skill.key === firstSkill)?.stat ?? ''
+  ),
+  originParsed.skills.find((skill) => skill.key === firstSkill)?.stat
 );
 check(
   'доспехи класса попали в флаги владений',
   originParsed.profFlags.includes('Лёгкие доспехи'),
   originParsed.profFlags
 );
-
-lib.applyOriginSelections(
-  originSheet.sheet,
-  originChoices,
-  { [skillChoice.id]: [] },
-  { cls: null, background: null }
+const profText = originParsed.textByKey?.prof?.plainText ?? '';
+check('язык расы записан в блок владений', profText.includes('Драконий'), profText);
+const sage = backgrounds.find((bg) => bg.name === 'Мудрец');
+const sageModel = lib.buildOriginModel(
+  null,
+  { key: sage.key, name: sage.name, traits: sage.traits, details: sage.details },
+  null
 );
+const sageLanguages = sageModel.background.find((spec) => spec.kind === 'language');
+const sageLanguagesId = sageLanguages.id;
+check(
+  'предыстория предлагает два языка на выбор',
+  Boolean(sageLanguages) && sageLanguages.count === 2,
+  sageLanguages && { count: sageLanguages.count, hint: sageLanguages.hint }
+);
+const sageSheet = lib.unwrapLssJsonMutable(null);
+lib.applyOriginChoices(sageSheet.sheet, sageModel, { [sageLanguagesId]: ['Гномий', 'Сильван'] });
+const sageParsed = lib.parseFullLssSheet(JSON.stringify(lib.packLssStructures(sageSheet)));
+const sageProf = sageParsed.textByKey?.prof?.plainText ?? '';
+check('языки предыстории записаны в блок владений', sageProf.includes('Гномий') && sageProf.includes('Сильван'), sageProf);
+check('данные без выбора тоже записаны', profText.includes('Общий'), profText);
+
+lib.applyOriginChoices(originSheet.sheet, model, selections);
+const twice = lib.parseFullLssSheet(JSON.stringify(lib.packLssStructures(originSheet)));
+const twiceLines = (twice.textByKey?.prof?.plainText ?? '').split('\n').filter(Boolean);
+check(
+  'повторная запись не дублирует строки владений',
+  twiceLines.length === (profText.split('\n').filter(Boolean)).length,
+  twiceLines
+);
+
+lib.applyOriginChoices(originSheet.sheet, model, { ...selections, [classSkills.id]: [] });
 const cleared = lib.parseFullLssSheet(JSON.stringify(lib.packLssStructures(originSheet)));
 check(
   'снятый выбор убирает владение',
   cleared.skills.find((skill) => skill.key === firstSkill)?.profLevel === 0,
   cleared.skills.filter((skill) => skill.profLevel > 0).map((skill) => skill.key)
 );
+
+// Инструменты предыстории — когда умение говорит «один вид ремесленных инструментов»
+const runeCarver = backgrounds.find((bg) => bg.key === 'rune-carver');
+if (runeCarver) {
+  const runeModel = lib.buildOriginModel(
+    null,
+    { key: runeCarver.key, name: runeCarver.name, traits: runeCarver.traits, details: runeCarver.details },
+    null
+  );
+  check(
+    'предыстория с инструментами в умении даёт выбор',
+    runeModel.background.some((spec) => spec.kind === 'tool'),
+    runeModel.background.map((spec) => spec.id)
+  );
+  const runeSheet = lib.unwrapLssJsonMutable(null);
+  const runeTools = runeModel.background.find((spec) => spec.kind === 'tool');
+  lib.applyOriginChoices(runeSheet.sheet, runeModel, { [runeTools.id]: ['Кузнечные инструменты'] });
+  const runeParsed = lib.parseFullLssSheet(JSON.stringify(lib.packLssStructures(runeSheet)));
+  check(
+    'инструмент записан в блок владений',
+    (runeParsed.textByKey?.prof?.plainText ?? '').includes('Кузнечные инструменты'),
+    runeParsed.textByKey?.prof?.plainText
+  );
+}
+
+// Размер без выбора тоже пишется в лист
+const gnome = races.find((race) => (race.details?.size ?? '').toLowerCase().includes('малень'));
+if (gnome) {
+  const gnomeModel = lib.buildOriginModel(null, null, {
+    key: gnome.key,
+    name: gnome.name,
+    traits: gnome.traits,
+    details: gnome.details,
+  });
+  const gnomeSheet = lib.unwrapLssJsonMutable(null);
+  lib.applyOriginChoices(gnomeSheet.sheet, gnomeModel, {});
+  const gnomeParsed = lib.parseFullLssSheet(JSON.stringify(lib.packLssStructures(gnomeSheet)));
+  check('фиксированный размер расы пишется в лист', gnomeParsed.size === 'Маленький', gnomeParsed.size);
+}
+
+// Размер расы пишется в info.size
+const sizeSheet = lib.unwrapLssJsonMutable(null);
+const aasimarSizeSpec = aasimarModel.race.find((spec) => spec.kind === 'size');
+lib.applyOriginChoices(sizeSheet.sheet, aasimarModel, { [aasimarSizeSpec.id]: ['Маленький'] });
+const sizeParsed = lib.parseFullLssSheet(JSON.stringify(lib.packLssStructures(sizeSheet)));
+check('размер расы записан в лист', sizeParsed.size === 'Маленький', sizeParsed.size);
 
 console.log('\nПанели рендерятся');
 const panelHtml = lib.renderAbilityIncreasePanel({
@@ -253,17 +378,30 @@ check(
 );
 check('панель прибавок показывает итог дварфа (12)', panelHtml.includes('12'), '');
 
-const originHtml = lib.renderOriginChoicesPanel({
-  choices: originChoices,
-  selections: {},
-  fixedSkills: lib
-    .backgroundFixedSkills(criminal ? { traits: criminal.traits, details: criminal.details } : null)
-    .map((key) => ({ key, label: key })),
+const chipsHtml = lib.renderChoiceChips({
+  spec: classSkills,
+  value: [],
   canEdit: true,
   onChange: () => {},
 });
-check('панель владений показывает счётчик навыков', originHtml.includes('0/2'), originHtml.slice(0, 200));
-check('панель владений предлагает навыки класса', originHtml.includes('Навыки класса'), '');
+check('выбор навыков класса рендерится со счётчиком', chipsHtml.includes('0/2'), chipsHtml.slice(0, 200));
+check(
+  'в выборе есть чипы навыков',
+  chipsHtml.includes(classSkills.options[0].label),
+  classSkills.options[0].label
+);
+
+const languageChipsHtml = lib.renderChoiceChips({
+  spec: raceLanguages,
+  value: [],
+  canEdit: true,
+  onChange: () => {},
+});
+check(
+  'выбор языка предлагает подсказки',
+  languageChipsHtml.includes('Эльфийский'),
+  languageChipsHtml.slice(0, 200)
+);
 
 const builderHtml = lib.renderAbilityBuilder({
   meta: null,
