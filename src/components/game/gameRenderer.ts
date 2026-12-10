@@ -184,6 +184,11 @@ interface ChatView {
  */
 /** Сколько глаз держится открытым: секунда, как и просили. */
 const EYE_OPEN_MS = 1_000;
+/** Промежуток между раскрытиями: глаза идут непрерывно, но не разом. */
+const EYE_GAP_MIN_MS = 200;
+const EYE_GAP_MAX_MS = 520;
+/** Больше этого числа глаз одновременно не держим: кадр не резиновый. */
+const EYE_MAX_OPEN = 8;
 
 interface VoidMote {
   nx: number;
@@ -1124,56 +1129,37 @@ export class GameRenderer {
       return;
     }
     this.ensureMotes();
+    // Погасшие глаза убираем сразу: их место в пыли уже свободно.
+    this.eyes = this.eyes.filter((eye) => nowMs - eye.startedAt <= EYE_OPEN_MS);
     if (this.nextEyesAt === 0) {
-      this.nextEyesAt = nowMs + 1_200 + Math.random() * 2_400;
+      // Первый глаз ждёт недолго: пустота должна ожить почти сразу.
+      this.nextEyesAt = nowMs + 300 + Math.random() * 500;
       return;
     }
     if (nowMs < this.nextEyesAt) return;
-    // Следующая стая начнётся, когда эта досмотрит: время поставим по последнему
-    // глазу, ниже. Пока просто закрываем вход в ещё одну стаю.
-    this.nextEyesAt = nowMs + 60_000;
+    // Интервала больше нет: глаза появляются непрерывно, каждый в свой
+    // случайный момент — то гуще, то реже, но всегда.
+    this.nextEyesAt = nowMs + EYE_GAP_MIN_MS + Math.random() * (EYE_GAP_MAX_MS - EYE_GAP_MIN_MS);
+    if (this.eyes.length >= EYE_MAX_OPEN) return;
 
     const free = this.motes.filter(
       (mote) =>
         !(mote.hiddenFrom <= nowMs && mote.hiddenUntil > nowMs) && this.isVoidPoint(mote.nx, mote.ny)
     );
-    if (free.length < 6) return;
-    const center = free[Math.floor(Math.random() * free.length)];
-    // Глаза раскрываются стаей вокруг одной точки, а не по всему экрану:
-    // ближние пылинки идут первыми, дальние добирают волну до нужного числа.
-    const cluster = free
-      .map((mote) => ({
-        mote,
-        distance: Math.hypot(mote.nx - center.nx, mote.ny - center.ny) + Math.random() * 0.06,
-      }))
-      .sort((a, b) => a.distance - b.distance)
-      .map((entry) => entry.mote);
-    // Стая: от восьми до четырнадцати маленьких глаз.
-    const count = Math.min(cluster.length, 8 + Math.floor(Math.random() * 7));
-    // Порядок случайный: глаза раскрываются не по списку и не все разом, а по
-    // одному, друг за другом, с рваными промежутками в четверть-полсекунды.
-    const order = cluster.slice(0, count).sort(() => Math.random() - 0.5);
-    let startedAt = nowMs;
-    let lastAt = nowMs;
-    for (const mote of order) {
-      mote.hiddenFrom = startedAt;
-      mote.hiddenUntil = startedAt + EYE_OPEN_MS + 60;
-      this.eyes.push({
-        nx: mote.nx,
-        ny: mote.ny,
-        // Маленькие: точка пыли превращается в глаз, а не в блюдце.
-        radius: 7 + Math.random() * 8,
-        startedAt,
-        seed: Math.floor(Math.random() * 1_000_000),
-        alpha: 0.55 + Math.random() * 0.45,
-        rot: -0.055 + (Math.random() - 0.5) * 0.16,
-      });
-      lastAt = startedAt;
-      startedAt += 90 + Math.random() * 280;
-    }
-    // Следующая стая — через полторы-три секунды после того, как закроется
-    // последний глаз: глаза идут волнами примерно раз в пять секунд.
-    this.nextEyesAt = lastAt + EYE_OPEN_MS + 1_500 + Math.random() * 1_800;
+    if (free.length === 0) return;
+    const mote = free[Math.floor(Math.random() * free.length)];
+    mote.hiddenFrom = nowMs;
+    mote.hiddenUntil = nowMs + EYE_OPEN_MS + 60;
+    this.eyes.push({
+      nx: mote.nx,
+      ny: mote.ny,
+      // Маленькие: точка пыли превращается в глаз, а не в блюдце.
+      radius: 7 + Math.random() * 8,
+      startedAt: nowMs,
+      seed: Math.floor(Math.random() * 1_000_000),
+      alpha: 0.55 + Math.random() * 0.45,
+      rot: -0.055 + (Math.random() - 0.5) * 0.16,
+    });
   }
 
   /** Точка экрана в пустоте, а не над полом комнаты. */
@@ -1903,8 +1889,10 @@ export class GameRenderer {
   private handleWheel = (event: WheelEvent) => {
     if (!this.isDm) return;
     event.preventDefault();
-    const next = clamp(this.zoom * (event.deltaY > 0 ? 0.9 : 1.1), 0.55, 2.1);
-    this.zoom = next;
+    // Наблюдатель крутит как хочет, а в перспективе куба камера как у игрока:
+    // приблизить можно, отдалить — нет.
+    const min = this.visionCubeId() === null ? 0.55 : 1;
+    this.zoom = clamp(this.zoom * (event.deltaY > 0 ? 0.9 : 1.1), min, 2.1);
   };
 
   private handlePointerDown = (event: PointerEvent) => {
@@ -2110,6 +2098,18 @@ export class GameRenderer {
     return this.baseCell;
   }
 
+  /**
+   * Крупный план: наблюдатель мастера видит обе комнаты целиком, а тот, кто
+   * смотрит из кубика (игрок или мастер в перспективе), — как игрок: близко
+   * вокруг куба.
+   */
+  private framing(width: number, height: number): number {
+    if (this.isDm && this.perspectiveCube === null) {
+      return clamp(Math.min(width / (GAME_WORLD.maxX - GAME_WORLD.minX + 0.8), height / 6.9), 34, 132);
+    }
+    return clamp(Math.min(width / 7.2, height / 6.4), 52, 132);
+  }
+
   private resize(): void {
     const rect = this.canvas.getBoundingClientRect();
     const width = Math.max(1, Math.round(rect.width));
@@ -2121,12 +2121,7 @@ export class GameRenderer {
     this.dpr = dpr;
     this.canvas.width = Math.round(width * dpr);
     this.canvas.height = Math.round(height * dpr);
-    // Мастеру показываем обе комнаты целиком: карта выросла вдвое, и ему нужен
-    // обзор, а не крупный план. Игрок по-прежнему видит вокруг своего куба.
-    const fitted = this.isDm
-      ? Math.min(width / (GAME_WORLD.maxX - GAME_WORLD.minX + 0.8), height / 6.9)
-      : Math.min(width / 7.2, height / 6.4);
-    this.baseCell = clamp(fitted, this.isDm ? 34 : 52, 132);
+    this.baseCell = this.framing(width, height);
 
     const me = this.visionView();
     if (me) {
@@ -2182,6 +2177,16 @@ export class GameRenderer {
     // Подпись маски задаёт её кэш: пустая подпись заставляет собрать слой заново.
     this.fogKey = '';
     this.cameraInitialised = true;
+    // Кадр переезжает вместе с перспективой: из кубика смотрим как игрок.
+    this.baseCell = this.framing(this.width, this.height);
+    this.zoom = clamp(this.zoom, this.visionCubeId() === null ? 0.55 : 1, 2.1);
+    // Встаём на кубик сразу, без перелёта через полкарты: у игрока камера и так
+    // стоит на его кубе.
+    const view = this.visionView();
+    if (view) {
+      this.camera.x = view.x;
+      this.camera.y = view.y;
+    }
   }
 
   /**
