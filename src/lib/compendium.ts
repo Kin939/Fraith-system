@@ -87,11 +87,11 @@ export const COMPENDIUM_META: Record<
   }
 > = {
   artifact: {
-    title: 'Артефакты',
-    plural: 'артефактов',
-    newLabel: 'Новый артефакт',
-    searchPlaceholder: 'Поиск артефакта…',
-    emptyText: 'Артефактов пока нет — Мастер может добавить свои.',
+    title: 'Магические предметы',
+    plural: 'предметов',
+    newLabel: 'Новый предмет',
+    searchPlaceholder: 'Поиск предмета…',
+    emptyText: 'Предметов пока нет — Мастер может добавить свои.',
     subtitleLabel: 'Редкость',
     wikiBase: 'https://dnd.su/items/',
   },

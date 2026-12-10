@@ -444,6 +444,50 @@ function extractParagraphs(body) {
   return paragraphs;
 }
 
+/**
+ * Пункты списка без жирного начала: у черт «Книги игрока» преимущества идут
+ * обычными <li> («• Вы получаете +5 к пассивной Внимательности»), а
+ * extractTraits их пропускает — из-за этого половина черт приходила без
+ * списка преимуществ и с обрывком вместо описания.
+ */
+function extractListItems(body, limit = 12) {
+  const items = [];
+  const liRe = /<li[^>]*>([\s\S]*?)<\/li>/gi;
+  let match;
+  while ((match = liRe.exec(body)) !== null) {
+    const text = collapse(stripTags(match[1]));
+    if (text.length < 12) continue;
+    if (/на данный момент в галерее нет изображений/i.test(text)) continue;
+    if (items.includes(text)) continue;
+    items.push(text);
+    if (items.length >= limit) break;
+  }
+  return items;
+}
+
+/**
+ * «Преимущество» черты. В свёрнутом тексте метки не отделены переводами строк,
+ * поэтому старый readLabel тянул 140 символов прозы («м спасброски Телосложения
+ * для поддержания концентрации…»). Настоящее преимущество — короткая строка,
+ * которая начинается с заглавной: «Сила 13 или выше», «Использование
+ * заклинаний». Всё остальное выбрасываем.
+ */
+function cleanPrerequisite(value) {
+  const text = collapse(String(value ?? '')).replace(/^[\s:.,;-]+/, '');
+  if (!text) return '';
+  if (!/^[А-ЯЁA-Z0-9«"(]/.test(text)) return '';
+  if (/на данный момент|галерее|Авторизуйтесь|\.\.\.|…/i.test(text)) return '';
+  return truncate(text, 120);
+}
+
+/** Строка «Преимущество: …» из своей же карточки, а не из прозы. */
+function readPrerequisiteBlock(html) {
+  const re = /<(p|li|div)[^>]*>\s*(?:<[^>]+>\s*)*Преимущество\s*:?\s*([\s\S]*?)<\/\1>/i;
+  const hit = html.match(re);
+  if (!hit) return '';
+  return cleanPrerequisite(collapse(stripTags(hit[2])));
+}
+
 /** Пары «Название — текст» из <li>/<p> с жирным началом. */
 function extractTraits(body, limit = 12) {
   const traits = [];
@@ -669,13 +713,14 @@ async function loadEntry(link, kind) {
     const speedFeet = speedRaw.match(/(\d+)\s*фут/i)?.[0];
     if (speedFeet) details.speed = speedFeet;
   } else if (kind === 'feat') {
-    // У черты в шапке карточки стоит «Преимущество» (prerequisite) — раньше
-    // оно попадало в общий текст и терялось среди прозы.
-    const prerequisite =
-      readField(html, text, ['Преимущество', 'Требование', 'Требования'], 120) ||
-      traitValue(traits, ['Преимущество', 'Требование']);
+    const prerequisite = readPrerequisiteBlock(html);
     if (prerequisite) details.prerequisite = prerequisite;
     details.section = link.section === 'homebrew' ? 'homebrew' : 'official';
+    // Список преимуществ без жирных заголовков дописываем в описание.
+    const bullets = extractListItems(body);
+    if (bullets.length > 0 && !bullets.some((item) => paragraphs.includes(item))) {
+      details.bullets = bullets;
+    }
   } else {
     const skills = readField(html, text, ['Навыки']) || traitValue(traits, ['Навыки']);
     if (skills) details.skills = skills;
@@ -716,8 +761,13 @@ async function loadEntry(link, kind) {
     source: link.sourceBadge || sourceBadge(sourceTitle),
     subtitle: details.rarity || details.size || details.skills || details.type || '',
     description: truncate(
-      paragraphs.join('\n\n') || meta.description || '',
-      kind === 'artifact' ? 700 : 1200
+      [
+        paragraphs.join('\n\n') || meta.description || '',
+        ...(details.bullets ?? []).map((item) => `• ${item}`),
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      kind === 'artifact' ? 700 : 1800
     ),
     traits,
     details,

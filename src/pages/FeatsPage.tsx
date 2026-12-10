@@ -4,6 +4,16 @@ import { Pagination } from '../components/common/Pagination';
 import { SectionSkeleton } from '../components/common/SectionSkeleton';
 import { apiFetch } from '../lib/api';
 import {
+  ABILITY_LABELS,
+  OTHER_LABELS,
+  PROFICIENCY_LABELS,
+  REQUIREMENT_LABELS,
+  SKILL_LABELS,
+  facetOptions,
+  matchesFacets,
+  type FacetKey,
+} from '../lib/featFacets';
+import {
   appendFeatToRawLss,
   featsFromRawLss,
   isHomebrewFeat,
@@ -89,6 +99,10 @@ export const FeatsPage: React.FC = () => {
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [sectionFilter, setSectionFilter] = useState<SectionFilter>('all');
+  // Панель фильтров как на dnd.su: характеристики, владения, требования,
+  // навыки, «другое» и источник. Пустое значение — фильтр не применён.
+  const [facets, setFacets] = useState<Partial<Record<FacetKey, string>>>({});
+  const [sourceFilter, setSourceFilter] = useState('');
   const [sort, setSort] = useState<FeatSort>('vanilla');
   const [page, setPage] = useState(1);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -134,11 +148,29 @@ export const FeatsPage: React.FC = () => {
 
   const inSheet = useMemo(() => featsFromRawLss(rawSheet), [rawSheet]);
 
+  const sources = useMemo(
+    () => [...new Set(feats.map((feat) => feat.source ?? '').filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru')),
+    [feats]
+  );
+  const abilityOptions = useMemo(() => facetOptions(feats, 'abilities', ABILITY_LABELS), [feats]);
+  const proficiencyOptions = useMemo(
+    () => facetOptions(feats, 'proficiencies', PROFICIENCY_LABELS),
+    [feats]
+  );
+  const requirementOptions = useMemo(
+    () => facetOptions(feats, 'requirements', REQUIREMENT_LABELS),
+    [feats]
+  );
+  const skillOptions = useMemo(() => facetOptions(feats, 'skills', SKILL_LABELS), [feats]);
+  const otherOptions = useMemo(() => facetOptions(feats, 'other', OTHER_LABELS), [feats]);
+
   const visible = useMemo(() => {
     const needle = deferredQuery.trim().toLowerCase();
     const matched = feats.filter((feat) => {
       if (sectionFilter === 'official' && isHomebrewFeat(feat)) return false;
       if (sectionFilter === 'homebrew' && !isHomebrewFeat(feat)) return false;
+      if (sourceFilter && (feat.source ?? '') !== sourceFilter) return false;
+      if (!matchesFacets(feat, facets)) return false;
       if (!needle) return true;
       const haystack = `${feat.name} ${feat.nameEn ?? ''} ${feat.source ?? ''} ${
         feat.prerequisite ?? ''
@@ -146,11 +178,11 @@ export const FeatsPage: React.FC = () => {
       return haystack.includes(needle);
     });
     return sortFeats(matched, sort);
-  }, [deferredQuery, feats, sectionFilter, sort]);
+  }, [deferredQuery, feats, facets, sectionFilter, sort, sourceFilter]);
 
   useEffect(() => {
     setPage(1);
-  }, [deferredQuery, sectionFilter, sort]);
+  }, [deferredQuery, facets, sectionFilter, sort, sourceFilter]);
 
   const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount);
@@ -245,7 +277,7 @@ export const FeatsPage: React.FC = () => {
             className="anime-input w-full pl-8"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Поиск черты, преимущества или описания"
+            placeholder="Поиск по разделу: название, преимущество, описание"
             aria-label="Поиск черты"
           />
         </div>
@@ -285,6 +317,67 @@ export const FeatsPage: React.FC = () => {
             );
           })}
         </div>
+      </div>
+
+      {/* Панель как на dnd.su: тот же набор списков и тот же порядок. */}
+      <div className="flex flex-wrap items-center gap-2">
+        {(
+          [
+            ['abilities', 'Характеристики', abilityOptions],
+            ['proficiencies', 'Владения', proficiencyOptions],
+            ['requirements', 'Требования', requirementOptions],
+            ['skills', 'Влияет на навыки', skillOptions],
+            ['other', 'Другое', otherOptions],
+          ] as Array<[FacetKey, string, string[]]>
+        ).map(([key, label, options]) => (
+          <label key={key} className="flex items-center gap-2 min-w-0">
+            <span className="sr-only">{label}</span>
+            <select
+              className="anime-input h-9 py-0 max-w-[220px]"
+              value={facets[key] ?? ''}
+              onChange={(event) =>
+                setFacets((prev) => ({ ...prev, [key]: event.target.value || undefined }))
+              }
+              title={label}
+              disabled={options.length === 0}
+            >
+              <option value="">{label}</option>
+              {options.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+        <label className="flex items-center gap-2 min-w-0">
+          <span className="sr-only">Источник</span>
+          <select
+            className="anime-input h-9 py-0 max-w-[220px]"
+            value={sourceFilter}
+            onChange={(event) => setSourceFilter(event.target.value)}
+            title="Источник"
+          >
+            <option value="">Источник</option>
+            {sources.map((source) => (
+              <option key={source} value={source}>
+                {source}
+              </option>
+            ))}
+          </select>
+        </label>
+        {Object.values(facets).some(Boolean) || sourceFilter ? (
+          <button
+            type="button"
+            onClick={() => {
+              setFacets({});
+              setSourceFilter('');
+            }}
+            className="h-9 px-3 border border-border text-xs text-secondary hover:text-text"
+          >
+            Сбросить
+          </button>
+        ) : null}
       </div>
 
       {error && feats.length === 0 ? (
