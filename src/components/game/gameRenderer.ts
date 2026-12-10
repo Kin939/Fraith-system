@@ -182,6 +182,9 @@ interface ChatView {
  * сдвинулась — пыль плывёт с небольшим параллаксом, поэтому поле не выглядит
  * наклейкой поверх картинки.
  */
+/** Сколько глаз держится открытым: секунда, как и просили. */
+const EYE_OPEN_MS = 1_000;
+
 interface VoidMote {
   nx: number;
   ny: number;
@@ -193,7 +196,8 @@ interface VoidMote {
   alpha: number;
   phase: number;
   twinkle: number;
-  /** Пока глаз занял пылинку, она не рисуется. */
+  /** Пока глаз занял пылинку, она не рисуется: с `hiddenFrom` по `hiddenUntil`. */
+  hiddenFrom: number;
   hiddenUntil: number;
 }
 
@@ -205,6 +209,8 @@ interface VoidEye {
   startedAt: number;
   seed: number;
   alpha: number;
+  /** Наклон ромба: по нему же пересчитывается взгляд в координаты глаза. */
+  rot: number;
 }
 
 interface PlayerView {
@@ -1077,6 +1083,7 @@ export class GameRenderer {
         alpha: 0.2 + Math.random() * 0.65,
         phase: Math.random() * Math.PI * 2,
         twinkle: 0.6 + Math.random() * 2.4,
+        hiddenFrom: 0,
         hiddenUntil: 0,
       });
     }
@@ -1122,11 +1129,13 @@ export class GameRenderer {
       return;
     }
     if (nowMs < this.nextEyesAt) return;
-    // Следующая стая — через четыре-шесть секунд: примерно раз в пять.
-    this.nextEyesAt = nowMs + 4_000 + Math.random() * 2_000;
+    // Следующая стая начнётся, когда эта досмотрит: время поставим по последнему
+    // глазу, ниже. Пока просто закрываем вход в ещё одну стаю.
+    this.nextEyesAt = nowMs + 60_000;
 
     const free = this.motes.filter(
-      (mote) => mote.hiddenUntil < nowMs && this.isVoidPoint(mote.nx, mote.ny)
+      (mote) =>
+        !(mote.hiddenFrom <= nowMs && mote.hiddenUntil > nowMs) && this.isVoidPoint(mote.nx, mote.ny)
     );
     if (free.length < 6) return;
     const center = free[Math.floor(Math.random() * free.length)];
@@ -1139,23 +1148,32 @@ export class GameRenderer {
       }))
       .sort((a, b) => a.distance - b.distance)
       .map((entry) => entry.mote);
-    // Существенная стая: от десяти до восемнадцати глаз.
-    const count = Math.min(cluster.length, 10 + Math.floor(Math.random() * 9));
-    const life = 1_000;
-    for (let i = 0; i < count; i += 1) {
-      const mote = cluster[i];
-      // Открываются не все разом: стая идёт волной миллисекунд за двести.
-      const startedAt = nowMs + i * (140 / Math.max(1, count));
-      mote.hiddenUntil = startedAt + life + 60;
+    // Стая: от восьми до четырнадцати маленьких глаз.
+    const count = Math.min(cluster.length, 8 + Math.floor(Math.random() * 7));
+    // Порядок случайный: глаза раскрываются не по списку и не все разом, а по
+    // одному, друг за другом, с рваными промежутками в четверть-полсекунды.
+    const order = cluster.slice(0, count).sort(() => Math.random() - 0.5);
+    let startedAt = nowMs;
+    let lastAt = nowMs;
+    for (const mote of order) {
+      mote.hiddenFrom = startedAt;
+      mote.hiddenUntil = startedAt + EYE_OPEN_MS + 60;
       this.eyes.push({
         nx: mote.nx,
         ny: mote.ny,
-        radius: 14 + Math.random() * 18,
+        // Маленькие: точка пыли превращается в глаз, а не в блюдце.
+        radius: 7 + Math.random() * 8,
         startedAt,
         seed: Math.floor(Math.random() * 1_000_000),
         alpha: 0.55 + Math.random() * 0.45,
+        rot: -0.055 + (Math.random() - 0.5) * 0.16,
       });
+      lastAt = startedAt;
+      startedAt += 90 + Math.random() * 280;
     }
+    // Следующая стая — через полторы-три секунды после того, как закроется
+    // последний глаз: глаза идут волнами примерно раз в пять секунд.
+    this.nextEyesAt = lastAt + EYE_OPEN_MS + 1_500 + Math.random() * 1_800;
   }
 
   /** Точка экрана в пустоте, а не над полом комнаты. */
@@ -1182,6 +1200,14 @@ export class GameRenderer {
     const parX = (this.camera.x - this.motesAnchor.x) * px * 0.24;
     const parY = (this.camera.y - this.motesAnchor.y) * px * 0.24;
     const fogOn = this.visionCubeId() !== null;
+    // Куда смотреть глазам: экранные центры всех кубиков. Ближайший к глазу
+    // кубик и становится его целью — глаза провожают того, кто рядом.
+    const targets: Array<{ x: number; y: number }> = [];
+    for (const view of this.views.values()) {
+      const x = this.screenX(view.x);
+      const y = this.screenY(view.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) targets.push({ x, y });
+    }
 
     // Пылинки — точки и штрихи, а не картинки: `drawImage` в кадре дорог, а
     // белая точка на чёрном и так читается. Аддитивное сложение даёт свечение
@@ -1190,7 +1216,7 @@ export class GameRenderer {
     ctx.globalCompositeOperation = 'lighter';
     ctx.fillStyle = '#ffffff';
     for (const mote of this.motes) {
-      if (mote.hiddenUntil > nowMs) continue;
+      if (mote.hiddenFrom <= nowMs && mote.hiddenUntil > nowMs) continue;
       const x = (((mote.nx * this.width - parX) % this.width) + this.width) % this.width;
       const y = (((mote.ny * this.height - parY) % this.height) + this.height) % this.height;
       // Над комнатой пыль почти не видна: она живёт в пустоте, а не в комнате.
@@ -1222,15 +1248,55 @@ export class GameRenderer {
     // Глаза идут поверх пыли: это её же точки, только раскрывшиеся.
     for (const eye of this.eyes) {
       const t = nowMs - eye.startedAt;
-      if (t < 0 || t > 1_000) continue;
+      if (t < 0 || t > EYE_OPEN_MS) continue;
       const x = (((eye.nx * this.width - parX) % this.width) + this.width) % this.width;
       const y = (((eye.ny * this.height - parY) % this.height) + this.height) % this.height;
       // Раскрылся за 130 мс, держится, закрывается за последние 220 мс.
-      const open = Math.min(1, t / 130) * Math.min(1, (1_000 - t) / 220);
-      this.drawSketchEye(ctx, x, y, eye.radius, Math.max(0, open), eye.alpha, eye.seed);
+      const open = Math.min(1, t / 130) * Math.min(1, (EYE_OPEN_MS - t) / 220);
+      const gaze = this.eyeGaze(x, y, eye.rot, targets);
+      this.drawSketchEye(ctx, x, y, eye.radius, Math.max(0, open), eye.alpha, eye.seed, eye.rot, gaze);
     }
     // Долго держать погасшие глаза незачем: следующая стая сеет их заново.
-    this.eyes = this.eyes.filter((eye) => nowMs - eye.startedAt <= 1_000);
+    this.eyes = this.eyes.filter((eye) => nowMs - eye.startedAt <= EYE_OPEN_MS);
+  }
+
+  /**
+   * Куда смотрит глаз: зрачок ведёт к ближайшему кубику. Смещение считается в
+   * координатах самого глаза (ромб повёрнут на `rot`), поэтому взгляд честно
+   * указывает на кубик, а не на «примерно туда».
+   */
+  private eyeGaze(
+    cx: number,
+    cy: number,
+    rot: number,
+    targets: Array<{ x: number; y: number }>
+  ): { x: number; y: number } {
+    let best = Number.POSITIVE_INFINITY;
+    let bx = 0;
+    let by = 0;
+    for (const target of targets) {
+      const distance = Math.hypot(target.x - cx, target.y - cy);
+      if (distance < best) {
+        best = distance;
+        bx = target.x;
+        by = target.y;
+      }
+    }
+    if (!Number.isFinite(best) || best < 1) return { x: 0, y: 0 };
+    const dx = (bx - cx) / best;
+    const dy = (by - cy) / best;
+    // Экран → координаты глаза: обратный поворот ромба.
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    const localX = dx * cos + dy * sin;
+    const localY = -dx * sin + dy * cos;
+    // Чем ближе кубик, тем охотнее глаз косит в его сторону.
+    const near = clamp01(1 - best / (this.cell * this.zoom * 12));
+    const pull = 0.45 + 0.55 * near;
+    return {
+      x: clamp(localX * 0.3 * pull, -0.3, 0.3),
+      y: clamp(localY * 0.14 * pull, -0.14, 0.14),
+    };
   }
 
   /**
@@ -1246,6 +1312,8 @@ export class GameRenderer {
     open: number,
     alpha: number,
     seed: number,
+    rot: number,
+    gaze: { x: number; y: number },
   ): void {
     if (open <= 0.02) return;
     let state = seed >>> 0 || 1;
@@ -1273,8 +1341,8 @@ export class GameRenderer {
     ];
     ctx.save();
     ctx.translate(cx, cy);
-    // Каждый глаз чуть повёрнут по-своему: стая не выглядит строем.
-    ctx.rotate(-0.055 + (rand() - 0.5) * 0.16);
+    // Наклон пришёл при рождении глаза: стая не выглядит строем.
+    ctx.rotate(rot);
     ctx.scale(radius, radius * open);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -1300,7 +1368,8 @@ export class GameRenderer {
         const ey = by + (by - ay) * over * 0.6;
         const mx = (sx + ex) / 2 + (rand() - 0.5) * 0.08;
         const my = (sy + ey) / 2 + (rand() - 0.5) * 0.08;
-        ctx.lineWidth = (1.3 + rand() * 1.5) / radius;
+        // Глаза маленькие: штрих должен остаться штрихом, а не залить ромб.
+        ctx.lineWidth = (0.75 + rand() * 0.75) / radius;
         ctx.globalAlpha = (0.5 + rand() * 0.5) * Math.min(1, alpha * 1.15);
         ctx.beginPath();
         ctx.moveTo(sx, sy);
@@ -1312,12 +1381,13 @@ export class GameRenderer {
     // Зрачок: узкая вертикальная щель — не тонкая линия, а вытянутый листок,
     // нарисованный двумя штрихами с тем же перехлёстом, что и контур.
     const pupilH = 0.36;
-    const pupilW = 0.055 + rand() * 0.022;
+    const pupilW = 0.085 + rand() * 0.03;
     ctx.globalAlpha = Math.min(1, alpha * 1.1);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
     for (let pass = 0; pass < 3; pass += 1) {
-      const ox = (rand() - 0.5) * 0.06;
-      const oy = (rand() - 0.5) * 0.05;
+      // Зрачок стоит там, куда смотрит глаз: смещение ведёт к ближайшему кубику.
+      const ox = gaze.x + (rand() - 0.5) * 0.05;
+      const oy = gaze.y + (rand() - 0.5) * 0.04;
       const h = pupilH * (0.9 + rand() * 0.2);
       const w = pupilW * (0.85 + rand() * 0.35);
       ctx.beginPath();

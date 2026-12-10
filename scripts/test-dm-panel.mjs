@@ -459,25 +459,60 @@ try {
     }
     check('в перспективе куба глаз нет', eyesInPerspective === 0, `глаз=${eyesInPerspective}`);
 
-    // 11.7 У наблюдателя стая глаз раскрывается сама — примерно раз в пять секунд.
+    // 11.7 У наблюдателя глаза раскрываются сами — волнами примерно раз в пять секунд.
     renderer.setPerspective(null);
-    let maxEyes = 0;
+    const seen = new Set();
+    let maxOpen = 0;
     let waves = 0;
     let wasOpen = 0;
+    let minRadius = Number.POSITIVE_INFINITY;
+    let maxRadius = 0;
     for (let i = 0; i < 1_400; i += 1) {
       const nowMs = 4_000 + i * 16;
       renderer.render(nowMs / 1000, nowMs);
-      const open = renderer.eyes.length;
-      maxEyes = Math.max(maxEyes, open);
+      // В списке лежат и ещё не раскрывшиеся глаза: считаем только те, что
+      // сейчас действительно открыты.
+      const alive = renderer.eyes.filter((eye) => {
+        const age = nowMs - eye.startedAt;
+        return age >= 0 && age <= 1_000;
+      });
+      const open = alive.length;
+      for (const eye of alive) {
+        seen.add(eye.startedAt);
+        minRadius = Math.min(minRadius, eye.radius);
+        maxRadius = Math.max(maxRadius, eye.radius);
+      }
+      maxOpen = Math.max(maxOpen, open);
       if (open > 0 && wasOpen === 0) waves += 1;
       wasOpen = open;
     }
-    check('у наблюдателя глаза раскрываются стаей', maxEyes >= 8, `самая большая стая=${maxEyes}`);
+    check('у наблюдателя глаза раскрываются', seen.size >= 8, `глаз=${seen.size}`);
+    check(
+      'глаза открываются друг за другом, а не все сразу',
+      maxOpen >= 2 && maxOpen <= 8,
+      `одновременно=${maxOpen}, всего=${seen.size}`
+    );
     check('глаза приходят волнами, а не текут непрерывно', waves >= 2 && waves <= 6, `волн=${waves}`);
+    check('глаза маленькие', minRadius >= 6 && maxRadius <= 16, `r=${minRadius}..${maxRadius.toFixed(1)}`);
 
     // 11.8 Пылинки, ставшие глазом, на секунду перестают быть пылью.
     const hidden = renderer.motes.filter((mote) => mote.hiddenUntil > 0).length;
     check('часть пыли ушла в глаза', hidden >= 8, `спрятано=${hidden}`);
+
+    // 11.9 Взгляд: зрачок ведёт к ближайшему кубику, а не просто вбок.
+    const toRight = renderer.eyeGaze(200, 200, -0.055, [{ x: 420, y: 200 }]);
+    const toLeft = renderer.eyeGaze(200, 200, -0.055, [{ x: -20, y: 200 }]);
+    const down = renderer.eyeGaze(200, 200, -0.055, [{ x: 200, y: 600 }]);
+    const nearest = renderer.eyeGaze(200, 200, -0.055, [
+      { x: 800, y: 200 },
+      { x: 130, y: 200 },
+    ]);
+    const none = renderer.eyeGaze(200, 200, -0.055, []);
+    check('глаз смотрит вправо на правый кубик', toRight.x > 0.1, `x=${toRight.x.toFixed(2)}`);
+    check('глаз смотрит влево на левый кубик', toLeft.x < -0.1, `x=${toLeft.x.toFixed(2)}`);
+    check('глаз смотрит вниз на нижний кубик', down.y > 0.05, `y=${down.y.toFixed(2)}`);
+    check('из двух кубиков глаз выбирает ближний', nearest.x < -0.1, `x=${nearest.x.toFixed(2)}`);
+    check('без кубиков зрачок смотрит прямо', none.x === 0 && none.y === 0);
   }
 
   // 12. Панель взгляда на странице: три куба, крестик и запрет занятого куба.
