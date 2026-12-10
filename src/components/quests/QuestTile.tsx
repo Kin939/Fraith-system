@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   Clock3,
   Lock,
@@ -56,10 +55,18 @@ const STATUS_META: Record<
 
 /** Wide, horizontal card geometry — quest tiles are rectangles, never squares. */
 const MEDIA_WIDTH: Record<TileSize, string> = {
-  compact: 'w-[68px]',
-  normal: 'w-[92px]',
-  large: 'w-[112px]',
-  huge: 'w-[136px]',
+  compact: '68px',
+  normal: '92px',
+  large: '112px',
+  huge: '136px',
+};
+
+/** На сколько картинка выдвигается при наведении курсора. */
+const MEDIA_HOVER_WIDTH: Record<TileSize, string> = {
+  compact: '104px',
+  normal: '136px',
+  large: '156px',
+  huge: '180px',
 };
 
 const TILE_MIN_HEIGHT: Record<TileSize, string> = {
@@ -92,8 +99,6 @@ export const QuestTile: React.FC<QuestTileProps> = ({
   const hideDescription = isCompact;
 
   const ratio = Math.min(1, Math.max(0, quest.progressCurrent / Math.max(1, quest.progressTarget)));
-  const segmentCount = quest.progressTarget === 5 ? 5 : 10;
-  const filledSegments = Math.round(ratio * segmentCount);
   const statusInfo = STATUS_META[quest.status] ?? STATUS_META.active;
   const accent = resolveQuestAccent(quest);
   const emblem = questEmblemUrl(quest.tileStyle?.emblem);
@@ -113,7 +118,11 @@ export const QuestTile: React.FC<QuestTileProps> = ({
           onSelect();
         }
       }}
-      style={questTileCssVars(quest)}
+      style={{
+        ...questTileCssVars(quest),
+        '--q-media': MEDIA_WIDTH[tileSize],
+        '--q-media-hover': MEDIA_HOVER_WIDTH[tileSize],
+      } as React.CSSProperties}
       className={`quest-tile group flex w-full items-stretch text-left ${TILE_MIN_HEIGHT[tileSize]} ${
         selected ? 'quest-tile--selected' : ''
       } ${important ? 'quest-tile--important' : ''} cursor-pointer`}
@@ -125,9 +134,7 @@ export const QuestTile: React.FC<QuestTileProps> = ({
       )}
 
       {/* Left media plate keeps the card rectangular & wide */}
-      <div
-        className={`relative z-10 ml-[2px] shrink-0 self-stretch overflow-hidden border-r border-border/70 bg-deep/70 ${MEDIA_WIDTH[tileSize]}`}
-      >
+      <div className="quest-tile__media relative z-10 ml-[2px] shrink-0 self-stretch overflow-hidden border-r border-[var(--q-border)] bg-[var(--q-surface)]">
         {coverUrl ? (
           <img
             src={coverUrl}
@@ -147,7 +154,7 @@ export const QuestTile: React.FC<QuestTileProps> = ({
                 }`}
               />
             ) : (
-              <span className="text-muted opacity-70">{statusInfo.icon}</span>
+              <span className="text-[var(--q-text-muted)] opacity-70">{statusInfo.icon}</span>
             )}
           </div>
         )}
@@ -166,7 +173,7 @@ export const QuestTile: React.FC<QuestTileProps> = ({
         <div className="space-y-1.5 min-w-0">
           <div className="flex items-start justify-between gap-2">
             <h3
-              className={`min-w-0 font-medium text-text leading-snug ${
+              className={`min-w-0 font-medium text-[var(--q-text)] leading-snug ${
                 isCompact
                   ? 'text-sm line-clamp-1'
                   : isLarge
@@ -185,7 +192,7 @@ export const QuestTile: React.FC<QuestTileProps> = ({
                   onToggleImportant?.(quest);
                 }}
                 className={`p-0.5 transition-colors shrink-0 ${
-                  important ? 'text-[var(--q-accent)]' : 'text-muted hover:text-text'
+                  important ? 'text-[var(--q-accent)]' : 'text-[var(--q-text-muted)] hover:text-[var(--q-text)]'
                 }`}
                 title={important ? 'Снять отметку важного' : 'Отметить важным квестом'}
               >
@@ -199,7 +206,7 @@ export const QuestTile: React.FC<QuestTileProps> = ({
           </div>
 
           <div className="flex items-center gap-[7px] flex-wrap">
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-secondary">
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--q-text-soft)]">
               <span className={`w-1.5 h-1.5 rounded-full ${statusInfo.dotClass}`} />
               <span>{statusInfo.label}</span>
             </span>
@@ -209,18 +216,9 @@ export const QuestTile: React.FC<QuestTileProps> = ({
                 <span>ВАЖНО</span>
               </span>
             )}
-            {!isCompact &&
-              quest.status === 'active' &&
-              quest.progressTarget > 0 &&
-              ratio < 0.34 && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] text-muted border border-border/80">
-                  <AlertTriangle className="w-2.5 h-2.5" strokeWidth={1.8} />
-                  <span>риск</span>
-                </span>
-              )}
             {notesCount > 0 && (
               <span
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] text-secondary border border-border/80"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] text-[var(--q-text-soft)] border border-[var(--q-border)]"
                 title={`Заметок отряда: ${notesCount}`}
               >
                 <MessageSquare className="w-2.5 h-2.5" strokeWidth={1.8} />
@@ -241,7 +239,7 @@ export const QuestTile: React.FC<QuestTileProps> = ({
 
           {!hideDescription && (
             <p
-              className={`text-secondary leading-relaxed ${
+              className={`text-[var(--q-text-soft)] leading-relaxed ${
                 isLarge ? 'text-xs sm:text-[13px] line-clamp-2' : 'text-xs line-clamp-1'
               }`}
             >
@@ -250,24 +248,22 @@ export const QuestTile: React.FC<QuestTileProps> = ({
           )}
         </div>
 
-        {/* Segmented progress, laid out horizontally to keep the card wide */}
+        {/* Сплошная шкала: заливка одной линией, без делений */}
         <div className="flex items-center gap-3">
           <div
-            className="grid gap-1 flex-1 min-w-0"
-            style={{ gridTemplateColumns: `repeat(${segmentCount}, minmax(0, 1fr))` }}
+            className="quest-tile__progress relative h-1.5 flex-1 min-w-0 overflow-hidden"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={Math.max(1, quest.progressTarget)}
+            aria-valuenow={quest.progressCurrent}
             aria-label={`Прогресс ${quest.progressCurrent} из ${quest.progressTarget}`}
           >
-            {Array.from({ length: segmentCount }, (_, idx) => {
-              const lit = idx < filledSegments;
-              return (
-                <span
-                  key={idx}
-                  className={`h-1.5 ${lit ? 'quest-tile__progress-lit' : 'bg-deep'}`}
-                />
-              );
-            })}
+            <span
+              className="quest-tile__progress-fill absolute inset-y-0 left-0"
+              style={{ width: `${Math.round(ratio * 100)}%` }}
+            />
           </div>
-          <span className="font-mono text-[11px] text-secondary tabular-nums shrink-0">
+          <span className="font-mono text-[11px] text-[var(--q-text-soft)] tabular-nums shrink-0">
             {quest.progressCurrent}/{quest.progressTarget}
           </span>
         </div>

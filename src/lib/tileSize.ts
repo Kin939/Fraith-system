@@ -41,15 +41,42 @@ export const TILE_SIZE_META: Record<
 const STORAGE_PREFIX = 'fraith.tile-size.';
 const CHANGE_EVENT = 'fraith:tile-size-changed';
 
+/**
+ * Плотность по умолчанию для каждого раздела. Квесты открываются в S:
+ * в колонке списка так влезает вдвое больше поручений.
+ */
+export const TILE_SIZE_DEFAULT: Record<string, TileSize> = {
+  quests: 'compact',
+  talents: 'normal',
+};
+
+/**
+ * Версия ключа хранилища: старый выбор «обычно» был просто дефолтом, и
+ * раздел с новым дефолтом должен один раз начать с него, а не тащить
+ * унаследованное значение.
+ */
+const STORAGE_VERSION: Record<string, string> = {
+  quests: 'v2',
+};
+
 function storageKey(scope: string): string {
-  return `${STORAGE_PREFIX}${scope}`;
+  const version = STORAGE_VERSION[scope];
+  return `${STORAGE_PREFIX}${scope}${version ? `.${version}` : ''}`;
+}
+
+/** Дефолт раздела, если явный fallback не передан. */
+export function defaultTileSize(scope: string): TileSize {
+  return TILE_SIZE_DEFAULT[scope] ?? 'normal';
 }
 
 export function isTileSize(value: unknown): value is TileSize {
   return typeof value === 'string' && (TILE_SIZES as string[]).includes(value);
 }
 
-export function readTileSize(scope: string, fallback: TileSize = 'normal'): TileSize {
+export function readTileSize(
+  scope: string,
+  fallback: TileSize = defaultTileSize(scope)
+): TileSize {
   if (typeof window === 'undefined') return fallback;
   try {
     const raw = window.localStorage.getItem(storageKey(scope));
@@ -77,7 +104,7 @@ export function writeTileSize(scope: string, size: TileSize): void {
  */
 export function useTileSize(
   scope: string,
-  fallback: TileSize = 'normal'
+  fallback: TileSize = defaultTileSize(scope)
 ): [TileSize, (size: TileSize) => void] {
   const [size, setSize] = useState<TileSize>(() => readTileSize(scope, fallback));
 

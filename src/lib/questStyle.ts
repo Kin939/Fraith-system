@@ -183,11 +183,27 @@ export function questEmblemUrl(emblem?: string | null): string | null {
   return getHudAssetUrl(emblem);
 }
 
-/** Inline CSS custom properties consumed by `.quest-tile` styles in index.css. */
+/**
+ * Inline CSS custom properties consumed by `.quest-tile` styles in index.css.
+ *
+ * Палитра квестов не берётся из темы игрока: он может переключить оформление
+ * сайта, а плитка должна остаться такой, какой её настроил Мастер. Поэтому
+ * фон, рамка и текст выводятся из акцента квеста и фиксированной тёмной базы.
+ */
 export function questTileCssVars(
   quest: Pick<Quest, 'status' | 'tileStyle'>
 ): Record<string, string> {
-  return tileCssVars(quest.tileStyle, resolveQuestAccent(quest));
+  const accent = resolveQuestAccent(quest);
+  return {
+    ...tileCssVars(quest.tileStyle, accent),
+    '--q-surface': `color-mix(in srgb, ${accent} 6%, #0e1117)`,
+    '--q-surface-raised': `color-mix(in srgb, ${accent} 12%, #141922)`,
+    '--q-border': `color-mix(in srgb, ${accent} 24%, rgba(238, 240, 245, 0.1))`,
+    '--q-track': 'rgba(238, 240, 245, 0.1)',
+    '--q-text': '#eef0f5',
+    '--q-text-soft': 'rgba(238, 240, 245, 0.72)',
+    '--q-text-muted': 'rgba(238, 240, 245, 0.5)',
+  };
 }
 
 /** Talents default to an arcane violet, gold when marked as a key talent. */

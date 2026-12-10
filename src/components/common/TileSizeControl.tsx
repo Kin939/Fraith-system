@@ -3,6 +3,7 @@ import { Grid2x2, Grid3x3, LayoutGrid, Square } from 'lucide-react';
 import {
   TILE_SIZES,
   TILE_SIZE_META,
+  defaultTileSize,
   useTileSize,
   type TileSize,
 } from '../../lib/tileSize';
@@ -29,9 +30,9 @@ export const TileSizeControl: React.FC<TileSizeControlProps> = ({
   scope,
   label = 'Размер плиток',
   className = '',
-  fallback = 'normal',
+  fallback,
 }) => {
-  const [size, setSize] = useTileSize(scope, fallback);
+  const [size, setSize] = useTileSize(scope, fallback ?? defaultTileSize(scope));
 
   return (
     <div className={`inline-flex items-center gap-1.5 ${className}`}>

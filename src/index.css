@@ -581,8 +581,17 @@ a.dndsu-source-plaque:hover {
   --q-accent-soft: rgba(0, 229, 255, 0.18);
   --q-accent-strong: rgba(0, 229, 255, 0.5);
   --q-glow: transparent;
-  background-color: var(--surface);
-  border: 1px solid var(--border);
+  /* Палитра квеста не зависит от темы игрока: Мастер настроил вид — он и
+     остаётся, чем бы игрок ни перекрасил сайт. */
+  --q-surface: #11141c;
+  --q-surface-raised: #171b24;
+  --q-border: rgba(238, 240, 245, 0.1);
+  --q-track: rgba(238, 240, 245, 0.1);
+  --q-text: #eef0f5;
+  --q-text-soft: rgba(238, 240, 245, 0.72);
+  --q-text-muted: rgba(238, 240, 245, 0.5);
+  background-color: var(--q-surface);
+  border: 1px solid var(--q-border);
   clip-path: polygon(
     0 0,
     calc(100% - 12px) 0,
@@ -618,7 +627,7 @@ a.dndsu-source-plaque:hover {
 }
 
 .quest-tile--selected {
-  background-color: var(--surface-raised);
+  background-color: var(--q-surface-raised);
   border-color: var(--q-accent) !important;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.07),
@@ -1033,6 +1042,21 @@ a.dndsu-source-plaque:hover {
   color: var(--q-accent);
 }
 
+/* Сплошная шкала прогресса: одна линия заливки на всю ширину плитки. */
+.quest-tile__progress {
+  background: var(--q-track);
+}
+
+.quest-tile__progress-fill {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--q-accent) 60%, #ffffff 8%),
+    var(--q-accent)
+  );
+  box-shadow: 0 0 10px -2px var(--q-accent);
+  transition: width 320ms var(--ease-out-ui);
+}
+
 .quest-tile__progress-lit {
   background: linear-gradient(
     90deg,
@@ -1040,6 +1064,16 @@ a.dndsu-source-plaque:hover {
     var(--q-accent)
   );
   box-shadow: 0 0 8px -2px var(--q-accent);
+}
+
+/* Картинка плитки выдвигается под курсором и прячется обратно. */
+.quest-tile__media {
+  width: var(--q-media, 92px);
+  transition: width 240ms var(--ease-out-ui);
+}
+
+.quest-tile__media:hover {
+  width: var(--q-media-hover, 136px);
 }
 
 /* ==========================================================================

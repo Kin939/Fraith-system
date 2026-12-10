@@ -129,10 +129,10 @@ export const QuestsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Split View: Stack on mobile, 5/7 split on lg+ */}
+      {/* Split View: Stack on mobile, компактная колонка списка на lg+ */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Wide rectangular cards — one per row so quests never look like squares */}
-        <div className="lg:col-span-5 grid grid-cols-1 gap-2.5">
+        <div className="lg:col-span-4 grid grid-cols-1 gap-2.5">
           {filteredQuests.length === 0 ? (
             <div className="glass-panel hud-cut p-6 text-center text-sm text-muted">
               Квестов с выбранным статусом нет
@@ -153,7 +153,7 @@ export const QuestsPage: React.FC = () => {
           )}
         </div>
 
-        <div className="lg:col-span-7 lg:sticky lg:top-6">
+        <div className="lg:col-span-8 lg:sticky lg:top-6">
           <QuestDetail
             quest={selectedQuest}
             isDm={Boolean(isDm)}
