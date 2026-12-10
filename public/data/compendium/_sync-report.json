@@ -1,10 +1,57 @@
 {
- "startedAt": "2026-12-10T13:20:42.791Z",
+ "startedAt": "2026-12-10T13:28:06.064Z",
  "indexes": [
+  {
+   "label": "races",
+   "url": "https://dnd.su/race/",
+   "htmlBytes": 105840,
+   "anchorsWithId": 155,
+   "links": 150,
+   "firstLinks": [
+    {
+     "url": "https://dnd.su/race/92-aarakocra/",
+     "text": "Ааракокра Aarakocra POA"
+    },
+    {
+     "url": "https://dnd.su/race/161-aasimar/",
+     "text": "Аасимар Aasimar VGM"
+    },
+    {
+     "url": "https://dnd.su/multiverse/race/214-autognome/",
+     "text": "Автогном Autognome SAS"
+    }
+   ],
+   "hrefSample": [
+    "href='/race/'",
+    "href=\"/race/\"",
+    "href=\"/beta/img/sprite.svg#race\"",
+    "href=\"/backgrounds/\"",
+    "href=\"/feats/\"",
+    "href=\"/login/vkontakte/?from=%2Frace%2F\"",
+    "href=\"/login/yandex/?from=%2Frace%2F\"",
+    "href=\"/race/92-aarakocra/\"",
+    "href=\"/race/161-aasimar/\"",
+    "href=\"/multiverse/race/214-autognome/\"",
+    "href=\"/multiverse/race/213-astral-elf/\""
+   ],
+   "scripts": [
+    "https://www.googletagmanager.com/gtag/js?id=G-P6QSMG73H5",
+    "/beta/js/pack.common.min.js?v=3.0.142",
+    "/beta/js/common.min.js?v=3.0.142",
+    "/beta/js/page.race.min.js?v=3.0.142"
+   ],
+   "ajaxHints": [
+    "/img/favicon/manifest.json",
+    "https://fonts.googleapis.com",
+    "https://fonts.googleapis.com/css?family=Open+Sans:300,300i,400,400i,500,500i,600,60",
+    "https://fonts.googleapis.com/css2?family=Neucha&display=swap"
+   ],
+   "slugHits": []
+  },
   {
    "label": "homebrew-feats",
    "url": "https://dnd.su/homebrew/feats/",
-   "htmlBytes": 89873,
+   "htmlBytes": 89809,
    "anchorsWithId": 5,
    "links": 107,
    "firstLinks": [
@@ -49,7 +96,7 @@
   {
    "label": "feats",
    "url": "https://dnd.su/feats/",
-   "htmlBytes": 87756,
+   "htmlBytes": 87579,
    "anchorsWithId": 5,
    "links": 105,
    "firstLinks": [
@@ -90,72 +137,125 @@
     "https://fonts.googleapis.com/css2?family=Neucha&display=swap"
    ],
    "slugHits": []
+  },
+  {
+   "label": "backgrounds",
+   "url": "https://dnd.su/backgrounds/",
+   "htmlBytes": 93475,
+   "anchorsWithId": 5,
+   "links": 89,
+   "firstLinks": [
+    {
+     "url": "https://dnd.su/backgrounds/757-entertainer/",
+     "text": "Артист"
+    },
+    {
+     "url": "https://dnd.su/backgrounds/758-urchin/",
+     "text": "Беспризорник"
+    },
+    {
+     "url": "https://dnd.su/backgrounds/759-noble/",
+     "text": "Благородный"
+    }
+   ],
+   "hrefSample": [
+    "href='/backgrounds/'",
+    "href=\"https://next.dnd.su/backgrounds/\"",
+    "href=\"/race/\"",
+    "href=\"/beta/img/sprite.svg#race\"",
+    "href=\"/backgrounds/\"",
+    "href=\"/feats/\"",
+    "href=\"/login/vkontakte/?from=%2Fbackgrounds%2F\"",
+    "href=\"/login/yandex/?from=%2Fbackgrounds%2F\"",
+    "href=\"/homebrew/backgrounds/\"",
+    "href='/backgrounds/757-entertainer/'"
+   ],
+   "scripts": [
+    "https://www.googletagmanager.com/gtag/js?id=G-P6QSMG73H5",
+    "/beta/js/pack.common.min.js?v=3.0.142",
+    "/beta/js/common.min.js?v=3.0.142"
+   ],
+   "ajaxHints": [
+    "/img/favicon/manifest.json",
+    "https://fonts.googleapis.com",
+    "https://fonts.googleapis.com/css?family=Open+Sans:300,300i,400,400i,500,500i,600,60",
+    "https://fonts.googleapis.com/css2?family=Neucha&display=swap"
+   ],
+   "slugHits": [
+    "<a href='/backgrounds/757-entertainer/' class='list-item-wrapper'>",
+    "<a href='/backgrounds/758-urchin/' class='list-item-wrapper'>",
+    "<a href='/backgrounds/759-noble/' class='list-item-wrapper'>",
+    "<a href='/backgrounds/760-guild-artisan/' class='list-item-wrapper'>",
+    "<a href='/backgrounds/761-sailor/' class='list-item-wrapper'>"
+   ]
   }
  ],
  "samples": [
   {
-   "url": "https://dnd.su/feats/101-actor/",
-   "kind": "feat",
-   "headline": "Артистичный [Actor]PH14 PH24",
-   "sourceTitle": "Черты",
-   "firstParagraph": "Научившись театральному искусству и подражанию, вы получаете следующие преимущества:",
-   "traitsFound": 0,
-   "labelProbe": "Артистичный / Черты D&D 5 / Player's Handbook Артистичный — Черты Артистичный [Actor]PH14 PH24 Распечатать Научившись театральному искусству и подражанию, вы получаете следующие преимущества: Увеличьте значение Харизмы на 1 при максимуме 20. Вы совершаете с преимуществом проверки Харизмы (Выступление) и Харизма (Обман), когда пытаетесь выдать себя за кого-то другого. Вы можете подражать речи кого-"
+   "url": "https://dnd.su/race/92-aarakocra/",
+   "kind": "race",
+   "headline": "Ааракокра [Aarakocra]",
+   "sourceTitle": "Princes of the Apocalypse",
+   "firstParagraph": "Живущие в изоляции высоко в горах на вершинах самых высоких деревьев, ааракокры, называемые иногда «птичьим народом», вызывают страх и удивление. Многие ааракок",
+   "traitsFound": 8,
+   "labelProbe": "Источник: «Princes of the Apocalypse» Живущие в изоляции высоко в горах на вершинах самых высоких деревьев, ааракокры, называемые иногда «птичьим народом», вызывают страх и удивление. Многие ааракокры даже не являются уроженцами Материального Плана. Они родом из мира, находящегося очень далеко — с бескрайних просторов Стихийного Плана Воздуха. Это иммигранты, беженцы, разведчики и исследователи, а"
   },
   {
-   "url": "https://dnd.su/feats/102-athlete/",
-   "kind": "feat",
-   "headline": "Атлетичный [Athlete]PH14 PH24",
-   "sourceTitle": "Черты",
-   "firstParagraph": "Вы прошли интенсивную физическую подготовку и получаете следующие преимущества:",
-   "traitsFound": 0,
-   "labelProbe": "Атлетичный / Черты D&D 5 / Player's Handbook Атлетичный — Черты Атлетичный [Athlete]PH14 PH24 Распечатать Вы прошли интенсивную физическую подготовку и получаете следующие преимущества: Увеличьте значение Силы или Ловкости на 1 при максимуме 20. Если вы лежите ничком, вставание использует только 5 футов перемещения. Лазание не заставляет вас тратить дополнительное перемещение. Вы можете совершать "
+   "url": "https://dnd.su/race/161-aasimar/",
+   "kind": "race",
+   "headline": "Аасимар [Aasimar]",
+   "sourceTitle": "Расы и происхождения",
+   "firstParagraph": "Аасимары несут в себе дух небесного света. Они происходят от людей, осененных силой с Горы Селестии, божественных чертогов многих законно–добрых божеств. Аасима",
+   "traitsFound": 12,
+   "labelProbe": "Источник: «Volo's guide to monsters» Я видел её, окутанную крыльями из чистого света, её глаза сияли яростью богов. Костяные дьяволы замерли, прикрывая лица. Её клинок, а теперь уже меч света, взметнулся раз, другой, третий. Головы дьяволов летели на землю, одна за другой. Так мы и узнали, что в составе нашего разношерстного отряда есть аасимар. — Гелдон Пэрл, О тирании Драконов Аасимары несут в с"
   },
   {
-   "url": "https://dnd.su/feats/105-grappler/",
-   "kind": "feat",
-   "headline": "Борец [Grappler]PH14 PH24",
-   "sourceTitle": "Черты",
-   "firstParagraph": "Вы развили навыки, нужные для тесного захвата противников. Вы получаете следующие преимущества:",
-   "traitsFound": 0,
-   "labelProbe": "Борец / Черты D&D 5 / Player's Handbook Борец — Черты Борец [Grappler]PH14 PH24 Распечатать Требование: Сила 13 или выше Вы развили навыки, нужные для тесного захвата противников. Вы получаете следующие преимущества: Вы совершаете с преимуществом броски атаки по существу, которое держите в захвате. Вы можете действием попытаться скрутить схваченное вами существо. Для этого совершите ещё одну прове"
+   "url": "https://dnd.su/multiverse/race/214-autognome/",
+   "kind": "race",
+   "headline": "Автогном [Autognome]",
+   "sourceTitle": "Spelljammer: Adventures in Space",
+   "firstParagraph": "Когда вы создаёте своего персонажа в D&D, вы решаете, является ли он представителем человеческой расы или одной из фантастических рас, включая те, что представл",
+   "traitsFound": 10,
+   "labelProbe": "Источник: «Spelljammer: Adventures in Space» Создание вашего персонажа Когда вы создаёте своего персонажа в D&D, вы решаете, является ли он представителем человеческой расы или одной из фантастических рас, включая те, что представлены в этой главе. Если вы создаёте персонажа, используя опцию расы, представленную здесь, следуйте описанным ниже правилам. Увеличение характеристик При определении знач"
   },
   {
-   "url": "https://dnd.su/feats/103-alert/",
-   "kind": "feat",
-   "headline": "DnD.su",
-   "sourceTitle": "Черты",
-   "firstParagraph": "На данный момент в галерее нет изображений.",
-   "traitsFound": 0,
-   "labelProbe": "Бдительный / Черты D&D 5 / Player's Handbook Бдительный — Черты Комментарии mnogotochnik 2 года назад # Будет ли это работать с трансом у эльфов? Во время \"сна\" они, пусть и не полностью, но в сознании. Возможно ли во время транса застать в расплох бдительного эльфа? 02022005 2 года назад # Эльф не будет бессознателен. Сон или транс — не бессознательность. Лев Кренов ответил 02022005 2 года назад "
+   "url": "https://dnd.su/race/167-bugbear/",
+   "kind": "race",
+   "headline": "Багбир [Bugbear]",
+   "sourceTitle": "Расы и происхождения",
+   "firstParagraph": "Багбиры фигурируют в страшилках многих рас – громадные, волосатые твари, которые крадутся в тени, тихо как кошки. Если вы будете идти по лесу один, то багбир пр",
+   "traitsFound": 12,
+   "labelProbe": "Источник: «Volo's guide to monsters» Багбиры фигурируют в страшилках многих рас – громадные, волосатые твари, которые крадутся в тени, тихо как кошки. Если вы будете идти по лесу один, то багбир протянет свои лапы из кустов и задушит вас. Если Вы ночью отойдете слишком далеко от дома, то багбиры схватят вас, чтобы сожрать в своей берлоге. Если багбир отрезает вам голову, ваша душа остается заперто"
   },
   {
-   "url": "https://dnd.su/feats/104-war-caster/",
-   "kind": "feat",
-   "headline": "Боевой заклинатель [War Caster]PH14 PH24",
-   "sourceTitle": "Черты",
-   "firstParagraph": "Вы научились накладывать заклинания в пылу сражения и узнали техники, дающие следующие преимущества:",
-   "traitsFound": 0,
-   "labelProbe": "Боевой заклинатель / Черты D&D 5 / Player's Handbook Боевой заклинатель — Черты Боевой заклинатель [War Caster]PH14 PH24 Распечатать Требование: Способность накладывать хотя бы одно заклинание Вы научились накладывать заклинания в пылу сражения и узнали техники, дающие следующие преимущества: Вы совершаете с преимуществом спасброски Телосложения для поддержания концентрации на заклинании при получ"
+   "url": "https://dnd.su/multiverse/race/213-astral-elf/",
+   "kind": "race",
+   "headline": "Астральный эльф [Astral elf]",
+   "sourceTitle": "Spelljammer: Adventures in Space",
+   "firstParagraph": "Когда вы создаёте своего персонажа в D&D, вы решаете, является ли он представителем человеческой расы или одной из фантастических рас, включая те, что представл",
+   "traitsFound": 10,
+   "labelProbe": "Источник: «Spelljammer: Adventures in Space» Создание вашего персонажа Когда вы создаёте своего персонажа в D&D, вы решаете, является ли он представителем человеческой расы или одной из фантастических рас, включая те, что представлены в этой главе. Если вы создаёте персонажа, используя опцию расы, представленную здесь, следуйте описанным ниже правилам. Увеличение характеристик При определении знач"
   },
   {
-   "url": "https://dnd.su/feats/106-lucky/",
-   "kind": "feat",
-   "headline": "Везунчик [Lucky]PH14 PH24",
-   "sourceTitle": "Черты",
-   "firstParagraph": "Вам непонятным образом везёт как раз тогда, когда это нужно.",
-   "traitsFound": 0,
-   "labelProbe": "Везунчик / Черты D&D 5 / Player's Handbook Везунчик — Черты Везунчик [Lucky]PH14 PH24 Распечатать Вам непонятным образом везёт как раз тогда, когда это нужно. У вас есть 3 единицы удачи. Каждый раз, когда вы совершаете бросок атаки, проверку характеристики или спасбросок, вы можете потратить одну единицу удачи, чтобы бросить дополнительный к20. Вы можете решить потратить единицу удачи после броска"
+   "url": "https://dnd.su/race/162-vedalken/",
+   "kind": "race",
+   "headline": "Ведалкен [Vedalken]",
+   "sourceTitle": "Расы и происхождения",
+   "firstParagraph": "Ничто не идеально. Ведалкены верят в это и восхваляют это. Каждое несовершенство —это шанс на улучшение, и не важно, что это —закон или наука.",
+   "traitsFound": 10,
+   "labelProbe": "Источник: «Guildmasters' guide to Ravnica» Ничто не идеально. Ведалкены верят в это и восхваляют это. Каждое несовершенство —это шанс на улучшение, и не важно, что это —закон или наука. Прогресс —это бесконечный поход в сторону совершенства, которого мы можем никогда не достичь. Оно побуждает ведалкенов выполнять свою работу с невероятным энтузиазмом, никогда не останавливаясь после неудачи и восх"
   }
  ],
  "errors": [],
+ "totals": {
+  "races.json": 150,
+  "feats.json": 211,
+  "backgrounds.json": 89
+ },
  "featHeads": [
   "DnD.su",
   "Черты",
   "Черты"
  ],
- "totals": {
-  "feats.json": 211
- },
- "finishedAt": "2026-12-10T13:21:14.593Z"
+ "finishedAt": "2026-12-10T13:29:15.703Z"
 }
