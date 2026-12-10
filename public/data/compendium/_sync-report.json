@@ -1,10 +1,10 @@
 {
- "startedAt": "2026-12-10T13:28:06.064Z",
+ "startedAt": "2026-12-10T13:32:30.382Z",
  "indexes": [
   {
    "label": "races",
    "url": "https://dnd.su/race/",
-   "htmlBytes": 105840,
+   "htmlBytes": 105743,
    "anchorsWithId": 155,
    "links": 150,
    "firstLinks": [
@@ -51,7 +51,7 @@
   {
    "label": "homebrew-feats",
    "url": "https://dnd.su/homebrew/feats/",
-   "htmlBytes": 89809,
+   "htmlBytes": 89734,
    "anchorsWithId": 5,
    "links": 107,
    "firstLinks": [
@@ -96,7 +96,7 @@
   {
    "label": "feats",
    "url": "https://dnd.su/feats/",
-   "htmlBytes": 87579,
+   "htmlBytes": 87661,
    "anchorsWithId": 5,
    "links": 105,
    "firstLinks": [
@@ -141,7 +141,7 @@
   {
    "label": "backgrounds",
    "url": "https://dnd.su/backgrounds/",
-   "htmlBytes": 93475,
+   "htmlBytes": 93373,
    "anchorsWithId": 5,
    "links": 89,
    "firstLinks": [
@@ -257,5 +257,5 @@
   "Черты",
   "Черты"
  ],
- "finishedAt": "2026-12-10T13:29:15.703Z"
+ "finishedAt": "2026-12-10T13:33:40.478Z"
 }
