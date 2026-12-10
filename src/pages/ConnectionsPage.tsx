@@ -4,7 +4,8 @@ import { NpcCard } from '../components/connections/NpcCard';
 import { NpcEditor } from '../components/connections/NpcEditor';
 import { apiFetch } from '../lib/api';
 import { NPC_ATTITUDE_META, NPC_ATTITUDE_OPTIONS } from '../lib/npc';
-import { useCampaignStore } from '../lib/store';
+import { SectionSkeleton } from '../components/common/SectionSkeleton';
+import { useCampaignStore, useSectionData } from '../lib/store';
 import type { CampaignNpc, NpcAttitude } from '../lib/types';
 
 type AttitudeFilter = 'all' | NpcAttitude;
@@ -15,6 +16,9 @@ export const ConnectionsPage: React.FC = () => {
   const npcs = useCampaignStore((s) => s.npcs);
   const setNpcs = useCampaignStore((s) => s.setNpcs);
   const pushToast = useCampaignStore((s) => s.pushToast);
+
+  // Связи — это NPC: грузим их по открытию вкладки.
+  const ready = useSectionData('npcs');
 
   const isDm = user?.role === 'dm';
 
@@ -91,6 +95,8 @@ export const ConnectionsPage: React.FC = () => {
       });
     }
   };
+
+  if (!ready) return <SectionSkeleton title="Связи" />;
 
   return (
     <div className="space-y-6">

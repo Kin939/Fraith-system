@@ -7,7 +7,8 @@ import { TalentDetail } from '../components/talents/TalentDetail';
 import { TalentGrid } from '../components/talents/TalentGrid';
 import { TalentTree } from '../components/talents/TalentTree';
 import { patchTalentTile } from '../lib/api';
-import { useCampaignStore } from '../lib/store';
+import { SectionSkeleton } from '../components/common/SectionSkeleton';
+import { useCampaignStore, useSectionData } from '../lib/store';
 import { tileNodePx, useTileSize } from '../lib/tileSize';
 import type { TalentNode } from '../lib/types';
 
@@ -19,6 +20,9 @@ export const TalentsPage: React.FC = () => {
   const nodes = useCampaignStore((s) => s.talentNodes);
   const setTalentsBundle = useCampaignStore((s) => s.setTalentsBundle);
   const pushToast = useCampaignStore((s) => s.pushToast);
+
+  // Дерево тянется по открытию вкладки: на входе в портал его никто не ждёт.
+  const ready = useSectionData('talents');
 
   const isDm = user?.role === 'dm';
   const [view, setView] = useState<TalentsView>('tree');
@@ -60,6 +64,8 @@ export const TalentsPage: React.FC = () => {
       });
     }
   };
+
+  if (!ready) return <SectionSkeleton title="Дерево талантов" />;
 
   return (
     <div className="space-y-6">

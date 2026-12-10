@@ -4,7 +4,8 @@ import { TileSizeControl } from '../components/common/TileSizeControl';
 import { QuestDetail } from '../components/quests/QuestDetail';
 import { QuestTile } from '../components/quests/QuestTile';
 import { patchQuestTile } from '../lib/api';
-import { useCampaignStore } from '../lib/store';
+import { SectionSkeleton } from '../components/common/SectionSkeleton';
+import { useCampaignStore, useSectionData } from '../lib/store';
 import { useTileSize } from '../lib/tileSize';
 import type { Quest } from '../lib/types';
 
@@ -17,6 +18,9 @@ export const QuestsPage: React.FC = () => {
   const setActiveTab = useCampaignStore((s) => s.setActiveTab);
   const focusQuestInDm = useCampaignStore((s) => s.focusQuestInDm);
   const pushToast = useCampaignStore((s) => s.pushToast);
+
+  // Квесты грузятся, когда вкладку открыли, — а не на входе в портал.
+  const ready = useSectionData('quests');
 
   const [selectedId, setSelectedId] = useState<number | null>(quests[0]?.id ?? null);
   const [statusFilter, setStatusFilter] = useState<QuestStatusFilter>('all');
@@ -67,6 +71,8 @@ export const QuestsPage: React.FC = () => {
   const handleEditStyle = (quest: Quest) => {
     focusQuestInDm(quest.id);
   };
+
+  if (!ready) return <SectionSkeleton title="Квесты" />;
 
   return (
     <div className="space-y-6">

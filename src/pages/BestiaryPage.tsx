@@ -9,7 +9,8 @@ import {
   importDndsuBestiary,
   type BestiaryImportProgress,
 } from '../lib/bestiaryImport';
-import { useCampaignStore } from '../lib/store';
+import { SectionSkeleton } from '../components/common/SectionSkeleton';
+import { useCampaignStore, useSectionData } from '../lib/store';
 import type { BestiaryCreature, BestiaryImportStatus } from '../lib/types';
 
 const PAGE_SIZE = 48;
@@ -38,6 +39,9 @@ export const BestiaryPage: React.FC = () => {
   const refreshBestiary = useCampaignStore((s) => s.refreshBestiary);
   const setActiveTab = useCampaignStore((s) => s.setActiveTab);
   const pushToast = useCampaignStore((s) => s.pushToast);
+
+  // Каталог грузится по открытию вкладки, а не на входе в портал.
+  const ready = useSectionData('bestiary');
 
   const [selectedCreature, setSelectedCreature] = useState<BestiaryCreature | null>(null);
   const [query, setQuery] = useState('');
@@ -189,6 +193,8 @@ export const BestiaryPage: React.FC = () => {
       });
     }
   };
+
+  if (!ready) return <SectionSkeleton title="Бестиарий" />;
 
   return (
     <div className="space-y-6">

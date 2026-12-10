@@ -3281,6 +3281,41 @@ app.get('/chat/unread', async (c) => {
 });
 
 /**
+ * Мелочь для оболочки портала: вдохновение, баннер следующей сессии и счётчики
+ * непрочитанного.
+ *
+ * Раньше всё это приезжало вместе с `/api/chat` — а тот отдаёт двести сообщений
+ * и всех пользователей с аватарами. Вход в портал ждал этот чемодан, хотя
+ * оболочке нужны три числа. Сообщения теперь грузит сам мессенджер, когда его
+ * открыли.
+ */
+app.get('/shell', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Необходима авторизация' }, 401);
+  const campaignId = getCampaignId(c.env);
+
+  const [pool, nextSession, readState] = await Promise.all([
+    c.env.DB.prepare(`SELECT points FROM inspiration_pool WHERE campaign_id = ?`)
+      .bind(campaignId)
+      .first<{ points: number }>(),
+    getNextSessionBanner(c.env.DB, campaignId),
+    getChatReadState(c.env.DB, user.id),
+  ]);
+  const unreadMentions = await countUnreadMentions(
+    c.env.DB,
+    user.id,
+    readState.lastReadMessageId
+  );
+
+  return c.json({
+    inspirationPoints: pool?.points ?? 0,
+    nextSession,
+    unreadChatCount: readState.unreadCount,
+    unreadMentionCount: unreadMentions,
+  });
+});
+
+/**
  * Кружок непрочитанных на вкладке «Мессенджер».
  * `lastMessageId` можно не передавать — тогда отмечаем всё прочитанным.
  */

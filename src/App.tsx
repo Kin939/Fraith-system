@@ -11,7 +11,7 @@ import { prefetchSection, prefetchSectionsOnIdle } from './lib/prefetch';
 import { useAuth } from './hooks/useAuth';
 import { useWebSocket } from './hooks/useWebSocket';
 import type { CompendiumKind } from './lib/compendium';
-import { useCampaignStore } from './lib/store';
+import { useCampaignStore, type CampaignTabId, type SectionId } from './lib/store';
 import { clearChatDeepLink, parseChatDeepLink, readChatDeepLink } from './lib/deepLink';
 import { fetchPushStatus, getPermissionState, syncSubscription } from './lib/pushClient';
 import { LoginPage } from './pages/LoginPage';
@@ -29,6 +29,28 @@ const CombatPage = lazyPage(() => import('./pages/CombatPage'), 'CombatPage');
 const LiteraturePage = lazyPage(() => import('./pages/LiteraturePage'), 'LiteraturePage');
 const DmPage = lazyPage(() => import('./pages/DmPage'), 'DmPage');
 const GamePage = lazyPage(() => import('./pages/GamePage'), 'GamePage');
+
+/**
+ * Что нужно каждой вкладке.
+ *
+ * Раньше это приезжало всё сразу на входе: портал показывал «Подключение к
+ * столу кампании…», пока не приедет кампания целиком — вместе с чатом,
+ * каталогами и панелью мастера. Теперь вкладка просит свой срез, когда её
+ * открыли, а оболочка живёт на одном маленьком `/api/shell`.
+ */
+const TAB_SECTIONS: Partial<Record<CampaignTabId, SectionId[]>> = {
+  character: ['characters'],
+  quests: ['quests'],
+  bestiary: ['bestiary'],
+  spells: ['spells', 'characters'],
+  artifacts: ['characters'],
+  species: ['characters'],
+  backgrounds: ['characters'],
+  connections: ['npcs'],
+  talents: ['talents'],
+  chat: ['characters'],
+  dm: ['characters', 'quests', 'bestiary', 'spells', 'talents', 'npcs'],
+};
 
 class PageErrorBoundary extends React.Component<
   { resetKey: string; children: React.ReactNode },
@@ -103,8 +125,16 @@ export const App: React.FC = () => {
   const dismissToast = useCampaignStore((s) => s.dismissToast);
   const focusChatMessage = useCampaignStore((s) => s.focusChatMessage);
   const setActiveTab = useCampaignStore((s) => s.setActiveTab);
+  const ensureSections = useCampaignStore((s) => s.ensureSections);
 
   useWebSocket();
+
+  // Открыли вкладку — сразу просим её срез: чанк раздела и данные едут
+  // параллельно, а не друг за другом.
+  useEffect(() => {
+    const ids = TAB_SECTIONS[activeTab];
+    if (ids && ids.length > 0) ensureSections(ids);
+  }, [activeTab, ensureSections]);
 
   /**
    * Переход из системного уведомления (Web Push): открываем мессенджер и

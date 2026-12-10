@@ -25,7 +25,8 @@ import {
   type CompendiumResponse,
 } from '../lib/compendium';
 import { filterCompendiumResponse, loadStaticCompendium } from '../lib/compendiumData';
-import { useCampaignStore } from '../lib/store';
+import { SectionSkeleton } from '../components/common/SectionSkeleton';
+import { useCampaignStore, useSectionData } from '../lib/store';
 import type { PlayerId } from '../lib/types';
 
 type EntryFilter = 'all' | 'obtained' | 'missing' | 'selected' | 'free';
@@ -116,6 +117,9 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
   const user = useCampaignStore((s) => s.user);
   const pushToast = useCampaignStore((s) => s.pushToast);
   const charactersById = useCampaignStore((s) => s.charactersById);
+
+  // Компендиуму нужны профили героев: грузим срез по открытию вкладки.
+  const ready = useSectionData('characters');
   const meta = COMPENDIUM_META[kind];
   const isDm = user?.role === 'dm';
   const isArtifact = kind === 'artifact';
@@ -301,6 +305,8 @@ export const CompendiumPage: React.FC<CompendiumPageProps> = ({ kind }) => {
   };
 
   const filters = isArtifact ? ARTIFACT_FILTERS : SELECTION_FILTERS;
+
+  if (!ready) return <SectionSkeleton title="Компендиум" />;
 
   return (
     <div className="space-y-6">

@@ -1,5 +1,7 @@
+import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
 import { apiFetch } from './api';
+import { isSheetLocallyBusy } from './syncTracker';
 import {
   applyThemeToDocument,
   DEFAULT_ANIME_THEME,
@@ -45,6 +47,22 @@ export type CampaignTabId =
   | 'dm'
   /** Секретная мини-игра: открывается только с индикатора «В сети». */
   | 'game';
+
+/**
+ * Срез данных портала. Вкладка открывается — грузится только её срез; лист
+ * персонажа живёт под ключом `player:N`.
+ */
+export type SectionId =
+  | 'quests'
+  | 'bestiary'
+  | 'spells'
+  | 'talents'
+  | 'npcs'
+  | 'characters'
+  | 'rolls'
+  | `player:${number}`;
+
+export type SectionStatus = 'idle' | 'loading' | 'ready';
 
 export interface TypingMember {
   userId: number;
@@ -192,12 +210,73 @@ interface CampaignState {
   pushToast: (notice: Omit<ToastNotice, 'id'>) => void;
   dismissToast: (id: string) => void;
 
-  bootstrapCampaignData: () => Promise<void>;
+  /** Какие срезы уже загружены: вкладка показывает скелетон, пока своего нет. */
+  sections: Partial<Record<SectionId, SectionStatus>>;
+  /** Загрузить срезы вкладки (бесплатно, если уже грузятся или загружены). */
+  ensureSections: (ids: SectionId[]) => void;
+  /** Дешёвый старт оболочки: счётчики, баннер сессии, вдохновение. */
+  loadShell: () => Promise<void>;
   refreshBestiary: () => Promise<void>;
   refreshNpcs: () => Promise<void>;
 }
 
-export const useCampaignStore = create<CampaignState>((set, get) => ({
+export const useCampaignStore = create<CampaignState>((set, get) => {
+  /**
+   * Загрузчики срезов. Каждый срез — один запрос и раскладка в стор: ничего
+   * «на всякий случай» на входе больше нет.
+   */
+  const sectionLoaders: Record<string, () => Promise<void>> = {
+    quests: () => get().refreshQuests(),
+    bestiary: () => get().refreshBestiary(),
+    npcs: () => get().refreshNpcs(),
+    spells: async () => {
+      const res = await apiFetch<{ spells: Spell[] }>('/api/spells');
+      set({ spells: res.spells });
+    },
+    talents: async () => {
+      const res = await apiFetch<{
+        inspirationPoints: number;
+        nodes: TalentNode[];
+        purchases: PurchasedTalent[];
+      }>('/api/talents');
+      set({
+        inspirationPoints: res.inspirationPoints,
+        talentNodes: res.nodes,
+        talentPurchases: res.purchases,
+      });
+    },
+    characters: async () => {
+      const res = await apiFetch<{ characters: CharacterProfile[] }>('/api/characters');
+      const next: Partial<Record<PlayerId, CharacterProfile>> = {};
+      for (const profile of res.characters) next[profile.playerId] = profile;
+      set((s) => ({ charactersById: { ...s.charactersById, ...next } }));
+    },
+    rolls: async () => {
+      const res = await apiFetch<{ rolls: RollLogEntry[] }>('/api/rolls');
+      set({ rolls: res.rolls });
+    },
+  };
+
+  /** Лист персонажа: профиль, журнал и изученные заклинания одним запросом. */
+  const loadPlayerBundle = async (playerId: PlayerId): Promise<void> => {
+    if (isSheetLocallyBusy(playerId)) throw new Error('Лист сейчас правится локально');
+    const res = await apiFetch<{
+      profile: CharacterProfile | null;
+      journal: JournalEntry;
+      learnedSpells: LearnedSpellRecord[];
+    }>(`/api/player/${playerId}`);
+    get().setCharacterBundle(playerId, res);
+  };
+
+  const loadSection = (id: SectionId): Promise<void> => {
+    if (id.startsWith('player:')) {
+      return loadPlayerBundle(Number(id.slice('player:'.length)) as PlayerId);
+    }
+    const loader = sectionLoaders[id];
+    return loader ? loader() : Promise.resolve();
+  };
+
+  return {
   user: null,
   authReady: false,
   activeTab: 'character',
@@ -211,6 +290,7 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
   charactersById: {},
   journalsById: {},
   learnedSpellsById: { 1: [], 2: [], 3: [] },
+  sections: {},
 
   quests: [],
   entityNotes: {},
@@ -242,6 +322,7 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
         charactersById: {},
         journalsById: {},
         learnedSpellsById: { 1: [], 2: [], 3: [] },
+        sections: {},
         entityNotes: {},
         npcs: [],
         chatMessages: [],
@@ -553,123 +634,93 @@ export const useCampaignStore = create<CampaignState>((set, get) => ({
   dismissToast: (id) =>
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
-  bootstrapCampaignData: async () => {
+  /**
+   * Открыли вкладку — грузим её срез. Повторные вызовы бесплатны: срез либо
+   * уже едет, либо уже приехал. Раньше всё это тянулось на входе сразу, и
+   * портал стоял на «Подключение к столу кампании…», пока не приедет вся
+   * кампания целиком — со всеми вкладками, чатом и каталогами.
+   */
+  ensureSections: (ids) => {
+    for (const id of ids) {
+      if ((get().sections[id] ?? 'idle') !== 'idle') continue;
+      set((s) => ({ sections: { ...s.sections, [id]: 'loading' } }));
+      void loadSection(id)
+        .then(() => set((s) => ({ sections: { ...s.sections, [id]: 'ready' } })))
+        .catch(() => set((s) => ({ sections: { ...s.sections, [id]: 'idle' } })));
+    }
+  },
+
+  /**
+   * Мелочь для оболочки: вдохновение, баннер следующей сессии и счётчики
+   * непрочитанного. Один маленький запрос вместо целого `/api/chat` с двумя
+   * сотнями сообщений и всеми аватарами.
+   */
+  loadShell: async () => {
     const user = get().user;
     if (!user) return;
-
-    const playerIdsToLoad: PlayerId[] =
-      user.role === 'dm' ? [1, 2, 3] : [user.playerId ?? 1];
-
+    try {
+      const shell = await apiFetch<{
+        inspirationPoints: number;
+        nextSession: NextSessionBanner | null;
+        unreadChatCount: number;
+        unreadMentionCount: number;
+      }>('/api/shell');
+      set({
+        inspirationPoints: shell.inspirationPoints,
+        nextSession: shell.nextSession,
+        unreadChatCount: Math.max(0, shell.unreadChatCount ?? 0),
+        unreadMentionCount: Math.max(0, shell.unreadMentionCount ?? 0),
+      });
+    } catch {
+      // Оболочка живёт и без этих чисел: вкладки догрузят своё.
+    }
     if (user.role === 'dm') {
       void apiFetch<{ users: AuthUser[] }>('/api/dm/users')
-        .then((r) => syncAllAccountThemes(r.users))
-        .catch(() => {
-          // Non-blocking fallback to default slot themes
-        });
+        .then((res) => syncAllAccountThemes(res.users))
+        .catch(() => undefined);
     }
-
-    const [
-      questsRes,
-      bestiaryRes,
-      spellsRes,
-      talentsRes,
-      rollsRes,
-      allCharsRes,
-      chatRes,
-      npcsRes,
-      ...playerBundles
-    ] = await Promise.all([
-      apiFetch<{ quests: Quest[] }>('/api/quests'),
-      apiFetch<{ creatures: BestiaryCreature[] }>('/api/bestiary'),
-      apiFetch<{ spells: Spell[]; learnedSpellIds: number[] }>('/api/spells'),
-      apiFetch<{
-        inspirationPoints: number;
-        nodes: TalentNode[];
-        purchases: PurchasedTalent[];
-      }>('/api/talents'),
-      apiFetch<{ rolls: RollLogEntry[] }>('/api/rolls'),
-      apiFetch<{ characters: CharacterProfile[] }>('/api/characters'),
-      apiFetch<{
-        messages: ChatMessage[];
-        nextSession: NextSessionBanner | null;
-        partyUsers?: AuthUser[];
-        customEmojis?: CustomCampaignEmoji[];
-        unreadCount?: number;
-      }>('/api/chat').catch(() => ({
-        messages: [] as ChatMessage[],
-        nextSession: null as NextSessionBanner | null,
-        partyUsers: [] as AuthUser[],
-        customEmojis: [] as CustomCampaignEmoji[],
-        unreadCount: 0,
-      })),
-      apiFetch<{ npcs: CampaignNpc[] }>('/api/npcs').catch(() => ({
-        npcs: [] as CampaignNpc[],
-      })),
-      ...playerIdsToLoad.map((pid) =>
-        apiFetch<{
-          profile: CharacterProfile | null;
-          journal: JournalEntry;
-          learnedSpells: LearnedSpellRecord[];
-        }>(`/api/player/${pid}`)
-      ),
-    ]);
-
-    if (Array.isArray(chatRes.partyUsers) && chatRes.partyUsers.length > 0) {
-      syncAllAccountThemes(chatRes.partyUsers);
-    }
-
-    const charMap: Partial<Record<PlayerId, CharacterProfile>> = {};
-    for (const c of allCharsRes.characters) {
-      charMap[c.playerId] = c;
-    }
-
-    const journalMap: Partial<Record<PlayerId, JournalEntry>> = {};
-    const learnedMap: Partial<Record<PlayerId, LearnedSpellRecord[]>> = {};
-
-    playerIdsToLoad.forEach((pid, idx) => {
-      const bundle = playerBundles[idx];
-      if (!bundle) return;
-      if (bundle.profile) {
-        charMap[pid] = bundle.profile;
-      }
-      journalMap[pid] = bundle.journal;
-      learnedMap[pid] = bundle.learnedSpells;
-    });
-
-    set((s) => ({
-      quests: questsRes.quests,
-      npcs: npcsRes.npcs,
-      bestiary: bestiaryRes.creatures,
-      spells: spellsRes.spells,
-      inspirationPoints: talentsRes.inspirationPoints,
-      talentNodes: talentsRes.nodes,
-      talentPurchases: talentsRes.purchases,
-      rolls: rollsRes.rolls,
-      chatMessages: chatRes.messages,
-      customEmojis: chatRes.customEmojis ?? [],
-      nextSession: chatRes.nextSession,
-      partyMembers: chatRes.partyUsers ?? s.partyMembers,
-      // Кружок непрочитанных живёт на сервере — переживает перезагрузку страницы.
-      unreadChatCount:
-        typeof chatRes.unreadCount === 'number' ? Math.max(0, chatRes.unreadCount) : s.unreadChatCount,
-      charactersById: { ...s.charactersById, ...charMap },
-      journalsById: { ...s.journalsById, ...journalMap },
-      learnedSpellsById: { ...s.learnedSpellsById, ...learnedMap },
-    }));
   },
 
   refreshBestiary: async () => {
     const bestiaryRes = await apiFetch<{ creatures: BestiaryCreature[] }>('/api/bestiary');
-    set({ bestiary: bestiaryRes.creatures });
+    set((s) => ({
+      bestiary: bestiaryRes.creatures,
+      sections: { ...s.sections, bestiary: 'ready' },
+    }));
   },
 
   refreshQuests: async () => {
     const res = await apiFetch<{ quests: Quest[] }>('/api/quests');
-    set({ quests: res.quests });
+    set((s) => ({ quests: res.quests, sections: { ...s.sections, quests: 'ready' } }));
   },
 
   refreshNpcs: async () => {
     const npcsRes = await apiFetch<{ npcs: CampaignNpc[] }>('/api/npcs');
-    set({ npcs: npcsRes.npcs });
+    set((s) => ({ npcs: npcsRes.npcs, sections: { ...s.sections, npcs: 'ready' } }));
   },
-}));
+  };
+});
+
+/**
+ * Срез вкладки: запускает загрузку и говорит, можно ли уже рисовать.
+ *
+ * Пока данные не приехали, страница показывает скелетон — иначе на долю
+ * секунды мелькал бы «пустой» раздел. Если запрос сорвался, хук тихо
+ * повторяет его раз в три секунды.
+ */
+export function useSectionData(...ids: SectionId[]): boolean {
+  const key = ids.join('|');
+  const sections = useCampaignStore((s) => s.sections);
+  const ensureSections = useCampaignStore((s) => s.ensureSections);
+  const wanted = useMemo(() => key.split('|').filter(Boolean) as SectionId[], [key]);
+  const ready = wanted.every((id) => sections[id] === 'ready');
+
+  useEffect(() => {
+    ensureSections(wanted);
+    if (ready) return undefined;
+    const timer = window.setInterval(() => ensureSections(wanted), 3000);
+    return () => window.clearInterval(timer);
+  }, [ensureSections, wanted, ready]);
+
+  return ready;
+}

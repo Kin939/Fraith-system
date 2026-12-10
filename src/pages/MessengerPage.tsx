@@ -55,7 +55,8 @@ import {
   type MentionQuery,
 } from '../lib/mentions';
 import { ensureEmojiPackLoaded } from '../lib/emojiPack';
-import { useCampaignStore } from '../lib/store';
+import { SectionSkeleton } from '../components/common/SectionSkeleton';
+import { useCampaignStore, useSectionData } from '../lib/store';
 import { getSlotTheme, getUserThemeSlot } from '../lib/theme';
 import type {
   AuthUser,
@@ -208,6 +209,8 @@ export const MessengerPage: React.FC = () => {
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const [highlightedMsgId, setHighlightedMsgId] = useState<number | null>(null);
+  // История чата приезжает своим запросом страницы (её больше нет в старте).
+  const [historyLoaded, setHistoryLoaded] = useState(false);
 
   const streamRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -216,6 +219,9 @@ export const MessengerPage: React.FC = () => {
   const lastTypingSentRef = useRef<number>(0);
 
   // Preload stylized emoji pack & refresh latest messages on mount
+  // Профили героев нужны аватарам и ролям — это общий срез, а не чат.
+  const ready = useSectionData('characters');
+
   useEffect(() => {
     void ensureEmojiPackLoaded();
     let active = true;
@@ -237,7 +243,10 @@ export const MessengerPage: React.FC = () => {
         }
       })
       .catch(() => {
-        // Already loaded via bootstrap
+        // Пустая история — не повод держать скелетон: покажем то, что есть.
+      })
+      .finally(() => {
+        if (active) setHistoryLoaded(true);
       });
     return () => {
       active = false;
@@ -689,6 +698,10 @@ export const MessengerPage: React.FC = () => {
   };
 
   if (!user) return null;
+
+  if (!ready || (!historyLoaded && messages.length === 0)) {
+    return <SectionSkeleton title="Мессенджер" rows={3} />;
+  }
 
   return (
     <div
