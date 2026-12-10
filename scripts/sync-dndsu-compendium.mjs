@@ -438,6 +438,11 @@ function extractParagraphs(body) {
     if (text.length < 40) continue;
     if (/^Источник:/.test(text)) continue;
     if (/^[А-ЯЁ\s,.:«»()-]{0,40}$/.test(text)) continue;
+    // Заглушка галереи — не текст черты, но попадала в описание.
+    if (/на данный момент в галерее нет изображений/i.test(text)) continue;
+    // «Бдительный — Черты … Распечатать» — это шапка карточки, а не пункт.
+    if (/Распечатать/i.test(text)) continue;
+    if (/—\s*Черты\b/i.test(text)) continue;
     paragraphs.push(text);
     if (paragraphs.join(' ').length > 1400) break;
   }
@@ -478,6 +483,19 @@ function cleanPrerequisite(value) {
   if (!/^[А-ЯЁA-Z0-9«"(]/.test(text)) return '';
   if (/на данный момент|галерее|Авторизуйтесь|\.\.\.|…/i.test(text)) return '';
   return truncate(text, 120);
+}
+
+/**
+ * «Преимущество» из свёрнутого текста. Берём только короткое значение,
+ * которое начинается с заглавной или цифры: иначе это обрывок прозы
+ * («м спасброски Телосложения для поддержания концентрации…»).
+ */
+function readPrerequisiteFromText(text) {
+  for (const hit of text.matchAll(/Преимущество\s*[:.]?\s*([^.;•]{2,90})/gi)) {
+    const value = cleanPrerequisite(hit[1]);
+    if (value) return value;
+  }
+  return '';
 }
 
 /** Строка «Преимущество: …» из своей же карточки, а не из прозы. */
@@ -713,7 +731,7 @@ async function loadEntry(link, kind) {
     const speedFeet = speedRaw.match(/(\d+)\s*фут/i)?.[0];
     if (speedFeet) details.speed = speedFeet;
   } else if (kind === 'feat') {
-    const prerequisite = readPrerequisiteBlock(html);
+    const prerequisite = readPrerequisiteBlock(html) || readPrerequisiteFromText(text);
     if (prerequisite) details.prerequisite = prerequisite;
     details.section = link.section === 'homebrew' ? 'homebrew' : 'official';
     // Список преимуществ без жирных заголовков дописываем в описание.
