@@ -21,6 +21,12 @@ interface AbilityScoreBuilderProps {
   /** Текущая база характеристик из `stats.*.score`. */
   baseScores: Record<AbilityCode, number>;
   canEdit: boolean;
+  /**
+   * Текущие значения из листа (натуральное + прибавки расы, черт и класса).
+   * Панель показывает их рядом с натуральными, чтобы было видно, что даёт
+   * каждая прибавка.
+   */
+  currentScores?: Record<AbilityCode, number>;
   /** Пишет набор в лист: режим, оба набора и итоговые значения. */
   onCommit: (next: AbilitySetMeta) => void;
 }
@@ -40,6 +46,7 @@ export const AbilityScoreBuilder: React.FC<AbilityScoreBuilderProps> = ({
   meta,
   baseScores,
   canEdit,
+  currentScores,
   onCommit,
 }) => {
   const initial = useMemo<AbilitySetMeta>(() => {
@@ -122,6 +129,8 @@ export const AbilityScoreBuilder: React.FC<AbilityScoreBuilderProps> = ({
 
   const activeScores = mode === 'pointbuy' ? pointBuy : rolled;
   const previewMod = (score: number) => Math.floor((score - 10) / 2);
+  const currentOf = (code: AbilityCode, natural: number) =>
+    currentScores?.[code] ?? natural;
 
   return (
     <div className="space-y-3">
@@ -266,6 +275,7 @@ export const AbilityScoreBuilder: React.FC<AbilityScoreBuilderProps> = ({
                 </div>
               )}
 
+              <div className="text-[10px] uppercase tracking-wide text-muted/70">натуральное</div>
               <div className="text-[11px] text-muted">
                 мод{' '}
                 <span className="font-mono text-text">{previewMod(value) >= 0 ? '+' : ''}{previewMod(value)}</span>
@@ -273,6 +283,20 @@ export const AbilityScoreBuilder: React.FC<AbilityScoreBuilderProps> = ({
                   <span className="text-muted/60"> · {cost} очк.</span>
                 )}
               </div>
+              {(() => {
+                const current = currentOf(code, value);
+                const delta = current - value;
+                if (!currentScores || delta === 0) return null;
+                return (
+                  <div className="text-[11px] text-accent leading-tight">
+                    текущее <span className="font-mono font-semibold">{current}</span>
+                    <span className="text-muted/70"> ({delta > 0 ? `+${delta}` : delta})</span>
+                    <div className="text-[10px] text-muted/70 font-mono">
+                      мод {previewMod(current) >= 0 ? '+' : ''}{previewMod(current)}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           );
         })}
@@ -281,8 +305,9 @@ export const AbilityScoreBuilder: React.FC<AbilityScoreBuilderProps> = ({
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
         <Sparkles className="w-3.5 h-3.5 text-amber-300" />
         <span>
-          В лист уходит выбранный набор; расовые бонусы, черты и повышения характеристик
-          считаются поверх базы.
+          Здесь только натуральные значения — то, что вы распределили очками или выкинули на
+          кубах. Прибавки от расы, черт и класса выбираются в разделе «Класс и происхождение»
+          и считаются поверх базы.
         </span>
         {canEdit && (
           <div className="ml-auto flex items-center gap-2">

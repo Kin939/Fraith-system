@@ -48,14 +48,39 @@ import {
   type CompendiumResponse,
 } from '../../lib/compendium';
 import { AbilityList, type AbilityItem } from '../compendium/AbilityList';
+import { AbilityIncreasePanel } from './AbilityIncreasePanel';
+import { OriginChoicesPanel } from './OriginChoicesPanel';
+import { featIncreases, raceIncreases, backgroundIncreases, classIncreases } from '../../lib/abilityIncreases';
 import { useCampaignStore } from '../../lib/store';
 import type { PlayerId } from '../../lib/types';
 import {
   ensureObj,
   mutateLssRawJson,
+  parseFullLssSheet,
+  SKILL_META,
+  ABILITY_META,
   plainTextToLssDoc,
   setLssField,
+  unwrapLssJsonMutable,
+  type AbilityCode,
 } from '../../lib/lssSheetParser';
+import { loadStaticFeats, featsFromRawLss, type FeatEntry } from '../../lib/feats';
+import {
+  applyOriginSelections,
+  backgroundFixedSkills,
+  buildOriginChoices,
+  readOriginSelections,
+  type OriginSelections,
+} from '../../lib/originChoices';
+import {
+  applyIncreasesToSheet,
+  autoFillSelections,
+  hasPendingChoices,
+  bonusTotals,
+  readSelections,
+  type AbilityIncrease,
+  type IncreaseSelections,
+} from '../../lib/abilityIncreases';
 
 interface ClassBuilderProps {
   playerId: PlayerId;
@@ -214,6 +239,7 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
   const pushToast = useCampaignStore((s) => s.pushToast);
 
   const [compendium, setCompendium] = useState<ClassCompendium | null>(null);
+  const [feats, setFeats] = useState<FeatEntry[]>([]);
   const [races, setRaces] = useState<CompendiumEntry[]>([]);
   const [backgrounds, setBackgrounds] = useState<CompendiumEntry[]>([]);
   const [build, setBuild] = useState<CharacterBuild>(() => emptyBuild(playerId));
@@ -255,6 +281,21 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
     void load();
   }, [load]);
 
+  // Черты нужны для их «+1» к характеристике: список тот же, что в листе.
+  useEffect(() => {
+    let cancelled = false;
+    loadStaticFeats()
+      .then((rows) => {
+        if (!cancelled) setFeats(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setFeats([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const race = useMemo(
     () => races.find((entry) => entry.key === draft.raceKey) ?? null,
     [races, draft.raceKey]
@@ -276,6 +317,7 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
   );
 
   const primaryKey = draft.classes[0]?.classKey ?? null;
+  const primaryClass = classRows[0]?.cls ?? null;
   const level = totalLevel(draft.classes);
 
   const featureGroups = useMemo<FeatureGroup[]>(
@@ -327,6 +369,186 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
     () => JSON.stringify(toBuildInput(build)) !== JSON.stringify(toBuildInput(draft)),
     [build, draft]
   );
+
+  // ---------------------------------------------------- характеристики: база + прибавки
+
+  const sheetParsed = useMemo(() => parseFullLssSheet(rawLssJson ?? null), [rawLssJson]);
+  const sheetRaw = useMemo(() => {
+    if (!rawLssJson) return null;
+    try {
+      return unwrapLssJsonMutable(rawLssJson).sheet;
+    } catch {
+      return null;
+    }
+  }, [rawLssJson]);
+
+  /** Все прибавки: раса, предыстория, выбранные в листе черты, повышения класса. */
+  const increases = useMemo<AbilityIncrease[]>(() => {
+    const list: AbilityIncrease[] = [];
+    list.push(...raceIncreases(race ? { key: race.key, name: race.name, traits: race.traits } : null));
+    list.push(
+      ...backgroundIncreases(
+        background ? { key: background.key, name: background.name, traits: background.traits } : null
+      )
+    );
+    const takenFeats = featsFromRawLss(rawLssJson ?? null);
+    if (takenFeats.size > 0) {
+      const byName = new Map(feats.map((feat) => [feat.name.toLowerCase(), feat]));
+      for (const name of takenFeats) {
+        const feat = byName.get(name);
+        if (feat) list.push(...featIncreases(feat));
+      }
+    }
+    for (const item of classRows) {
+      if (!item.cls) continue;
+      list.push(...classIncreases(item.cls, clampLevel(item.row.level)));
+    }
+    return list;
+  }, [background, classRows, feats, race, rawLssJson]);
+
+  const [increasesOpen, setIncreasesOpen] = useState(false);
+  const increaseSelections = useMemo(() => readSelections(sheetRaw), [sheetRaw]);
+  const increasesPending = useMemo(
+    () => hasPendingChoices(increases, increaseSelections),
+    [increases, increaseSelections]
+  );
+  // Если есть что выбирать — панель раскрыта, иначе свёрнута, чтобы не занимать экран.
+  useEffect(() => {
+    if (increasesPending) setIncreasesOpen(true);
+  }, [increasesPending]);
+  const increaseTotals = useMemo(
+    () => bonusTotals(increases, increaseSelections),
+    [increases, increaseSelections]
+  );
+  const increasesTotalLabel = useMemo(() => {
+    const parts = (['str', 'dex', 'con', 'int', 'wis', 'cha'] as AbilityCode[])
+      .filter((code) => (increaseTotals[code] ?? 0) !== 0)
+      .map((code) => `${ABILITY_META[code].shortRu} ${increaseTotals[code] > 0 ? '+' : ''}${increaseTotals[code]}`);
+    return parts.length > 0 ? parts.join(', ') : 'нет прибавок';
+  }, [increaseTotals]);
+  const naturalScores = useMemo(() => {
+    const out = {} as Record<AbilityCode, number>;
+    for (const code of ['str', 'dex', 'con', 'int', 'wis', 'cha'] as AbilityCode[]) {
+      out[code] = sheetParsed?.abilities?.[code]?.baseScore ?? 10;
+    }
+    return out;
+  }, [sheetParsed]);
+
+  /**
+   * Записывает прибавки в лист: `abilityIncreases` (что выбрано) и `bonuses`
+   * (сколько и куда). Фиксированные прибавки подставляем сами, иначе бонус
+   * расы не применился бы, пока игрок не откроет панель.
+   */
+  const writeIncreases = useCallback(
+    async (next: IncreaseSelections) => {
+      if (!canEdit) return;
+      if (!rawLssJson) {
+        pushToast({
+          title: 'Сначала импортируйте лист',
+          message: 'Прибавки записываются в лист персонажа.',
+          variant: 'info',
+        });
+        return;
+      }
+      try {
+        const json = mutateLssRawJson(rawLssJson, (sheet) => {
+          applyIncreasesToSheet(sheet, increases, next);
+        });
+        await onWriteToSheet(json);
+      } catch (err) {
+        pushToast({
+          title: 'Не удалось записать прибавки',
+          message: err instanceof Error ? err.message : 'Попробуйте ещё раз',
+          variant: 'error',
+        });
+      }
+    },
+    [canEdit, increases, onWriteToSheet, pushToast, rawLssJson]
+  );
+
+  // ------------------------------------------------------- владения и языки
+
+  const originChoices = useMemo(
+    () =>
+      buildOriginChoices(
+        primaryClass
+          ? {
+              key: primaryClass.key,
+              name: primaryClass.name,
+              skills: primaryClass.skills,
+              tools: primaryClass.tools,
+            }
+          : null,
+        background
+          ? {
+              key: background.key,
+              name: background.name,
+              traits: background.traits,
+              details: background.details,
+            }
+          : null,
+        race ? { key: race.key, name: race.name, traits: race.traits } : null
+      ),
+    [background, primaryClass, race]
+  );
+
+  const originSelections = useMemo(() => readOriginSelections(sheetRaw), [sheetRaw]);
+
+  const fixedSkillLabels = useMemo(() => {
+    const keys = backgroundFixedSkills(
+      background
+        ? { traits: background.traits, details: background.details }
+        : null
+    );
+    return keys.map((key) => ({
+      key,
+      label:
+        SKILL_META.find((skill) => skill.key === key)?.labelRu ??
+        key,
+    }));
+  }, [background]);
+
+  const writeOrigin = useCallback(
+    async (next: OriginSelections, toast?: { title: string; message: string }) => {
+      if (!canEdit) return;
+      if (!rawLssJson) {
+        pushToast({
+          title: 'Сначала импортируйте лист',
+          message: 'Владения записываются в лист персонажа.',
+          variant: 'info',
+        });
+        return;
+      }
+      try {
+        const json = mutateLssRawJson(rawLssJson, (sheet) => {
+          applyOriginSelections(sheet, originChoices, next, {
+            cls: primaryClass ? { armor: primaryClass.armor, weapons: primaryClass.weapons } : null,
+            background: background
+              ? { traits: background.traits, details: background.details }
+              : null,
+          });
+        });
+        await onWriteToSheet(json);
+        if (toast) pushToast({ ...toast, variant: 'success' });
+      } catch (err) {
+        pushToast({
+          title: 'Не удалось записать владения',
+          message: err instanceof Error ? err.message : 'Попробуйте ещё раз',
+          variant: 'error',
+        });
+      }
+    },
+    [background, canEdit, onWriteToSheet, originChoices, primaryClass, pushToast, rawLssJson]
+  );
+
+  // Фиксированные прибавки (например «Телосложение +2» у дварфа) — сразу в лист.
+  useEffect(() => {
+    if (!canEdit || !rawLssJson || increases.length === 0) return;
+    const filled = autoFillSelections(increases, increaseSelections, naturalScores);
+    if (JSON.stringify(filled) === JSON.stringify(increaseSelections)) return;
+    void writeIncreases(filled);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [increaseSelections, increases, canEdit, rawLssJson]);
 
   const setField = <K extends keyof CharacterBuild>(key: K, value: CharacterBuild[K]) => {
     setDraft((prev) => ({ ...prev, [key]: value }));
@@ -548,7 +770,6 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
     totalLevel(build.classes)
   );
 
-  const primaryClass = classRows[0]?.cls ?? null;
   const proficiencyGroups = classRows
     .filter((item): item is { row: BuildClass; cls: ClassData; subclass: SubclassData | null } =>
       Boolean(item.cls) && Boolean(item.cls?.armor || item.cls?.weapons || item.cls?.tools)
@@ -1011,11 +1232,31 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
                     </p>
                   ) : null}
                   <AbilityList
-                    items={race.traits.map((trait, index) => ({
-                      id: `race-${race.key}-${index}`,
-                      title: trait.name,
-                      text: trait.text,
-                    }))}
+                    items={race.traits.map((trait, index) => {
+                      const isIncrease = /увеличение характеристик/i.test(trait.name);
+                      return {
+                        id: `race-${race.key}-${index}`,
+                        title: trait.name,
+                        text: trait.text,
+                        action: isIncrease ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIncreasesOpen(true);
+                              requestAnimationFrame(() =>
+                                document
+                                  .getElementById('ability-increases')
+                                  ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                              );
+                            }}
+                            className="h-7 px-2 text-xs border border-primary/50 bg-primary/10 text-text hover:bg-primary/20 transition-colors"
+                            title="Выбрать, куда идут прибавки"
+                          >
+                            Выбрать
+                          </button>
+                        ) : undefined,
+                      };
+                    })}
                   />
                 </div>
               ) : null}
@@ -1040,6 +1281,49 @@ export const ClassBuilder: React.FC<ClassBuilderProps> = ({
               ) : null}
             </div>
           ) : null}
+
+          <div className="rim-card p-3">
+            <OriginChoicesPanel
+              choices={originChoices}
+              selections={originSelections}
+              fixedSkills={fixedSkillLabels}
+              canEdit={canEdit}
+              onChange={(next) => void writeOrigin(next)}
+            />
+          </div>
+
+          <div id="ability-increases" className="rim-card p-3 space-y-2">
+            <button
+              type="button"
+              onClick={() => setIncreasesOpen((open) => !open)}
+              aria-expanded={increasesOpen}
+              className="flex w-full items-center justify-between gap-2 text-left group"
+            >
+              <span className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted group-hover:text-text transition-colors">
+                <Sparkles className="w-3.5 h-3.5 text-amber-300" strokeWidth={1.5} />
+                Увеличение характеристик
+              </span>
+              <span className="flex items-center gap-2 text-[11px] text-muted">
+                {increasesTotalLabel}
+                {increasesPending ? <span className="text-warning">есть выбор</span> : null}
+                <ChevronDown
+                  className={`w-4 h-4 transition-transform ${increasesOpen ? 'rotate-180' : ''}`}
+                  strokeWidth={1.5}
+                />
+              </span>
+            </button>
+            {increasesOpen ? (
+              <AbilityIncreasePanel
+                increases={increases}
+                selections={increaseSelections}
+                natural={naturalScores}
+                totals={increaseTotals}
+                canEdit={canEdit}
+                hideHeader
+                onChange={(next) => void writeIncreases(next)}
+              />
+            ) : null}
+          </div>
 
           <footer className="flex flex-wrap items-center gap-2 pt-1">
             {canEdit ? (
