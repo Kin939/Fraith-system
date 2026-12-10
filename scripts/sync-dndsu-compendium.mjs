@@ -801,6 +801,25 @@ async function syncFeats() {
     readIndex(`${BASE}/feats/`, featMatcher, 'feats'),
     readIndex(`${BASE}/homebrew/feats/`, featMatcher, 'homebrew-feats'),
   ]);
+  if (official.length === 0 && homebrew.length === 0) {
+    // Индекс не разобрался: кладём сырую разметку рядом с данными, чтобы
+    // увидеть, чем отличаются ссылки раздела черт (отчёт в лог CI не попадает).
+    for (const [name, url] of [
+      ['feats', `${BASE}/feats/`],
+      ['homebrew-feats', `${BASE}/homebrew/feats/`],
+    ]) {
+      try {
+        const html = await fetchHtml(url);
+        await writeFile(path.join(OUT_DIR, `_debug-${name}.html`), html.slice(0, 120000), 'utf8');
+      } catch (err) {
+        await writeFile(
+          path.join(OUT_DIR, `_debug-${name}.html`),
+          `FETCH ERROR: ${err.message}`,
+          'utf8'
+        );
+      }
+    }
+  }
   // На индексе хоумбрю ссылки бывают без префикса `/homebrew/` — доопределяем.
   const links = [...official, ...homebrew.map((link) => ({ ...link, section: 'homebrew' }))];
   const seen = new Set();
