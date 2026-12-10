@@ -29,8 +29,6 @@ export const QuestDetail: React.FC<QuestDetailProps> = ({
 
   const ratio = Math.min(1, Math.max(0, quest.progressCurrent / Math.max(1, quest.progressTarget)));
   const pct = Math.round(ratio * 100);
-  const segmentCount = 10;
-  const filledSegments = Math.round(ratio * segmentCount);
   const bannerUrl = resolveImageUrl(quest.imageKey, 'blades');
   const accent = resolveQuestAccent(quest);
   const emblem = questEmblemUrl(quest.tileStyle?.emblem);
@@ -48,12 +46,13 @@ export const QuestDetail: React.FC<QuestDetailProps> = ({
         />
       )}
 
-      {/* Banner blended into surface */}
-      <div className="relative h-52 w-full bg-deep overflow-hidden border-b border-border">
+      {/* Banner blended into surface: под курсором картинка выдвигается вниз,
+          без курсора возвращается к компактной высоте. */}
+      <div className="group/banner relative h-52 hover:h-72 w-full bg-deep overflow-hidden border-b border-border transition-[height] duration-300 ease-out">
         <img
           src={bannerUrl}
           alt={quest.title}
-          className="w-full h-full object-cover opacity-80"
+          className="w-full h-full object-cover opacity-80 transition-transform duration-500 ease-out group-hover/banner:scale-105"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-surface via-surface/50 to-transparent" />
         <div
@@ -130,16 +129,19 @@ export const QuestDetail: React.FC<QuestDetailProps> = ({
               {quest.progressCurrent} из {quest.progressTarget} ({pct}%)
             </span>
           </div>
-          <div className="grid grid-cols-10 gap-1.5">
-            {Array.from({ length: segmentCount }, (_, idx) => {
-              const lit = idx < filledSegments;
-              return (
-                <span
-                  key={idx}
-                  className={`h-2 transition-colors ${lit ? 'quest-tile__progress-lit' : 'bg-raised'}`}
-                />
-              );
-            })}
+          {/* Та же сплошная шкала, что и в плитке списка */}
+          <div
+            className="quest-tile__progress relative h-2 w-full overflow-hidden"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={Math.max(1, quest.progressTarget)}
+            aria-valuenow={quest.progressCurrent}
+            aria-label={`Прогресс ${quest.progressCurrent} из ${quest.progressTarget}`}
+          >
+            <span
+              className="quest-tile__progress-fill absolute inset-y-0 left-0"
+              style={{ width: `${pct}%` }}
+            />
           </div>
         </div>
 
