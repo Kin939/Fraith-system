@@ -115,7 +115,7 @@ try {
   const tvState = (phase) => ({
     phase,
     phaseAt: Date.now(),
-    emotion: 'natural',
+    emotion: 'neutral',
     look: { x: 0, y: 0 },
     message: null,
     transitionMs: 900,

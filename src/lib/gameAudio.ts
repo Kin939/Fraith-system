@@ -27,12 +27,11 @@ const MOVE_VOLUME = 0.45;
 const WALL_VOLUME = 0.7;
 /** Плавный вход фона, чтобы не щёлкнуло на старте. */
 /**
- * Голос телевизора — «temmie»-писк из Undertale: короткий, чуть гнусавый блип на
- * каждую букву. Файла с этим звуком в проекте нет и быть не может (чужой
- * ассет), поэтому он синтезируется Web Audio: узкополосный квадрат с быстрой
- * атакой. У каждой морды свой тембр: скептик сухой и носовой, подозрительный
- * низкий с дрожью, безумный — высокий с быстрым трепетом, злой — грубый
- * пилообразный с субоктавой.
+ * Голос телевизора — грубый низкий рык, а не писк: файла с таким звуком в
+ * проекте нет, поэтому он синтезируется Web Audio. Пила или треугольник на
+ * 62–96 Гц, резонансный фильтр, субоктава и медленное вибрато — ни одного
+ * высокого тона, всё глухо и зловеще. Эхо добавляет шина (см. `ensureTvChain`):
+ * голос звучит так, будто идёт из пустого коридора.
  */
 interface TvVoiceProfile {
   base: number;
@@ -55,19 +54,19 @@ interface TvVoiceProfile {
 }
 
 /**
- * Голоса морд. `dur` — длина одного слога: слог звучит ~136 мс (две буквы при
- * 68 мс), поэтому длительность подобрана так, чтобы писк занимал почти весь
- * слог и между слогами оставался маленький зазор. Короткие «клики» в 70 мс
- * превращали речь в треск.
+ * Голоса взглядов. `dur` — длина одного слога: слог звучит ~136 мс (две буквы
+ * при 68 мс), поэтому рык занимает почти весь слог. Все базы низкие: выше
+ * 100 Гц голос начинает «пищать», а нам нужен грубый и загадочный.
  */
 const TV_VOICES: Record<GameTvVoice, TvVoiceProfile> = {
-  natural: { base: 720, wave: 'square', q: 2.4, dur: 0.115, drop: 1, vibrato: 0, vibratoHz: 0, sub: 0, filterMul: 1.15, peak: 1 },
-  happy: { base: 940, wave: 'square', q: 2.6, dur: 0.115, drop: 1, vibrato: 0.02, vibratoHz: 18, sub: 0, filterMul: 1.2, peak: 1 },
-  sad: { base: 430, wave: 'square', q: 2.2, dur: 0.13, drop: 0.92, vibrato: 0.012, vibratoHz: 6, sub: 0, filterMul: 1.1, peak: 0.95 },
-  angry: { base: 150, wave: 'sawtooth', q: 1.1, dur: 0.16, drop: 0.65, vibrato: 0, vibratoHz: 0, sub: 0.55, filterMul: 2.4, peak: 1.2 },
-  sceptic: { base: 560, wave: 'square', q: 5.5, dur: 0.095, drop: 1, vibrato: 0, vibratoHz: 0, sub: 0, filterMul: 1.7, peak: 0.85 },
-  sus: { base: 250, wave: 'triangle', q: 3.4, dur: 0.15, drop: 0.85, vibrato: 0.035, vibratoHz: 11, sub: 0.3, filterMul: 1.25, peak: 0.95 },
-  maniac: { base: 1180, wave: 'square', q: 2, dur: 0.1, drop: 0.82, vibrato: 0.14, vibratoHz: 34, sub: 0.2, filterMul: 1.35, peak: 1.02 },
+  // Ровный низкий рык: пила с субоктавой и медленным биением.
+  neutral: { base: 96, wave: 'sawtooth', q: 1.7, dur: 0.15, drop: 0.9, vibrato: 0.01, vibratoHz: 4.2, sub: 0.42, filterMul: 3.1, peak: 1 },
+  // Злой — ниже и грязнее, высота сползает к концу слога.
+  angry: { base: 72, wave: 'sawtooth', q: 1.15, dur: 0.17, drop: 0.68, vibrato: 0.006, vibratoHz: 7, sub: 0.62, filterMul: 3.8, peak: 1.22 },
+  // Таинственный — самый низкий, треугольник и вязкое вибрато.
+  mysterious: { base: 61, wave: 'triangle', q: 2.3, dur: 0.19, drop: 0.86, vibrato: 0.022, vibratoHz: 2.6, sub: 0.5, filterMul: 2.9, peak: 0.95 },
+  // Немигающий — сухой низкий квадрат без дрожи: ровно и жутко.
+  staring: { base: 82, wave: 'square', q: 1.35, dur: 0.16, drop: 0.95, vibrato: 0.003, vibratoHz: 3.1, sub: 0.36, filterMul: 2.5, peak: 1.06 },
 };
 const TV_VOICE_VOLUME = 0.075;
 const FADE_IN_MS = 1200;
@@ -142,6 +141,8 @@ export function isSingleStep(
 export class GameAudio {
   private ctx: AudioContext | null = null;
   private tvBus: GainNode | null = null;
+  /** Узлы эха: держим ссылки, чтобы контекст не собрал их раньше времени. */
+  private tvEcho: AudioNode[] = [];
   private ambient: Track | null = null;
   private move: Track[] = [];
   private wall: Track | null = null;
@@ -198,33 +199,35 @@ export class GameAudio {
   }
 
   /**
-   * Одна буква голоса телевизора. Зовётся на каждую напечатанную букву — у
-   * всех, кто видит экран: мастер и жители комнаты слышат его одновременно.
-   *
-   * `seed` (номер буквы) разводит писк по высоте, чтобы речь не была пилой из
-   * одного тона: у Temmie именно так — каждая буква чуть своя.
+   * Один слог голоса телевизора. Зовётся на каждый слог печати — у всех, кто
+   * видит экран: мастер и жители комнаты слышат его одновременно. Голос идёт в
+   * шину с эхом, поэтому слог звучит гулко и «из коридора».
    */
   playTvBeep(emotion: GameTvVoice, seed: number): void {
     const ctx = this.ensureAudioContext();
     if (!ctx) return;
-    const voice = TV_VOICES[emotion] ?? TV_VOICES.natural;
+    const voice = TV_VOICES[emotion] ?? TV_VOICES.neutral;
     const at = ctx.currentTime;
-    // Лёгкая «расстроенность» по номеру буквы: 0.9…1.1 от базы.
-    const jitter = 0.9 + 0.2 * (Math.abs(Math.sin(seed * 12.9898 + 78.233)) % 1);
+    // Лёгкая «расстроенность» по номеру слога: 0.94…1.06 от базы. Шире нельзя —
+    // голос начинает уезжать в высокие тоны, а он должен оставаться грубым.
+    const jitter = 0.94 + 0.12 * (Math.abs(Math.sin(seed * 12.9898 + 78.233)) % 1);
     const base = voice.base * jitter;
     const peak = TV_VOICE_VOLUME * voice.peak;
-    const bus = this.tvBus ?? ctx.destination;
+    const bus = this.ensureTvChain(ctx);
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, at);
-    gain.gain.exponentialRampToValueAtTime(peak, at + 0.014);
+    // Атака мягче, чем у писка: низкий рык с мгновенной атакой щёлкает.
+    gain.gain.exponentialRampToValueAtTime(peak, at + 0.024);
     gain.gain.exponentialRampToValueAtTime(0.0001, at + voice.dur);
     gain.connect(bus);
 
+    // Резонансная полоса ниже 400 Гц: голос становится «горловым», а всё
+    // свистящее и звонкое отсекается.
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.Q.value = voice.q;
-    filter.frequency.value = base * voice.filterMul;
+    filter.frequency.value = Math.min(420, base * voice.filterMul);
     filter.connect(gain);
 
     const oscillator = ctx.createOscillator();
@@ -359,6 +362,47 @@ export class GameAudio {
     click.stop(at + 0.03);
   }
 
+  /**
+   * Шина голоса телевизора: сухой сигнал плюс эхо. Голос уходит в задержку на
+   * 130 мс, возвращается через глухой фильтр и подмешивается тихо — так речь
+   * звучит в пустом помещении. Петля с обратной связью маленькая (0.34), чтобы
+   * хвост не разрастался в гул.
+   */
+  private ensureTvChain(ctx: AudioContext): GainNode {
+    if (this.tvBus) return this.tvBus;
+    const bus = ctx.createGain();
+    bus.gain.value = 1;
+
+    const dry = ctx.createGain();
+    dry.gain.value = 0.85;
+    dry.connect(ctx.destination);
+    bus.connect(dry);
+
+    const send = ctx.createGain();
+    send.gain.value = 0.5;
+    const delay = ctx.createDelay(1);
+    delay.delayTime.value = 0.13;
+    const damp = ctx.createBiquadFilter();
+    damp.type = 'lowpass';
+    damp.frequency.value = 620;
+    const feedback = ctx.createGain();
+    feedback.gain.value = 0.34;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.45;
+
+    bus.connect(send);
+    send.connect(delay);
+    delay.connect(damp);
+    damp.connect(feedback);
+    feedback.connect(delay);
+    damp.connect(wet);
+    wet.connect(ctx.destination);
+
+    this.tvBus = bus;
+    this.tvEcho = [dry, send, delay, damp, feedback, wet];
+    return bus;
+  }
+
   /** Ленивый AudioContext: браузер разрешает его только после жеста входа. */
   private ensureAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -372,11 +416,9 @@ export class GameAudio {
     if (!Ctor) return null;
     try {
       const ctx = new Ctor();
-      const bus = ctx.createGain();
-      bus.gain.value = 1;
-      bus.connect(ctx.destination);
-      this.tvBus = bus;
       this.ctx = ctx;
+      // Шина с эхом собирается один раз на контекст.
+      this.ensureTvChain(ctx);
       return ctx;
     } catch {
       return null;
@@ -448,6 +490,7 @@ export class GameAudio {
     const voiceCtx = this.ctx;
     this.ctx = null;
     this.tvBus = null;
+    this.tvEcho = [];
     if (voiceCtx) {
       window.setTimeout(() => {
         void voiceCtx.close().catch(() => {

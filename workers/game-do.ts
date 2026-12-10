@@ -47,7 +47,7 @@ import {
 import { GAME_RADIO_CHANNELS } from '../src/lib/morse';
 // Код замка живёт только в воркере: в клиентский бандл он не попадает.
 import { GAME_LOCK_CODE } from './secrets';
-import { GAME_TV_EMOTIONS } from '../src/lib/gameProtocol';
+import { GAME_TV_EMOTIONS, GAME_TV_LEGACY_EMOTIONS } from '../src/lib/gameProtocol';
 import type {
   GameChatEntry,
   GameDenyReason,
@@ -172,7 +172,7 @@ interface StoredGame {
 const TV_DEFAULT: StoredTv = {
   phase: 'off',
   phaseAt: 0,
-  emotion: 'natural',
+  emotion: 'neutral',
   lookX: 0,
   lookY: 0,
   message: null,
@@ -194,6 +194,15 @@ const LOCK_DEFAULT: StoredLock = { solved: false, owner: null, entry: [] };
 const ENTITY_DEFAULT: StoredEntity = { seq: 0, message: null, shot: null, pending: [] };
 
 const TV_EMOTIONS: GameTvEmotion[] = GAME_TV_EMOTIONS;
+
+/** Старое имя эмоции → новое: состояние с прошлых версий не должно ломаться. */
+function normalizeEmotion(raw: string | null | undefined, fallback: GameTvEmotion): GameTvEmotion {
+  if (!raw) return fallback;
+  const direct = TV_EMOTIONS.find((value) => value === raw);
+  if (direct) return direct;
+  return GAME_TV_LEGACY_EMOTIONS[raw] ?? fallback;
+}
+
 /** Палитра, которой мастер красит выделенные куски текста. */
 const TV_TEXT_COLORS = ['#f4f8ff', '#ff5d5d', '#ffc857', '#7cf0a8', '#6cc8ff', '#c9a6ff'];
 const TV_MAX_RUNS = 48;
@@ -251,6 +260,11 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
     if (stored?.tv) {
       this.tv = { ...TV_DEFAULT, ...stored.tv };
+      // Старые эмоции (`natural`, `maniac`, …) переводим в новые взгляды.
+      this.tv.emotion = normalizeEmotion(this.tv.emotion, TV_DEFAULT.emotion);
+      if (this.tv.message) {
+        this.tv.message = { ...this.tv.message, emotion: normalizeEmotion(this.tv.message.emotion, this.tv.emotion) };
+      }
     } else {
       this.tv = { ...TV_DEFAULT };
       dirty = true;
@@ -604,7 +618,12 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     attachment: GameAttachment,
     rawEmotion: string | undefined
   ): Promise<void> {
-    const emotion = TV_EMOTIONS.find((value) => value === rawEmotion);
+    // Старое имя эмоции принимаем и переводим: вкладка могла остаться открытой
+    // с прошлой версии клиента, и терять из-за этого контроль над телевизором
+    // мастер не должен.
+    const emotion =
+      TV_EMOTIONS.find((value) => value === rawEmotion) ??
+      (rawEmotion ? GAME_TV_LEGACY_EMOTIONS[rawEmotion] : undefined);
     if (attachment.role !== 'dm' || !emotion) {
       this.deny(ws, attachment.role === 'dm' ? 'bad-message' : 'spectator');
       return;
@@ -613,7 +632,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
     this.tv.emotion = emotion;
     await this.persist();
-    // Эмоцию видно на морде — сообщение перекрашивает и нижнюю панель мастера.
+    // Эмоцию видно по глазу — сообщение перекрашивает и нижнюю панель мастера.
     this.broadcastPlayers();
   }
 

@@ -35,21 +35,26 @@ export interface GamePlayerState {
 }
 
 /**
- * Эмоции телевизора — квадраты на панели мастера. `natural` — обычное лицо,
- * остальные — из пака спрайтов: радость, грусть, злость, скепсис, подозрение
- * и безумие. У каждой есть «говорящий» вариант с открытым ртом.
+ * Эмоции телевизора — четыре взгляда, квадраты на панели мастера:
+ *  • `neutral` — обычный глаз с вертикальной щелью;
+ *  • `angry` — красная узкая щель в белых веках;
+ *  • `mysterious` — кольцо с шипами и крестом вместо зрачка;
+ *  • `staring` — пронзённый насечками глаз с рваным зрачком.
+ * Рта у телевизора нет: он не говорит губами, он смотрит.
  */
-export type GameTvEmotion = 'natural' | 'happy' | 'sad' | 'angry' | 'sceptic' | 'sus' | 'maniac';
+export type GameTvEmotion = 'neutral' | 'angry' | 'mysterious' | 'staring';
 
-export const GAME_TV_EMOTIONS: GameTvEmotion[] = [
-  'natural',
-  'happy',
-  'sad',
-  'angry',
-  'sceptic',
-  'sus',
-  'maniac',
-];
+export const GAME_TV_EMOTIONS: GameTvEmotion[] = ['neutral', 'angry', 'mysterious', 'staring'];
+
+/** Старые имена эмоций: сохранённое состояние и старые клиенты не ломаем. */
+export const GAME_TV_LEGACY_EMOTIONS: Record<string, GameTvEmotion> = {
+  natural: 'neutral',
+  happy: 'neutral',
+  sad: 'neutral',
+  sceptic: 'neutral',
+  sus: 'neutral',
+  maniac: 'staring',
+};
 
 /**
  * Фазы телевизора:
@@ -70,7 +75,7 @@ export interface GameTextRun {
 export interface GameTvMessage {
   id: number;
   runs: GameTextRun[];
-  /** Символов во всём сообщении — от них зависит и время жизни, и рот. */
+  /** Символов во всём сообщении — от них зависит и время жизни, и печать. */
   chars: number;
   /** Серверное время начала печати. */
   startedAt: number;
