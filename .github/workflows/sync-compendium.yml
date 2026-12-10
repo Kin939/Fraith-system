@@ -67,6 +67,9 @@ jobs:
           # коммитим рядом с данными: без него непонятно, почему справочник
           # не обновился.
           mkdir -p public/data/compendium
+          # set +e: иначе bash -e оборвёт шаг на первой же ошибке краулера и
+          # хвост лога не попадёт в коммит.
+          set +e
           node scripts/sync-dndsu-compendium.mjs --concurrency=4 --limit="$ENTRY_LIMIT" $PROBE_ARGS ${SYNC_ONLY:+--only=$SYNC_ONLY} > /tmp/crawl.log 2>&1
           status=$?
           echo "SYNC_ONLY='$SYNC_ONLY' exit=$status" >> /tmp/crawl.log
