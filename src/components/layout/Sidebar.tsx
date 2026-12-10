@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
   CalendarClock,
+  ChevronLeft,
   Crown,
   Dna,
   Feather,
@@ -29,9 +30,11 @@ import { BUILD_AT, BUILD_SHA } from './UpdatePrompt';
 
 interface SidebarProps {
   onLogout: () => void;
+  /** Свернуть панель: стрелка стоит рядом с плитками вкладок, а не посреди экрана. */
+  onToggleCollapsed?: () => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ onLogout }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ onLogout, onToggleCollapsed }) => {
   const user = useCampaignStore((s) => s.user);
   const activeTab = useCampaignStore((s) => s.activeTab);
   const setActiveTab = useCampaignStore((s) => s.setActiveTab);
@@ -191,7 +194,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ onLogout }) => {
         )}
 
         {/* Navigation Section (24px above, 8px below, 36px rows, 4px gap) */}
-        <div className="mt-6 mb-2 px-2 text-xs text-muted">Навигация</div>
+        <div className="mt-6 mb-2 px-2 flex items-center justify-between gap-2">
+          <span className="text-xs text-muted">Навигация</span>
+          {onToggleCollapsed && (
+            <button
+              type="button"
+              onClick={onToggleCollapsed}
+              // Плитка как у вкладок: тот же фон, рамка и левый акцент при наведении.
+              // -mr-2 — чтобы правый край совпал с правым краем самих вкладок
+              // (у заголовка секции есть px-2, у списка — нет).
+              className="-mr-2 w-6 h-6 flex items-center justify-center bg-surface border border-border border-l-2 border-l-transparent text-muted hover:text-text hover:bg-raised hover:border-l-primary transition-colors"
+              title="Свернуть меню"
+              aria-label="Свернуть меню"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </button>
+          )}
+        </div>
         <nav className="space-y-1" aria-label="Основная навигация">
           {navItems.map((item) => {
             const active = activeTab === item.id;

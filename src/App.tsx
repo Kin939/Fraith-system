@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect, useState } from 'react';
-import { AlertTriangle, ChevronLeft, ChevronRight, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, ChevronRight, RotateCcw, X } from 'lucide-react';
 import { SelectionFormatToolbar } from './components/common/SelectionFormatToolbar';
 import { MentionNotifications } from './components/messenger/MentionNotifications';
 import { Sidebar } from './components/layout/Sidebar';
@@ -203,10 +203,11 @@ export const App: React.FC = () => {
     };
   }, [authReady, user]);
 
-  /** Сворачивание левого меню: «язычок» на середине его правого края. */
+  /**
+   * Сворачивание левого меню. Стрелка-плитка стоит в панели рядом с вкладками,
+   * а в свёрнутом виде сбоку остаётся «язычок» у края экрана.
+   */
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [sidebarEdgeHover, setSidebarEdgeHover] = useState(false);
-  const sidebarVisible = !sidebarCollapsed;
 
   if (!authReady) {
     return (
@@ -245,37 +246,25 @@ export const App: React.FC = () => {
         className="hidden lg:block shrink-0 overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
         style={{ width: sidebarCollapsed ? 0 : 256 }}
       >
-        <Sidebar onLogout={logout} />
+        <Sidebar onLogout={logout} onToggleCollapsed={() => setSidebarCollapsed(true)} />
       </div>
 
-      {/* Зона наведения у левого края — проявляет «язычок» свёрнутого меню */}
+      {/*
+        Свёрнутая панель оставляет за собой «язычок» у края экрана — это та же
+        плитка, что и у вкладок: он всегда на месте и не висит в воздухе, в
+        отличие от прежней стрелки, закреплённой посередине экрана.
+      */}
       {sidebarCollapsed && (
-        <div
-          className="hidden lg:block fixed inset-y-0 left-0 z-40 w-3"
-          onPointerEnter={() => setSidebarEdgeHover(true)}
-          onPointerLeave={() => setSidebarEdgeHover(false)}
-        />
-      )}
-
-      <button
-        type="button"
-        onClick={() => {
-          setSidebarCollapsed((prev) => !prev);
-          setSidebarEdgeHover(false);
-        }}
-        onPointerEnter={() => setSidebarEdgeHover(true)}
-        className={`hidden lg:flex fixed top-1/2 -translate-y-1/2 z-50 h-24 w-5 items-center justify-center border border-border bg-deep/95 text-muted hover:text-primary hover:border-primary/60 transition-all duration-300 ${
-          sidebarVisible || sidebarEdgeHover ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
-        style={{ left: sidebarCollapsed ? 4 : 256 }}
-        title={sidebarCollapsed ? 'Показать меню' : 'Свернуть меню'}
-      >
-        {sidebarCollapsed ? (
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed(false)}
+          className="hidden lg:flex fixed left-0 top-1/2 -translate-y-1/2 z-50 h-16 w-6 items-center justify-center bg-surface border border-l-0 border-border border-r-2 border-r-primary/70 text-muted hover:text-text hover:bg-raised transition-colors"
+          title="Показать меню"
+          aria-label="Показать меню"
+        >
           <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
-        ) : (
-          <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.5} />
-        )}
-      </button>
+        </button>
+      )}
 
       <TabBar onLogout={logout} />
 
