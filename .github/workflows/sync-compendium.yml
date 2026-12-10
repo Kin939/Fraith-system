@@ -62,7 +62,16 @@ jobs:
       - name: Crawl dnd.su
         id: crawl
         continue-on-error: true
-        run: node scripts/sync-dndsu-compendium.mjs --concurrency=4 --limit="$ENTRY_LIMIT" $PROBE_ARGS ${SYNC_ONLY:+--only=$SYNC_ONLY}
+        run: |
+          # Логи Actions нам недоступны, поэтому хвост вывода краулера
+          # коммитим рядом с данными: без него непонятно, почему справочник
+          # не обновился.
+          mkdir -p public/data/compendium
+          node scripts/sync-dndsu-compendium.mjs --concurrency=4 --limit="$ENTRY_LIMIT" $PROBE_ARGS ${SYNC_ONLY:+--only=$SYNC_ONLY} > /tmp/crawl.log 2>&1
+          status=$?
+          echo "SYNC_ONLY='$SYNC_ONLY' exit=$status" >> /tmp/crawl.log
+          tail -c 30000 /tmp/crawl.log > public/data/compendium/_crawl.log
+          exit $status
 
       - name: Commit data
         if: always()
