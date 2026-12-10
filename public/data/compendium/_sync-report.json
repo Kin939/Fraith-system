@@ -1,55 +1,10 @@
 {
- "startedAt": "2026-12-10T13:14:35.570Z",
+ "startedAt": "2026-12-10T13:16:36.967Z",
  "indexes": [
-  {
-   "label": "homebrew-feats",
-   "url": "https://dnd.su/homebrew/feats/",
-   "htmlBytes": 89825,
-   "anchorsWithId": 5,
-   "links": 107,
-   "firstLinks": [
-    {
-     "url": "https://dnd.su/homebrew/feats/181-acrobat/",
-     "text": "Акробат"
-    },
-    {
-     "url": "https://dnd.su/homebrew/feats/203-alchemist/",
-     "text": "Алхимик"
-    },
-    {
-     "url": "https://dnd.su/homebrew/feats/183-arcanist/",
-     "text": "Арканист"
-    }
-   ],
-   "hrefSample": [
-    "href='/homebrew/feats/'",
-    "href=\"/race/\"",
-    "href=\"/beta/img/sprite.svg#race\"",
-    "href=\"/backgrounds/\"",
-    "href=\"/feats/\"",
-    "href=\"/login/vkontakte/?from=%2Fhomebrew%2Ffeats%2F\"",
-    "href=\"/login/yandex/?from=%2Fhomebrew%2Ffeats%2F\"",
-    "href=\"/homebrew/feats/\"",
-    "href='/homebrew/feats/181-acrobat/'",
-    "href='/homebrew/feats/203-alchemist/'"
-   ],
-   "scripts": [
-    "https://www.googletagmanager.com/gtag/js?id=G-P6QSMG73H5",
-    "/beta/js/pack.common.min.js?v=3.0.142",
-    "/beta/js/common.min.js?v=3.0.142"
-   ],
-   "ajaxHints": [
-    "/img/favicon/manifest.json",
-    "https://fonts.googleapis.com",
-    "https://fonts.googleapis.com/css?family=Open+Sans:300,300i,400,400i,500,500i,600,60",
-    "https://fonts.googleapis.com/css2?family=Neucha&display=swap"
-   ],
-   "slugHits": []
-  },
   {
    "label": "feats",
    "url": "https://dnd.su/feats/",
-   "htmlBytes": 87979,
+   "htmlBytes": 87856,
    "anchorsWithId": 5,
    "links": 105,
    "firstLinks": [
@@ -90,6 +45,51 @@
     "https://fonts.googleapis.com/css2?family=Neucha&display=swap"
    ],
    "slugHits": []
+  },
+  {
+   "label": "homebrew-feats",
+   "url": "https://dnd.su/homebrew/feats/",
+   "htmlBytes": 89556,
+   "anchorsWithId": 5,
+   "links": 107,
+   "firstLinks": [
+    {
+     "url": "https://dnd.su/homebrew/feats/181-acrobat/",
+     "text": "Акробат"
+    },
+    {
+     "url": "https://dnd.su/homebrew/feats/203-alchemist/",
+     "text": "Алхимик"
+    },
+    {
+     "url": "https://dnd.su/homebrew/feats/183-arcanist/",
+     "text": "Арканист"
+    }
+   ],
+   "hrefSample": [
+    "href='/homebrew/feats/'",
+    "href=\"/race/\"",
+    "href=\"/beta/img/sprite.svg#race\"",
+    "href=\"/backgrounds/\"",
+    "href=\"/feats/\"",
+    "href=\"/login/vkontakte/?from=%2Fhomebrew%2Ffeats%2F\"",
+    "href=\"/login/yandex/?from=%2Fhomebrew%2Ffeats%2F\"",
+    "href=\"/homebrew/feats/\"",
+    "href='/homebrew/feats/181-acrobat/'",
+    "href='/homebrew/feats/203-alchemist/'"
+   ],
+   "scripts": [
+    "https://www.googletagmanager.com/gtag/js?id=G-P6QSMG73H5",
+    "/beta/js/pack.common.min.js?v=3.0.142",
+    "/beta/js/common.min.js?v=3.0.142"
+   ],
+   "ajaxHints": [
+    "/img/favicon/manifest.json",
+    "https://fonts.googleapis.com",
+    "https://fonts.googleapis.com/css?family=Open+Sans:300,300i,400,400i,500,500i,600,60",
+    "https://fonts.googleapis.com/css2?family=Neucha&display=swap"
+   ],
+   "slugHits": []
   }
  ],
  "samples": [
@@ -110,15 +110,6 @@
    "firstParagraph": "Вы прошли интенсивную физическую подготовку и получаете следующие преимущества:",
    "traitsFound": 0,
    "labelProbe": "Атлетичный / Черты D&D 5 / Player's Handbook Атлетичный — Черты Атлетичный [Athlete]PH14 PH24 Распечатать Вы прошли интенсивную физическую подготовку и получаете следующие преимущества: Увеличьте значение Силы или Ловкости на 1 при максимуме 20. Если вы лежите ничком, вставание использует только 5 футов перемещения. Лазание не заставляет вас тратить дополнительное перемещение. Вы можете совершать "
-  },
-  {
-   "url": "https://dnd.su/feats/106-lucky/",
-   "kind": "feat",
-   "headline": "Везунчик [Lucky]PH14 PH24",
-   "sourceTitle": "Черты",
-   "firstParagraph": "Вам непонятным образом везёт как раз тогда, когда это нужно.",
-   "traitsFound": 0,
-   "labelProbe": "Везунчик / Черты D&D 5 / Player's Handbook Везунчик — Черты Везунчик [Lucky]PH14 PH24 Распечатать Вам непонятным образом везёт как раз тогда, когда это нужно. У вас есть 3 единицы удачи. Каждый раз, когда вы совершаете бросок атаки, проверку характеристики или спасбросок, вы можете потратить одну единицу удачи, чтобы бросить дополнительный к20. Вы можете решить потратить единицу удачи после броска"
   },
   {
    "url": "https://dnd.su/feats/105-grappler/",
@@ -146,11 +137,25 @@
    "firstParagraph": "Вы научились накладывать заклинания в пылу сражения и узнали техники, дающие следующие преимущества:",
    "traitsFound": 0,
    "labelProbe": "Боевой заклинатель / Черты D&D 5 / Player's Handbook Боевой заклинатель — Черты Боевой заклинатель [War Caster]PH14 PH24 Распечатать Требование: Способность накладывать хотя бы одно заклинание Вы научились накладывать заклинания в пылу сражения и узнали техники, дающие следующие преимущества: Вы совершаете с преимуществом спасброски Телосложения для поддержания концентрации на заклинании при получ"
+  },
+  {
+   "url": "https://dnd.su/feats/106-lucky/",
+   "kind": "feat",
+   "headline": "Везунчик [Lucky]PH14 PH24",
+   "sourceTitle": "Черты",
+   "firstParagraph": "Вам непонятным образом везёт как раз тогда, когда это нужно.",
+   "traitsFound": 0,
+   "labelProbe": "Везунчик / Черты D&D 5 / Player's Handbook Везунчик — Черты Везунчик [Lucky]PH14 PH24 Распечатать Вам непонятным образом везёт как раз тогда, когда это нужно. У вас есть 3 единицы удачи. Каждый раз, когда вы совершаете бросок атаки, проверку характеристики или спасбросок, вы можете потратить одну единицу удачи, чтобы бросить дополнительный к20. Вы можете решить потратить единицу удачи после броска"
   }
  ],
  "errors": [],
+ "featHeads": [
+  "DnD.su",
+  "Черты",
+  "Черты"
+ ],
  "totals": {
   "feats.json": 211
  },
- "finishedAt": "2026-12-10T13:15:09.040Z"
+ "finishedAt": "2026-12-10T13:17:06.690Z"
 }
