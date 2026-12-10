@@ -86,7 +86,7 @@ import {
   radioTransmissionMs,
   type MorseTone,
 } from '../../lib/morse';
-import { drawTelevision, preloadTvFaces } from './tvView';
+import { drawTelevision } from './tvView';
 import {
   boltTree,
   clamp01,
@@ -105,7 +105,6 @@ import {
  * Морды телевизора — картинки из `public/tv`. Приложение пусть подставит свою
  * фабрику заранее, если хочет отрисовать телевизор до загрузки спрайтов.
  */
-export { setTvImageFactory } from './tvView';
 
 /**
  * Canvas-движок секретной комнаты.
@@ -549,21 +548,21 @@ export class GameRenderer {
   private tvLook = { x: 0, y: 0 };
   /** 0 — спит (шум), 1 — проснулся. */
   private tvAwake = 0;
-  /** Кадр рта: в Undertale спрайт не «плывёт», а переключается. */
-  private tvMouthOpen = false;
-  /** Морда, которую сейчас показываем, — по её смене включаются помехи. */
-  private tvEmotion: GameTvEmotion = 'natural';
-  /** Когда сменили морду (performance.now), — от этого живут помехи. */
+  /** Телевизор печатает реплику: зрачок в это время пульсирует. */
+  private tvSpeaking = false;
+  /** Взгляд, который сейчас показываем, — по его смене включаются помехи. */
+  private tvEmotion: GameTvEmotion = 'neutral';
+  /** Когда сменили взгляд (performance.now), — от этого живут помехи. */
   private tvEmotionAt = -1e9;
-  /** Помехи 0…1: сразу после смены лица — единица, через полсекунды — ноль. */
+  /** Помехи 0…1: сразу после смены взгляда — единица, через полсекунды — ноль. */
   private tvGlitch = 0;
-  /** Фаза и прогресс перехода — для глифов «включение/выключение». */
+  /** Фаза и прогресс перехода — от них считается, насколько экран проснулся. */
   private tvPhase: GameTvPhase = 'off';
   private tvProgress = 0;
-  /** Дрожь текста у злой морды. */
+  /** Дрожь текста у злого взгляда. */
   private tvFury = 0;
-  /** 0…1: текст идёт волной и мелко трясётся — у морды maniac. */
-  private tvManiac = 0;
+  /** 0…1: текст идёт волной и мелко трясётся — у немигающего взгляда. */
+  private tvStare = 0;
   private tvHover = false;
   private tvLookSentAt = 0;
   /** Сколько букв последнего сообщения уже «прозвучало» — для озвучки. */
@@ -623,7 +622,6 @@ export class GameRenderer {
     this.running = true;
     // Морда телевизора грузится сразу при входе в комнату, а не в момент
     // пробуждения: иначе глаза и рот «дорисовываются» на глазах.
-    preloadTvFaces();
     this.resize();
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -2414,9 +2412,9 @@ export class GameRenderer {
     const tv = this.tv;
     if (!tv) {
       this.tvAwake += (0 - this.tvAwake) * (1 - Math.pow(0.0005, dt));
-      this.tvMouthOpen = false;
+      this.tvSpeaking = false;
       this.tvGlitch = clamp(1 - (now - this.tvEmotionAt) / GAME_TV_GLITCH_MS, 0, 1);
-      this.tvManiac += (0 - this.tvManiac) * (1 - Math.pow(0.002, dt));
+      this.tvStare += (0 - this.tvStare) * (1 - Math.pow(0.002, dt));
       this.tvFury += (0 - this.tvFury) * (1 - Math.pow(0.002, dt));
       return;
     }
@@ -2439,12 +2437,11 @@ export class GameRenderer {
     const typing = message ? this.tvTyped(message) : 0;
     const speaking = Boolean(message) && typing < (message?.chars ?? 0);
 
-    // Рот работает по слогам, а не по буквам: один слог — открыт, следующий —
-    // закрыт. Такт совпадает с писком голоса, поэтому звук и губы не расходятся,
-    // и речь идёт спокойно. В покое рот закрыт, случайного «дыхания» нет.
-    this.tvMouthOpen = speaking && Math.floor(typing / GAME_TV_SYLLABLE_CHARS) % 2 === 0;
+    // Пока идёт печать, зрачок чуть пульсирует — рта у телевизора больше нет,
+    // и «речь» видно именно по глазу.
+    this.tvSpeaking = speaking;
 
-    // Смена морды — полсекунды помех: рябь прячет и подгрузку картинки, и скачок.
+    // Смена взгляда — полсекунды помех: рябь прячет и смену формы глаза.
     if (tv.emotion !== this.tvEmotion) {
       this.tvEmotion = tv.emotion;
       this.tvEmotionAt = now;
@@ -2456,9 +2453,9 @@ export class GameRenderer {
     const furyTarget = tv.emotion === 'angry' && this.tvAwake > 0.4 ? 1 : 0;
     this.tvFury += (furyTarget - this.tvFury) * (1 - Math.pow(0.002, dt));
 
-    // У maniac текст не просто висит: он идёт мелкой волной и подрагивает.
-    const maniacTarget = tv.emotion === 'maniac' && this.tvAwake > 0.4 ? 1 : 0;
-    this.tvManiac += (maniacTarget - this.tvManiac) * (1 - Math.pow(0.002, dt));
+    // У «немигающего» взгляда текст не просто висит: он идёт мелкой волной.
+    const stareTarget = tv.emotion === 'staring' && this.tvAwake > 0.4 ? 1 : 0;
+    this.tvStare += (stareTarget - this.tvStare) * (1 - Math.pow(0.002, dt));
 
     // Озвучка: писк звучит на слог, ровно когда рот открывается. Раньше он
     // приходился на каждую букву — речь превращалась в треск.
@@ -3102,13 +3099,29 @@ export class GameRenderer {
 
   // ---------------------------------------------------------------- телевизор
 
-  /** Моргание: раз в несколько секунд, не по таймеру, а по фазе часа. */
-  private tvBlink(nowMs: number): number {
-    const cycle = 4300 + 1200 * Math.sin(nowMs * 0.00011);
-    const phase = (nowMs % cycle) / cycle;
-    if (phase < 0.955) return 0;
-    const k = (phase - 0.955) / 0.045;
-    return Math.sin(k * Math.PI);
+  /**
+   * Куда смотрят глаза: экранная точка ближайшего к корпусу кубика. Зрачки всех
+   * глаз ведут к ней. Если кубиков в комнате нет вовсе, телевизор смотрит за
+   * курсором мастера — в пустоту он не таращится.
+   */
+  private tvEyeTarget(rect: { x: number; y: number; w: number; h: number }): { x: number; y: number } {
+    const anchor = this.tvAnchor();
+    let best: PlayerView | null = null;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const view of this.views.values()) {
+      const distance = Math.hypot(view.x - anchor.x, view.y - anchor.y);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = view;
+      }
+    }
+    if (best) {
+      return { x: this.screenX(best.x), y: this.screenY(best.y) };
+    }
+    return {
+      x: rect.x + rect.w / 2 + this.tvLook.x * rect.w,
+      y: rect.y + rect.h / 2 + this.tvLook.y * rect.h,
+    };
   }
 
   /**
@@ -3192,9 +3205,9 @@ export class GameRenderer {
       phase: this.tvPhase,
       progress: clamp(this.tvProgress, 0, 1),
       emotion: this.tv.emotion,
-      mouthOpen: this.tvMouthOpen,
-      blink: this.tvBlink(nowMs),
-      look: this.tvLook,
+      speaking: this.tvSpeaking ? 1 : 0,
+      // Глаза смотрят на ближайшего игрока: не на курсор, а на того, кто рядом.
+      target: this.tvEyeTarget(rect),
       glitch: this.tvGlitch,
       time,
     });
@@ -3442,12 +3455,12 @@ export class GameRenderer {
     );
 
     const shake = clamp(this.tvFury, 0, 1);
-    // maniac: каждая буква плывёт по синусоиде и мелко дрожит — своя фаза у
+    // staring: каждая буква плывёт по синусоиде и мелко дрожит — своя фаза у
     // каждой, поэтому строка «дышит» волной, а не прыгает целиком.
-    const maniac = clamp(this.tvManiac, 0, 1);
+    const stare = clamp(this.tvStare, 0, 1);
     const waveLength = Math.max(14, size * 1.9);
-    const waveAmp = size * 0.26 * maniac;
-    const jitterAmp = size * 0.07 * maniac;
+    const waveAmp = size * 0.26 * stare;
+    const jitterAmp = size * 0.07 * stare;
 
     // Сколько букв напечатано до строки: от этого момента строка и вылетает.
     let charsBefore = 0;
@@ -3489,15 +3502,15 @@ export class GameRenderer {
         for (const char of segment.text) {
           // Волна бежит вдоль строки слева направо и во времени.
           const phase = x / waveLength - nowMs / 260 + index * 0.9;
-          const waveY = maniac > 0.01 ? Math.sin(phase) * waveAmp : 0;
-          const waveX = maniac > 0.01 ? Math.cos(phase * 0.7) * waveAmp * 0.25 : 0;
-          const jitterX = maniac > 0.01 ? Math.sin(nowMs / 33 + x * 0.11 + index) * jitterAmp : 0;
-          const jitterY = maniac > 0.01 ? Math.cos(nowMs / 27 + x * 0.09) * jitterAmp : 0;
+          const waveY = stare > 0.01 ? Math.sin(phase) * waveAmp : 0;
+          const waveX = stare > 0.01 ? Math.cos(phase * 0.7) * waveAmp * 0.25 : 0;
+          const jitterX = stare > 0.01 ? Math.sin(nowMs / 33 + x * 0.11 + index) * jitterAmp : 0;
+          const jitterY = stare > 0.01 ? Math.cos(nowMs / 27 + x * 0.09) * jitterAmp : 0;
           ctx.fillStyle = segment.color;
           ctx.shadowColor =
             shake > 0.05
               ? 'rgba(255, 70, 74, 0.55)'
-              : maniac > 0.05
+              : stare > 0.05
                 ? 'rgba(214, 232, 255, 0.6)'
                 : this.withAlpha(segment.color, 0.5);
           ctx.shadowBlur = size * (shake > 0.05 ? 0.7 : 0.45);

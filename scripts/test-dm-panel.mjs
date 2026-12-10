@@ -332,7 +332,7 @@ try {
     const tvState = (at, move) => ({
       phase: 'on',
       phaseAt: Date.now() - 5000,
-      emotion: 'natural',
+      emotion: 'neutral',
       look: { x: 0, y: 0 },
       message: null,
       transitionMs: 0,

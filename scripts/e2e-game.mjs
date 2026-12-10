@@ -5,7 +5,7 @@
  * Покрывает: авторизацию канала, персональные снапшоты (чужая готовность к
  * шагу не утекает), личный таймер хода (1.5 секунды, стартует после хода, а не по
  * границе минуты), отказ на чужой точке возрождения, свободные ходы мастера за любой
- * кубик, сохранение позиции после переподключения, телевизор (пак из семи морд,
+ * кубик, сохранение позиции после переподключения, телевизор (четыре взгляда,
  * голос текущей эмоции, авто-сон, когда мастер ушёл с вкладки), панель мастера
  * у кубика (телепорт на допустимую клетку с отказом на стену/занятую/резерв и
  * убийство разрядом с возвратом на спавн) и чистые правила шага
@@ -653,9 +653,9 @@ if (cDm) {
   // Эмоция: панель мастера. Сначала уводим с текущей — сервер не рассылает
   // снапшот, если эмоция не изменилась.
   if (awake?.payload?.tv?.emotion === 'angry') {
-    dm.send({ type: 'tv-emote', payload: { emotion: 'natural' } });
+    dm.send({ type: 'tv-emote', payload: { emotion: 'neutral' } });
     await dm
-      .waitFor((m) => (m.type === 'players' ? m.payload.tv?.emotion === 'natural' : false), 4000)
+      .waitFor((m) => (m.type === 'players' ? m.payload.tv?.emotion === 'neutral' : false), 4000)
       .catch(() => null);
   }
   dm.send({ type: 'tv-emote', payload: { emotion: 'angry' } });
@@ -664,9 +664,9 @@ if (cDm) {
     .catch(() => null);
   check('эмоция меняется у всех зрителей', Boolean(angry), angry?.payload?.tv?.emotion);
 
-  // Пак из семи морд: каждая принимается, выдуманная — нет.
+  // Четыре взгляда: каждый принимается, выдуманный — нет.
   const packEmotions = proto.GAME_TV_EMOTIONS;
-  check('в паке семь эмоций', packEmotions.length === 7, packEmotions);
+  check('в паке четыре взгляда', packEmotions.length === 4, packEmotions);
   for (const emotion of packEmotions) {
     if (emotion === 'angry') continue;
     dm.send({ type: 'tv-emote', payload: { emotion } });
@@ -675,10 +675,10 @@ if (cDm) {
       .catch(() => null);
     check(`эмоция «${emotion}» из пака`, Boolean(applied), applied?.payload?.tv?.emotion);
   }
-  dm.send({ type: 'tv-emote', payload: { emotion: 'neutral' } });
+  dm.send({ type: 'tv-emote', payload: { emotion: 'haunted' } });
   const bogus = await dm.waitFor((m) => m.type === 'denied', 3000).catch(() => null);
   check('выдуманная эмоция отклоняется', bogus?.payload?.reason === 'bad-message', bogus?.payload);
-  // Возвращаем злость: дальше проверяется, что голос сообщения берётся у текущей морды.
+  // Возвращаем злость: дальше проверяется, что голос сообщения берётся у текущего взгляда.
   dm.send({ type: 'tv-emote', payload: { emotion: 'angry' } });
   await dm
     .waitFor((m) => (m.type === 'players' ? m.payload.tv?.emotion === 'angry' : false), 4000)
@@ -706,7 +706,7 @@ if (cDm) {
   );
   check('сообщение говорит голосом текущей эмоции', tvSay?.payload?.emotion === 'angry', tvSay?.payload?.emotion);
 
-  // Текст получают все: игрок в первой комнате видит и морду, и сообщение.
+  // Текст получают все: игрок в первой комнате видит и глаза, и сообщение.
   const crossRoom = await c1again
     .waitFor((m) => m.type === 'tv-say' && m.payload.chars === said.length, 4000)
     .catch(() => null);

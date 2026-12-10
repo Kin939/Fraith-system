@@ -1,17 +1,16 @@
 import type { GameTvEmotion, GameTvPhase } from '../../lib/gameProtocol';
-import { resolvePublicAssetUrl } from '../../lib/cdnAssets';
-import { TV_FACE_GEOMETRY, TV_FACE_METRICS, type TvFacePart } from './tvFaceArt';
+import { drawTvEyes } from './tvEyes';
 
 /**
  * Отрисовка телевизора — первого существа под контролем мастера.
  *
- * Морды — сами присланные спрайты: глаза и рот вырезаны из картинок один к
- * одному (public/tv/*.png, белое на прозрачном) и собраны обратно по геометрии
- * из `tvFaceArt.ts`. Глаза и рот — отдельные слои, поэтому глаза едут за
- * курсором мастера и моргают, а рот переключается на «говорящий» кадр.
+ * Телевизор больше не носит «морду» из спрайтов: на стекле живут глаза,
+ * нарисованные штрихами (`tvEyes.ts`). В центре — большой глаз, который меняет
+ * форму вместе с эмоцией, вокруг него стая маленьких. Рта нет: телевизор не
+ * говорит губами, он смотрит.
  *
  * Модуль не знает ни про карту, ни про камеру: ему отдают готовую экранную
- * рамку, фазу и «степень пробуждения».
+ * рамку, фазу, «степень пробуждения» и точку ближайшего игрока.
  */
 
 export interface TvFrame {
@@ -27,291 +26,27 @@ export interface TvFrame {
   /** 0…1 внутри перехода `waking`/`sleeping`. */
   progress: number;
   emotion: GameTvEmotion;
-  /** Кадр рта: true — открыт (спрайт `*speak`), false — закрыт. */
-  mouthOpen: boolean;
-  /** 0…1 прикрытые глаза. */
-  blink: number;
-  /** Куда смотрит мастер: −1…1. Глаза смещаются чуть-чуть, без зрачков. */
-  look: { x: number; y: number };
+  /** 0…1 — телевизор говорит: зрачок пульсирует. */
+  speaking: number;
+  /** Экранная точка ближайшего игрока: к ней ведут зрачки. */
+  target: { x: number; y: number } | null;
   /**
-   * Помехи после смены лица: 1 сразу после переключения и гаснет за полсекунды.
-   * Пока рябь идёт, смена морды (и подгрузка картинки) не видна.
+   * Помехи после смены эмоции: 1 сразу после переключения и гаснет за полсекунды.
+   * Пока рябь идёт, смена формы глаза не видна.
    */
   glitch: number;
-  /** Секунды с начала — для шума, мерцания и вращения глифа. */
+  /** Секунды с начала — для шума, мерцания и «кипения» штрихов. */
   time: number;
 }
 
 type Screen = { x: number; y: number; w: number; h: number };
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
-const WHITE = '246, 250, 255';
 
 /** Псевдошум без скачков: одинаковый кадр — одинаковое зерно. */
 function hash01(n: number): number {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
   return s - Math.floor(s);
-}
-
-/** Плавная ступенька — для проявления морды. */
-function smoothstep(edge0: number, edge1: number, value: number): number {
-  const t = clamp01((value - edge0) / (edge1 - edge0));
-  return t * t * (3 - 2 * t);
-}
-
-// ------------------------------------------------------------------ морда
-
-/**
- * Готовые картинки морды. По умолчанию — обычный `Image`, который браузер
- * подтягивает из `public/tv`; тесты и офскрин-рендеры могут подменить фабрику
- * своей (см. `setTvImageFactory`), чтобы картинки были уже декодированы.
- */
-type TvImage = CanvasImageSource & {
-  width: number;
-  height?: number;
-  naturalWidth?: number;
-  complete?: boolean;
-  decode?: () => Promise<void>;
-};
-
-interface FaceSlot {
-  image: TvImage;
-  /** Картинка декодирована и её можно рисовать — до этого морду не показываем. */
-  ready: boolean;
-}
-
-let createImage: ((src: string) => TvImage) | null = null;
-const imageCache = new Map<string, FaceSlot>();
-
-/** Префикс путей к спрайтам морды: `tv/natural-eyes.png` и т.д. */
-let artBase = 'tv/';
-
-/** Подмена фабрики картинок (null — вернуть браузерную). */
-export function setTvImageFactory(
-  factory: ((src: string) => TvImage) | null,
-  base = 'tv/'
-): void {
-  createImage = factory;
-  artBase = base;
-  imageCache.clear();
-  staticTiles = undefined;
-}
-
-/**
- * Откуда брать картинку морды: сначала CDN-зеркало (в РФ Cloudflare режут на
- * 16 КБ, а спрайты как раз мелкие), при ошибке — свой origin.
- */
-function faceSources(src: string): string[] {
-  const originPath = `/${src}`;
-  const cdn = resolvePublicAssetUrl(src);
-  return cdn === originPath ? [originPath] : [cdn, originPath];
-}
-
-/**
- * Одна деталь морды. Картинка грузится один раз и попадает в кэш; пока она не
- * декодирована, `facePart` возвращает null — и морда не рисуется вообще,
- * поэтому «сначала глаза, потом рот» больше не бывает.
- */
-function facePart(name: string): TvImage | null {
-  const src = `${artBase}${name}.png`;
-  const cached = imageCache.get(src);
-  if (cached) return cached.ready ? cached.image : null;
-  if (!createImage && typeof Image === 'undefined') return null;
-
-  if (createImage) {
-    const injected = createImage(src);
-    const slot: FaceSlot = { image: injected, ready: (injected.naturalWidth ?? injected.width) > 0 };
-    imageCache.set(src, slot);
-    return slot.ready ? injected : null;
-  }
-
-  const el = new Image();
-  const image = el as unknown as TvImage;
-  const slot: FaceSlot = { image, ready: false };
-  imageCache.set(src, slot);
-
-  const markReady = () => {
-    if (el.naturalWidth <= 0) return;
-    slot.ready = true;
-  };
-
-  const sources = faceSources(src);
-  let index = 0;
-  // Быстрый переход на свой origin: если зеркало молчит, ждать его секундами
-  // нельзя — морда нужна сразу.
-  let rescue: ReturnType<typeof setTimeout> | null = null;
-  const scheduleRescue = () => {
-    if (typeof setTimeout !== 'function' || index + 1 >= sources.length) return;
-    rescue = setTimeout(() => {
-      if (slot.ready) return;
-      index += 1;
-      el.src = sources[index];
-    }, 1200);
-  };
-
-  el.addEventListener('load', () => {
-    if (rescue) clearTimeout(rescue);
-    markReady();
-  });
-  el.addEventListener('error', () => {
-    if (index + 1 >= sources.length) return;
-    index += 1;
-    el.src = sources[index];
-    scheduleRescue();
-  });
-
-  el.src = sources[0];
-  scheduleRescue();
-
-  // `decode()` — самый честный признак готовности: после него drawImage
-  // гарантированно не ждёт сеть и не мигает пустотой.
-  if (typeof el.decode === 'function') {
-    el.decode().then(markReady).catch(markReady);
-  }
-
-  return null;
-}
-
-/**
- * Прогреть всю морду заранее: двадцать один маленький спрайт, но если тянуть
- * их в момент пробуждения, лицо «собирается» на глазах. Вызывается один раз
- * при старте сцены; глаза и рты закрытых эмоций — сразу, «говорящие» кадры —
- * в простое.
- */
-export function preloadTvFaces(): void {
-  const emotions = Object.keys(TV_FACE_GEOMETRY);
-  for (const emotion of emotions) {
-    facePart(`${emotion}-eyes`);
-    facePart(`${emotion}-mouth`);
-  }
-  const later = () => {
-    for (const emotion of emotions) facePart(`${emotion}-mouth-open`);
-  };
-  const idle = (globalThis as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback;
-  if (typeof idle === 'function') idle(later);
-  else if (typeof setTimeout === 'function') setTimeout(later, 120);
-}
-
-/**
- * Готова ли морда эмоции целиком. Пока нет — экран держит «снег»: лучше
- * слабый сигнал, чем пустое стекло на полсекунды.
- */
-export function isFaceReady(emotion: GameTvEmotion): boolean {
-  return Boolean(facePart(`${emotion}-eyes`) && facePart(`${emotion}-mouth`));
-}
-
-/** Насколько сильно глаза тянутся за курсором: чуть-чуть, но заметно. */
-const LOOK_X = 0.085;
-const LOOK_Y = 0.05;
-
-/**
- * Морда собирается из двух картинок — глаза и рот — по геометрии исходников.
- * Масштаб один на все эмоции (рамка `TV_FACE_METRICS`), поэтому глаза и рот у
- * каждой морды ровно того же размера, что и у остальных: меняется форма, а не
- * размер. Глаза центрируются по экрану и едут за курсором, рот стоит на своём
- * месте относительно глаз.
- */
-function drawFace(frame: TvFrame, screen: Screen, alpha: number): void {
-  const { ctx, emotion, blink, look, mouthOpen } = frame;
-  const geo = TV_FACE_GEOMETRY[emotion] ?? TV_FACE_GEOMETRY.natural;
-  const eyes = facePart(`${emotion}-eyes`);
-  const mouthClosed = facePart(`${emotion}-mouth`);
-  // Морда появляется целиком: без рта глаза не показываем, иначе лицо
-  // «догружается» на глазах.
-  if (!eyes || !mouthClosed) return;
-  const mouthOpenImage = mouthOpen ? facePart(`${emotion}-mouth-open`) : null;
-  const mouth = mouthOpenImage ?? mouthClosed;
-
-  const { width: frameW, above, below } = TV_FACE_METRICS;
-  const scale = Math.min((screen.w * 0.84) / frameW, (screen.h * 0.88) / (above + below));
-
-  const dx = look.x * screen.w * LOOK_X;
-  const dy = look.y * screen.h * LOOK_Y;
-  const eyeW = geo.eyes.w * scale;
-  const eyeH = geo.eyes.h * scale;
-  const centerX = screen.x + screen.w / 2 + dx;
-  const centerY = screen.y + screen.h / 2 + ((above - below) / 2) * scale + dy;
-  const left = centerX - eyeW / 2;
-  const top = centerY - eyeH / 2;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(screen.x, screen.y, screen.w, screen.h);
-  ctx.clip();
-  ctx.globalAlpha *= alpha;
-  ctx.shadowColor = 'rgba(214, 232, 255, 0.28)';
-  ctx.shadowBlur = Math.max(2, screen.h * 0.04);
-
-  // Моргание: глаза сплющиваются к своей середине, как кадр спрайта.
-  ctx.save();
-  ctx.translate(left + eyeW / 2, top + eyeH / 2);
-  ctx.scale(1, 1 - clamp01(blink) * 0.86);
-  ctx.drawImage(eyes, -eyeW / 2, -eyeH / 2, eyeW, eyeH);
-  ctx.restore();
-
-  // «Говорящий» кадр мог не догрузиться — тогда держим закрытый рот, а не
-  // исчезающий: лицо не должно мигать.
-  const part: TvFacePart = mouthOpenImage ? geo.open : geo.mouth;
-  ctx.drawImage(mouth, left + part.x * scale, top + part.y * scale, part.w * scale, part.h * scale);
-
-  ctx.restore();
-}
-
-// ------------------------------------------------------------------ глифы
-
-/** «Включение»: круговая стрелка, как на спрайте `on`. */
-function drawBootGlyph(ctx: CanvasRenderingContext2D, screen: Screen, alpha: number, angle: number): void {
-  const r = screen.h * 0.17;
-  const cx = screen.x + screen.w / 2;
-  const cy = screen.y + screen.h / 2;
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.strokeStyle = `rgba(${WHITE}, 0.9)`;
-  ctx.fillStyle = `rgba(${WHITE}, 0.9)`;
-  ctx.lineWidth = Math.max(1.5, screen.h * 0.035);
-  ctx.lineCap = 'round';
-  ctx.shadowColor = `rgba(214, 236, 255, 0.6)`;
-  ctx.shadowBlur = Math.max(4, screen.h * 0.16);
-
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, angle, angle + Math.PI * 1.55);
-  ctx.stroke();
-
-  // Наконечник стрелки на конце дуги.
-  const tip = angle + Math.PI * 1.55;
-  const tx = cx + Math.cos(tip) * r;
-  const ty = cy + Math.sin(tip) * r;
-  const size = r * 0.42;
-  const tangent = tip + Math.PI / 2;
-  ctx.beginPath();
-  ctx.moveTo(tx + Math.cos(tangent) * size, ty + Math.sin(tangent) * size);
-  ctx.lineTo(tx + Math.cos(tangent + 2.4) * size, ty + Math.sin(tangent + 2.4) * size);
-  ctx.lineTo(tx + Math.cos(tangent - 2.4) * size, ty + Math.sin(tangent - 2.4) * size);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-/** «Выключение»: значок питания, как на спрайте `off`. */
-function drawOffGlyph(ctx: CanvasRenderingContext2D, screen: Screen, alpha: number): void {
-  const r = screen.h * 0.17;
-  const cx = screen.x + screen.w / 2;
-  const cy = screen.y + screen.h / 2;
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.strokeStyle = `rgba(${WHITE}, 0.88)`;
-  ctx.lineWidth = Math.max(1.5, screen.h * 0.035);
-  ctx.lineCap = 'round';
-  ctx.shadowColor = `rgba(214, 236, 255, 0.5)`;
-  ctx.shadowBlur = Math.max(4, screen.h * 0.14);
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, -Math.PI * 0.34, Math.PI * 1.34);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - r * 1.15);
-  ctx.lineTo(cx, cy - r * 0.05);
-  ctx.stroke();
-  ctx.restore();
 }
 
 // ------------------------------------------------------------------ шум
@@ -361,7 +96,7 @@ function fillGrain(canvas: HTMLCanvasElement, seed: number): boolean {
     const l = level | 0;
     data[i] = l;
     data[i + 1] = l;
-    data[i + 2] = Math.min(255, l + (rand() * 10) | 0);
+    data[i + 2] = Math.min(255, l + ((rand() * 10) | 0));
     data[i + 3] = 255;
   }
   ctx.putImageData(image, 0, 0);
@@ -520,7 +255,7 @@ function drawStatic(frame: TvFrame, screen: Screen, amount: number): void {
 
 /** Корпус и экран целиком. */
 export function drawTelevision(frame: TvFrame): void {
-  const { ctx, x, y, w, h, awake, time, phase, progress } = frame;
+  const { ctx, x, y, w, h, awake, time } = frame;
 
   ctx.save();
 
@@ -545,31 +280,25 @@ export function drawTelevision(frame: TvFrame): void {
   ctx.fillStyle = glass;
   ctx.fillRect(screen.x, screen.y, screen.w, screen.h);
 
-  // Пока морда не готова, экран «не поймал сигнал»: снег не даёт ему быть
-  // пустым, а лицо потом проявляется из помех.
-  const weakSignal = awake > 0.3 && !isFaceReady(frame.emotion) ? 0.5 : 0;
-  drawStatic(frame, screen, Math.max(1 - awake, weakSignal));
+  // Пока телевизор спит — только помехи: никаких значков включения, никаких
+  // глаз. Экран «не поймал сигнал», и это всё, что на нём видно.
+  drawStatic(frame, screen, 1 - awake);
 
-  // Глифы перехода: круговая стрелка при пробуждении, значок питания при засыпании.
-  const glyphAlpha = Math.sin(clamp01(progress) * Math.PI) * 0.95;
-  if (glyphAlpha > 0.02) {
-    if (phase === 'waking') drawBootGlyph(ctx, screen, glyphAlpha, time * 5.5);
-    if (phase === 'sleeping') drawOffGlyph(ctx, screen, glyphAlpha);
+  // Глаза проявляются на второй половине пробуждения и тают в начале засыпания.
+  const eyesAlpha = clamp01((awake - 0.35) / 0.65);
+  if (eyesAlpha > 0.02) {
+    drawTvEyes({
+      ctx,
+      screen,
+      emotion: frame.emotion,
+      alpha: eyesAlpha,
+      time,
+      target: frame.target,
+      speaking: frame.speaking,
+    });
   }
 
-  // Морда проявляется на второй половине пробуждения и тает в начале засыпания.
-  const faceAlpha = smoothstep(0.42, 0.92, awake);
-  if (faceAlpha > 0.02) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(screen.x, screen.y, screen.w, screen.h);
-    ctx.clip();
-    drawFace(frame, screen, faceAlpha);
-    ctx.restore();
-  }
-
-  // Смена морды: полсекунды помех поверх экрана. Рябь прячет и подгрузку
-  // картинки, и сам скачок — как переключение канала.
+  // Смена эмоции: полсекунды помех поверх экрана — как переключение канала.
   if (frame.glitch > 0.02) drawStatic(frame, screen, Math.min(1, frame.glitch * 1.15));
 
   // Внутренняя рамка экрана и корпус — две линии, как у настоящего кинескопа.

@@ -22,6 +22,13 @@ const asJson = args.includes('--json');
  * у него свой бюджет: дороже спокойного кадра, но всё равно без размытий.
  */
 const effectMode = args.includes('--effect');
+/**
+ * `--tv` меряет кадр глазами мастера, когда на экране телевизор: у него своя
+ * цена — штриховая сцена глаз (печётся один раз) и зрачки, которые рисуются
+ * каждый кадр. Без этого режима регрессия ТВ проходила бы мимо бюджета:
+ * в кадре игрока корпус обычно за краем экрана.
+ */
+const tvMode = args.includes('--tv');
 const framesArg = args.indexOf('--frames');
 const FRAMES = framesArg >= 0 ? Number(args[framesArg + 1]) || 60 : 60;
 
@@ -46,6 +53,15 @@ const EFFECT_BUDGET = {
   shadowBlur: 20,
   gradients: 24,
   drawImage: 8,
+};
+
+/** Потолки для кадра с телевизором: к кадру мастера добавляются зрачки. */
+const TV_BUDGET = {
+  filter: 0,
+  stroke: 80,
+  shadowBlur: 60,
+  gradients: 44,
+  drawImage: 10,
 };
 
 const counters = new Map();
@@ -128,7 +144,8 @@ try {
 
   const renderer = new GameRenderer({
     canvas: canvasObj,
-    isDm: false,
+    // Мастер видит всю комнату: только так телевизор попадает в кадр.
+    isDm: tvMode,
     selfPlayerId: 1,
     onMove() {},
   });
@@ -136,8 +153,8 @@ try {
   // Три кубика, реплика, разряды вселения и пробуждённый телевизор — то есть
   // самый насыщенный кадр, а не пустая комната.
   renderer.setPlayers([
-    { key: 'p1', playerId: 1, cell: { x: 2, y: 2 }, color: '#67e8f9', online: true, present: true, readyAt: 0 },
-    { key: 'p2', playerId: 2, cell: { x: 1, y: 2 }, color: '#fca5a5', online: true, present: true, readyAt: 0 },
+    { key: 'p1', playerId: 1, cell: { x: tvMode ? 9 : 2, y: tvMode ? 0 : 2 }, color: '#67e8f9', online: true, present: true, readyAt: 0 },
+    { key: 'p2', playerId: 2, cell: { x: tvMode ? 10 : 1, y: tvMode ? 0 : 2 }, color: '#fca5a5', online: true, present: true, readyAt: 0 },
     { key: 'p3', playerId: 3, cell: { x: 3, y: 2 }, color: '#a7f3d0', online: true, present: true, readyAt: 0 },
   ]);
   if (typeof renderer.setTv === 'function') {
@@ -146,6 +163,9 @@ try {
       phaseAt: Date.now() - 5000,
       emotion: 'angry',
       look: { x: 0, y: 0 },
+      // В режиме `--tv` корпус стоит там, где его видно мастеру, и рядом с ним
+      // ходят кубики — глаза ведут зрачки за ближайшим.
+      ...(tvMode ? { at: { x: 9.59, y: -0.59 } } : {}),
       message: { id: 1, runs: [{ text: 'проверка', color: '#ffffff' }], chars: 9, startedAt: Date.now(), expiresAt: Date.now() + 9000, emotion: 'angry' },
       transitionMs: 900,
     });
@@ -195,7 +215,7 @@ try {
   const perFrame = {};
   for (const [key, value] of counters) perFrame[key] = value / FRAMES;
 
-  const limits = effectMode ? EFFECT_BUDGET : BUDGET;
+  const limits = tvMode ? TV_BUDGET : effectMode ? EFFECT_BUDGET : BUDGET;
   const checks = [
     ['filter', perFrame.filter ?? 0, limits.filter],
     ['stroke', perFrame.stroke ?? 0, limits.stroke],
@@ -212,7 +232,7 @@ try {
           frames: FRAMES,
           jsMsPerFrame: Number(jsMs.toFixed(3)),
           counters: Object.fromEntries(Object.entries(perFrame).map(([k, v]) => [k, Number(v.toFixed(2))])),
-          mode: effectMode ? 'effect' : 'idle',
+          mode: tvMode ? 'tv' : effectMode ? 'effect' : 'idle',
           budget: limits,
           failures: failures.map(([name, value, limit]) => ({ name, value, limit })),
         },
@@ -222,7 +242,7 @@ try {
     );
   } else {
     console.log(
-      `\nРежим: ${effectMode ? 'вспышка вселения' : 'спокойный кадр'}, кадров: ${FRAMES}, JS без растеризации: ${jsMs.toFixed(2)} мс/кадр\n`
+      `\nРежим: ${tvMode ? 'телевизор в кадре мастера' : effectMode ? 'вспышка вселения' : 'спокойный кадр'}, кадров: ${FRAMES}, JS без растеризации: ${jsMs.toFixed(2)} мс/кадр\n`
     );
     console.log('  вызовов на кадр                          значение   бюджет');
     for (const [name, value, limit] of checks) {

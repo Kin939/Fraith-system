@@ -59,13 +59,10 @@ const TV_TEXT_COLORS = ['#f4f8ff', '#ff5d5d', '#ffc857', '#7cf0a8', '#6cc8ff', '
 const PLAYER_CHAT_MAX_CHARS = 140;
 
 const EMOTION_LABEL: Record<GameTvEmotion, string> = {
-  natural: 'Спокойно',
-  happy: 'Радость',
-  sad: 'Грусть',
-  angry: 'Злость',
-  sceptic: 'Скепсис',
-  sus: 'Подозрение',
-  maniac: 'Безумие',
+  neutral: 'Нейтральный',
+  angry: 'Злой',
+  mysterious: 'Таинственный',
+  staring: 'Немигающий',
 };
 
 /**
@@ -98,88 +95,58 @@ function buildPinMatrix(seed: number): number[] {
 }
 
 /**
- * Мини-морда для панели мастера: те же формы, что на экране телевизора,
- * только в SVG. Глаза без зрачков — как в паке спрайтов.
+ * Мини-глаз для панели мастера: те же формы, что на стекле телевизора, только
+ * в SVG. Ни рта, ни улыбок — у телевизора теперь только взгляд.
  */
-const TvFaceIcon: React.FC<{ emotion: GameTvEmotion }> = ({ emotion }) => {
-  const eyes = (() => {
+const TvEyeIcon: React.FC<{ emotion: GameTvEmotion }> = ({ emotion }) => {
+  const eye = (() => {
     switch (emotion) {
-      case 'happy':
-        return (
-          <>
-            <path d="M4.4 9.6 V7.4 A2 2 0 0 1 8.4 7.4 V9.6 Q6.4 10.4 4.4 9.6 Z" fill="currentColor" stroke="none" />
-            <path d="M11.6 9.6 V7.4 A2 2 0 0 1 15.6 7.4 V9.6 Q13.6 10.4 11.6 9.6 Z" fill="currentColor" stroke="none" />
-          </>
-        );
-      case 'sad':
-        return (
-          <>
-            <path d="M6.4 4.2 C8.2 6 8.4 8.6 6.4 10 C4.4 8.6 4.6 6 6.4 4.2 Z" fill="currentColor" stroke="none" />
-            <path d="M13.6 4.2 C15.4 6 15.6 8.6 13.6 10 C11.6 8.6 11.8 6 13.6 4.2 Z" fill="currentColor" stroke="none" />
-          </>
-        );
       case 'angry':
+        // Красная узкая щель в белых веках.
         return (
           <>
-            <path d="M7 4 L8.8 10 L5 9.4 Z" fill="currentColor" stroke="none" />
-            <path d="M13 4 L12.2 9.4 L15 10 Z" fill="currentColor" stroke="none" />
+            <path d="M2.4 10.4 Q10 5.4 17.6 10.4 Q10 15 2.4 10.4" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+            <path d="M10 2.6 L12.4 10 L10 17.4 L7.6 10 Z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+            <path d="M10 8.4 L11 10 L10 11.6 L9 10 Z" fill="currentColor" stroke="none" />
           </>
         );
-      case 'sceptic':
+      case 'mysterious':
+        // Кольцо с шипами и крест вместо зрачка.
         return (
           <>
-            <path d="M4.4 7.6 H8.6 Q8.2 10.4 6.6 10.4 Q5 10.4 4.4 7.6 Z" fill="currentColor" stroke="none" />
-            <path d="M11.4 7.6 H15.6 Q15 10.4 13.4 10.4 Q11.8 10.4 11.4 7.6 Z" fill="currentColor" stroke="none" />
+            <circle cx="10" cy="10" r="6.1" fill="none" stroke="currentColor" strokeWidth="1.1" />
+            <path
+              d="M10 .9 L11.1 3.6 L10 4.4 L8.9 3.6 Z M19.1 10 L16.4 11.1 L15.6 10 L16.4 8.9 Z M10 19.1 L8.9 16.4 L10 15.6 L11.1 16.4 Z M.9 10 L3.6 8.9 L4.4 10 L3.6 11.1 Z"
+              fill="currentColor"
+              stroke="none"
+            />
+            <path d="M10 4.6 V15.4 M5.6 10 H14.4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
           </>
         );
-      case 'sus':
+      case 'staring':
+        // Глаз, пронзённый насечками, и рваный зрачок.
         return (
           <>
-            <ellipse cx="6.4" cy="7.4" rx="1.9" ry="2.6" fill="currentColor" stroke="none" />
-            <path d="M11.6 7.2 H15.6 Q15 10.2 13.6 10.2 Q12.2 10.2 11.6 7.2 Z" fill="currentColor" stroke="none" />
+            <path d="M2 11 Q10 6.2 18 11 Q10 15.6 2 11" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+            <path d="M10 2.4 V17.6 M3.4 8.2 L8.4 12.4 M16.6 8.2 L11.6 12.4" stroke="currentColor" strokeWidth="1" strokeLinecap="round" />
+            <path d="M9.4 7.6 L10.2 10.2 L9.2 12.8 M10.6 8.4 L11 10.6 L10.4 13" stroke="currentColor" strokeWidth="0.9" strokeLinecap="round" />
           </>
         );
-      case 'maniac':
-        return (
-          <>
-            <ellipse cx="6.5" cy="7.2" rx="1.1" ry="1.7" fill="currentColor" stroke="none" />
-            <ellipse cx="13.5" cy="7.2" rx="1.1" ry="1.7" fill="currentColor" stroke="none" />
-            <ellipse cx="6.5" cy="7.2" rx="2" ry="2.6" fill="none" stroke="currentColor" strokeWidth="0.9" />
-            <ellipse cx="13.5" cy="7.2" rx="2" ry="2.6" fill="none" stroke="currentColor" strokeWidth="0.9" />
-          </>
-        );
+      case 'neutral':
       default:
+        // Обычный глаз с вертикальной щелью.
         return (
           <>
-            <ellipse cx="6.5" cy="7.2" rx="1.9" ry="2.7" fill="currentColor" stroke="none" />
-            <ellipse cx="13.5" cy="7.2" rx="1.9" ry="2.7" fill="currentColor" stroke="none" />
+            <path d="M2.2 10.6 Q10 5.2 17.8 10.6 Q10 15.8 2.2 10.6" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+            <path d="M10 7.2 Q11 10 10 13 Q9 10 10 7.2 Z" fill="currentColor" stroke="none" />
           </>
         );
-    }
-  })();
-
-  const mouth = (() => {
-    switch (emotion) {
-      case 'happy':
-        return <path d="M5.4 13.2 Q10 16.8 14.6 13.2 Q10 15 5.4 13.2 Z" fill="currentColor" stroke="none" />;
-      case 'sad':
-        return <path d="M5.6 15.4 Q10 11.8 14.4 15.4 Q10 13.6 5.6 15.4 Z" fill="currentColor" stroke="none" />;
-      case 'angry':
-        return <path d="M4.6 15.6 Q10 12.6 15.4 15.6 Q10 14.2 4.6 15.6 Z" fill="currentColor" stroke="none" />;
-      case 'maniac':
-        return <path d="M3.6 13.6 Q10 19 16.4 13.6 Q10 16.2 3.6 13.6 Z" fill="currentColor" stroke="none" />;
-      case 'sceptic':
-      case 'sus':
-        return <path d="M7.4 14.6 H12.6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />;
-      default:
-        return <rect x="7" y="13.6" width="6" height="1.7" rx="0.85" fill="currentColor" stroke="none" />;
     }
   })();
 
   return (
     <svg viewBox="0 0 20 20" className="h-5 w-5">
-      {eyes}
-      {mouth}
+      {eye}
     </svg>
   );
 };
@@ -898,7 +865,7 @@ export const GamePage: React.FC = () => {
       KeyS: 's',
       KeyA: 'w',
     };
-    // Мастер меняет морду телевизора цифрами 1…7 — в том же порядке, что и
+    // Мастер меняет взгляд телевизора цифрами 1…4 — в том же порядке, что и
     // квадраты в панели. По `code`, а не по `key`: на русской раскладке цифры
     // те же, а Shift+1 дал бы «D».
     const emotionByKey: Record<string, GameTvEmotion | undefined> = {};
@@ -910,7 +877,7 @@ export const GamePage: React.FC = () => {
     const onKeyDown = (event: KeyboardEvent) => {
       // В строке ввода свои правила: Enter отправляет, Esc закрывает чат,
       // стрелки двигают каретку, а не кубик. Пока чат открыт, никаких горячих
-      // клавиш — иначе «1» в тексте меняла бы морду телевизора.
+      // клавиш — иначе «1» в тексте меняла бы взгляд телевизора.
       if (inputModeRef.current !== 'off') {
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -1197,7 +1164,7 @@ export const GamePage: React.FC = () => {
         </div>
       )}
 
-      {/* Панель мастера: семь морд из пака и крестик освобождения контроля справа. */}
+      {/* Панель мастера: четыре взгляда и крестик освобождения контроля справа. */}
       {isDm && (
         <div
           className={`absolute bottom-10 left-1/2 z-20 -translate-x-1/2 transition-all duration-500 ${
@@ -1206,7 +1173,7 @@ export const GamePage: React.FC = () => {
         >
           <div className="flex items-center gap-1.5 border border-white/15 bg-black/70 p-1.5 backdrop-blur-sm">
             {GAME_TV_EMOTIONS.map((emotion, index) => {
-              const active = (tv?.emotion ?? 'natural') === emotion;
+              const active = (tv?.emotion ?? 'neutral') === emotion;
               return (
                 <button
                   key={emotion}
@@ -1221,12 +1188,12 @@ export const GamePage: React.FC = () => {
                       : 'border-white/20 text-white/55 hover:border-white/60 hover:text-white'
                   }`}
                 >
-                  <TvFaceIcon emotion={emotion} />
+                  <TvEyeIcon emotion={emotion} />
                 </button>
               );
             })}
 
-            <span className="ml-1.5 mr-1 text-[9px] uppercase tracking-[0.2em] text-white/25">1–7</span>
+            <span className="ml-1.5 mr-1 text-[9px] uppercase tracking-[0.2em] text-white/25">1–4</span>
 
             <span className="mx-1 h-7 w-px bg-white/15" />
 
