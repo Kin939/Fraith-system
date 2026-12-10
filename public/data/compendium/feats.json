@@ -1025,23 +1025,6 @@
   "dndsuId": 213
  },
  {
-  "key": "vital-sacrifice",
-  "name": "Жертва жизни",
-  "nameEn": "Vital sacrifice",
-  "prerequisite": "",
-  "section": "homebrew",
-  "source": "",
-  "subtitle": "",
-  "description": "Вы узнали секреты гемокрафта, дающие вам эзотерическую силу ценой вашей собственной жизненной силы. Бонусным действием вы можете получить 1к6 урона некротической энергией, чтобы получить дар крови. Ваш дар крови действует в течение 1 часа или до тех пор, пока не будет израсходован.\n\nВы можете потратить этот дар крови, чтобы получить одно из следующих преимуществ:\n\nУрон, полученный от дара крови, не может быть уменьшен никаким образом\n\nНа данный момент в галерее нет изображений.",
-  "traits": [],
-  "details": {
-   "section": "homebrew"
-  },
-  "image": "",
-  "url": "https://dnd.su/homebrew/feats/236-vital-sacrifice/",
-  "dndsuId": 236
- },
- {
   "key": "cruel",
   "name": "Жестокий",
   "nameEn": "Cruel",
@@ -2568,6 +2551,23 @@
   "dndsuId": 164
  },
  {
+  "key": "negotiator",
+  "name": "Переговорщик",
+  "nameEn": "Negotiator",
+  "prerequisite": "",
+  "section": "homebrew",
+  "source": "HB",
+  "subtitle": "",
+  "description": "Вы отточили искусство сделок и встречных предложений; возможно, в перепалках с существами, привыкшими брать верх в переговорах. Вы получаете следующие преимущества:\n\nНа данный момент в галерее нет изображений.",
+  "traits": [],
+  "details": {
+   "section": "homebrew"
+  },
+  "image": "",
+  "url": "https://dnd.su/homebrew/feats/267-negotiator/",
+  "dndsuId": 267
+ },
+ {
   "key": "scribe",
   "name": "Писец",
   "nameEn": "Scribe",
@@ -3344,7 +3344,7 @@
   "section": "homebrew",
   "source": "UA",
   "subtitle": "",
-  "description": "Ваш глаз натренирован выделять значимые детали и находить зацепки. Вы получаете следующие бонусы:",
+  "description": "Ваш глаз натренирован выделять значимые детали и находить зацепки. Вы получаете следующие бонусы:\n\nНа данный момент в галерее нет изображений.",
   "traits": [],
   "details": {
    "section": "homebrew"
@@ -3826,12 +3826,12 @@
   "dndsuId": 214
  },
  {
-  "key": "negotiator",
+  "key": "vital-sacrifice",
   "name": "DnD.su",
   "nameEn": "",
   "prerequisite": "",
   "section": "homebrew",
-  "source": "HB",
+  "source": "",
   "subtitle": "",
   "description": "На данный момент в галерее нет изображений.",
   "traits": [],
@@ -3839,8 +3839,8 @@
    "section": "homebrew"
   },
   "image": "",
-  "url": "https://dnd.su/homebrew/feats/267-negotiator/",
-  "dndsuId": 267
+  "url": "https://dnd.su/homebrew/feats/236-vital-sacrifice/",
+  "dndsuId": 236
  },
  {
   "key": "drevnii-ritual",
