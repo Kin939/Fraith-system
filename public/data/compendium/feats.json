@@ -1025,6 +1025,23 @@
   "dndsuId": 213
  },
  {
+  "key": "vital-sacrifice",
+  "name": "Жертва жизни",
+  "nameEn": "Vital sacrifice",
+  "prerequisite": "",
+  "section": "homebrew",
+  "source": "",
+  "subtitle": "",
+  "description": "Вы узнали секреты гемокрафта, дающие вам эзотерическую силу ценой вашей собственной жизненной силы. Бонусным действием вы можете получить 1к6 урона некротической энергией, чтобы получить дар крови. Ваш дар крови действует в течение 1 часа или до тех пор, пока не будет израсходован.\n\nВы можете потратить этот дар крови, чтобы получить одно из следующих преимуществ:\n\nУрон, полученный от дара крови, не может быть уменьшен никаким образом\n\nНа данный момент в галерее нет изображений.",
+  "traits": [],
+  "details": {
+   "section": "homebrew"
+  },
+  "image": "",
+  "url": "https://dnd.su/homebrew/feats/236-vital-sacrifice/",
+  "dndsuId": 236
+ },
+ {
   "key": "cruel",
   "name": "Жестокий",
   "nameEn": "Cruel",
@@ -3824,23 +3841,6 @@
   "image": "",
   "url": "https://dnd.su/homebrew/feats/214-zatronutyi-stixiiami/",
   "dndsuId": 214
- },
- {
-  "key": "vital-sacrifice",
-  "name": "DnD.su",
-  "nameEn": "",
-  "prerequisite": "",
-  "section": "homebrew",
-  "source": "",
-  "subtitle": "",
-  "description": "На данный момент в галерее нет изображений.",
-  "traits": [],
-  "details": {
-   "section": "homebrew"
-  },
-  "image": "",
-  "url": "https://dnd.su/homebrew/feats/236-vital-sacrifice/",
-  "dndsuId": 236
  },
  {
   "key": "drevnii-ritual",
