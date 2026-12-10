@@ -627,7 +627,7 @@ async function loadEntry(link, kind) {
     trustworthySource(link.sectionTitle) ||
     '';
   const paragraphs = extractParagraphs(body);
-  const traits = extractTraits(body);
+  const traits = extractTraits(body, kind === 'artifact' ? 8 : 12);
   const details = {};
 
   if (kind === 'artifact') {
@@ -715,7 +715,10 @@ async function loadEntry(link, kind) {
     // Код из индекса приоритетнее разбора страницы: он проставлен сайтом.
     source: link.sourceBadge || sourceBadge(sourceTitle),
     subtitle: details.rarity || details.size || details.skills || details.type || '',
-    description: truncate(paragraphs.join('\n\n') || meta.description || '', 1200),
+    description: truncate(
+      paragraphs.join('\n\n') || meta.description || '',
+      kind === 'artifact' ? 700 : 1200
+    ),
     traits,
     details,
     image: normalizeImage(meta.ogImage) || imageFromBody(html),
@@ -930,21 +933,25 @@ async function syncFeats() {
 }
 
 async function syncArtifacts() {
-  console.log('→ артефакты: sitemap + страницы предметов');
-  let all = await readIndex(`${BASE}/items/`, itemMatcher, 'items');
+  console.log('→ предметы: sitemap + страницы предметов');
+  // Вкладка показывает все магические предметы, а не только легендарные:
+  // обычный свиток или зелье — тоже предмет, и игрок ищет их там же.
+  let all = (await readIndex(`${BASE}/items/`, itemMatcher, 'items')).filter(
+    (link) => link.section === 'official'
+  );
   if (all.length === 0) all = await loadItemLinksFromSitemap();
   const chosen = LIMIT ? all.slice(0, LIMIT) : all;
   console.log(`  к проверке: ${chosen.length}`);
 
   const rarityCount = {};
   const unknown = [];
-  const entries = await mapLimit(chosen, Math.max(2, CONCURRENCY - 1), async (link) => {
+  const entries = await mapLimit(chosen, CONCURRENCY, async (link) => {
     const entry = await loadEntry(link, 'artifact');
     const rarity = entry.details.rarity ?? '';
     rarityCount[rarity || '—'] = (rarityCount[rarity || '—'] ?? 0) + 1;
     if (!rarity) unknown.push(link.url);
-    if (rarity === 'Артефакт' || rarity === 'Легендарный') return entry;
-    return null;
+    // Без редкости — это обычное снаряжение (верёвка, факел): не магия.
+    return rarity ? entry : null;
   });
   console.log('  редкости:', JSON.stringify(rarityCount), 'без редкости:', unknown.length);
   if (unknown[0]) console.log('  пример без редкости:', unknown[0]);
