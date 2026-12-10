@@ -442,10 +442,39 @@ try {
       `камера=${cam.x.toFixed(2)},${cam.y.toFixed(2)}, куб=${view.x.toFixed(2)},${view.y.toFixed(2)}`
     );
 
+    // 11.3a Кадр — как у игрока: крупный план вокруг куба, а не вся карта.
+    const wheel = (deltaY) => renderer.handleWheel({ deltaY, preventDefault() {} });
+    const playerCell = Math.min(1400 / 7.2, 900 / 6.4);
+    check(
+      'в перспективе куба кадр как у игрока',
+      Math.abs(renderer.baseCell - Math.min(132, Math.max(52, playerCell))) < 0.01,
+      `клетка=${renderer.baseCell.toFixed(1)}`
+    );
+
+    // 11.3b Отдалить нельзя: колесо вниз упирается в масштаб игрока.
+    for (let i = 0; i < 12; i += 1) wheel(1);
+    check('в перспективе куба отдалять нельзя', renderer.zoom === 1, `zoom=${renderer.zoom}`);
+    wheel(-1);
+    wheel(-1);
+    check('приблизить в перспективе можно', renderer.zoom > 1, `zoom=${renderer.zoom.toFixed(2)}`);
+
     // 11.4 Крестик: назад в наблюдателя — маска снимается, камера свободна.
     renderer.setPerspective(null);
     run(start + 2_000, 6);
     check('крестик возвращает в наблюдателя', renderer.fogKey === 'dm' && renderer.visibleCells.size === 0);
+    // Наблюдателю возвращается его кадр — вся карта, и отдалять ему снова можно.
+    const observerCell = Math.min(
+      1400 / (map.GAME_WORLD.maxX - map.GAME_WORLD.minX + 0.8),
+      900 / 6.9
+    );
+    check(
+      'у наблюдателя снова кадр всей карты',
+      Math.abs(renderer.baseCell - Math.max(34, observerCell)) < 0.05,
+      `клетка=${renderer.baseCell.toFixed(1)}`
+    );
+    for (let i = 0; i < 12; i += 1) wheel(1);
+    check('наблюдатель снова может отдалять', renderer.zoom < 1, `zoom=${renderer.zoom.toFixed(2)}`);
+    renderer.zoom = 1;
 
     // 11.5 Пыль есть всегда: пустота не выглядит пустой.
     check('в пустоте летает пыль', renderer.motes.length > 20, `пылинок=${renderer.motes.length}`);
@@ -463,8 +492,6 @@ try {
     renderer.setPerspective(null);
     const seen = new Set();
     let maxOpen = 0;
-    let waves = 0;
-    let wasOpen = 0;
     let minRadius = Number.POSITIVE_INFINITY;
     let maxRadius = 0;
     for (let i = 0; i < 1_400; i += 1) {
@@ -483,8 +510,6 @@ try {
         maxRadius = Math.max(maxRadius, eye.radius);
       }
       maxOpen = Math.max(maxOpen, open);
-      if (open > 0 && wasOpen === 0) waves += 1;
-      wasOpen = open;
     }
     check('у наблюдателя глаза раскрываются', seen.size >= 8, `глаз=${seen.size}`);
     check(
@@ -492,8 +517,28 @@ try {
       maxOpen >= 2 && maxOpen <= 8,
       `одновременно=${maxOpen}, всего=${seen.size}`
     );
-    check('глаза приходят волнами, а не текут непрерывно', waves >= 2 && waves <= 6, `волн=${waves}`);
     check('глаза маленькие', minRadius >= 6 && maxRadius <= 16, `r=${minRadius}..${maxRadius.toFixed(1)}`);
+    // Интервала больше нет: пустота не замирает без глаз дольше секунды.
+    let firstAt = -1;
+    let gapStart = -1;
+    let maxGap = 0;
+    for (let i = 0; i < 1_400; i += 1) {
+      const nowMs = 4_000 + i * 16;
+      renderer.render(nowMs / 1000, nowMs);
+      const open = renderer.eyes.filter((eye) => {
+        const age = nowMs - eye.startedAt;
+        return age >= 0 && age <= 1_000;
+      }).length;
+      if (open > 0) {
+        if (firstAt < 0) firstAt = nowMs;
+        if (gapStart >= 0) maxGap = Math.max(maxGap, nowMs - gapStart);
+        gapStart = -1;
+      } else if (firstAt >= 0 && gapStart < 0) {
+        gapStart = nowMs;
+      }
+    }
+    check('глаза появляются непрерывно, без пауз', firstAt > 0 && maxGap <= 900, `пауза=${maxGap} мс`);
+    check('поток не превращается в стену глаз', maxOpen <= 8, `одновременно=${maxOpen}`);
 
     // 11.8 Пылинки, ставшие глазом, на секунду перестают быть пылью.
     const hidden = renderer.motes.filter((mote) => mote.hiddenUntil > 0).length;
