@@ -21,7 +21,7 @@
  *
  * Рендерер собирается esbuild'ом и работает на «считающем» 2D-контексте.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -404,6 +404,99 @@ try {
       log.tvMoveCancels === 1 && log.tvMoves.length === 1,
       `отмен=${log.tvMoveCancels}, целей=${log.tvMoves.length}`
     );
+  }
+
+  // 11. Перспектива куба: мастер смотрит глазами игрока, не меняя аккаунт.
+  {
+    const { renderer } = makeRenderer(state(false, false));
+    const camera = () => ({ x: renderer.camera.x, y: renderer.camera.y });
+    // Время двигаем сами: `update` крутит камеру и обзор, `render` рисует кадр.
+    const run = (fromMs, frames) => {
+      for (let i = 0; i < frames; i += 1) {
+        renderer.update(0.016, fromMs + i * 16);
+        renderer.render((fromMs + i * 16) / 1000, fromMs + i * 16);
+      }
+    };
+    const start = 2_000;
+    run(start, 6);
+
+    // 11.1 Наблюдатель: маски нет, видно всю карту.
+    check('у наблюдателя обзора нет', renderer.fogKey === 'dm' && renderer.visibleCells.size === 0);
+
+    // 11.2 Взгляд из кубика включает свою маску — как у игрока.
+    renderer.setPerspective(2);
+    run(start + 200, 6);
+    check(
+      'перспектива куба включает его маску обзора',
+      renderer.fogKey.startsWith('2:') && renderer.visibleCells.size > 0,
+      `key=${renderer.fogKey}, клеток=${renderer.visibleCells.size}`
+    );
+
+    // 11.3 Камера едет к этому кубику.
+    run(start + 400, 90);
+    const view = renderer.views.get('p2');
+    const cam = camera();
+    check(
+      'камера встаёт на кубик перспективы',
+      Math.hypot(cam.x - view.x, cam.y - view.y) < 0.2,
+      `камера=${cam.x.toFixed(2)},${cam.y.toFixed(2)}, куб=${view.x.toFixed(2)},${view.y.toFixed(2)}`
+    );
+
+    // 11.4 Крестик: назад в наблюдателя — маска снимается, камера свободна.
+    renderer.setPerspective(null);
+    run(start + 2_000, 6);
+    check('крестик возвращает в наблюдателя', renderer.fogKey === 'dm' && renderer.visibleCells.size === 0);
+
+    // 11.5 Пыль есть всегда: пустота не выглядит пустой.
+    check('в пустоте летает пыль', renderer.motes.length > 20, `пылинок=${renderer.motes.length}`);
+
+    // 11.6 Глаза — только у наблюдателя. В перспективе куба их не бывает вовсе.
+    renderer.setPerspective(1);
+    let eyesInPerspective = 0;
+    for (let i = 0; i < 400; i += 1) {
+      renderer.render((3_000 + i * 16) / 1000, 3_000 + i * 16);
+      eyesInPerspective += renderer.eyes.length;
+    }
+    check('в перспективе куба глаз нет', eyesInPerspective === 0, `глаз=${eyesInPerspective}`);
+
+    // 11.7 У наблюдателя стая глаз раскрывается сама — примерно раз в пять секунд.
+    renderer.setPerspective(null);
+    let maxEyes = 0;
+    let waves = 0;
+    let wasOpen = 0;
+    for (let i = 0; i < 1_400; i += 1) {
+      const nowMs = 4_000 + i * 16;
+      renderer.render(nowMs / 1000, nowMs);
+      const open = renderer.eyes.length;
+      maxEyes = Math.max(maxEyes, open);
+      if (open > 0 && wasOpen === 0) waves += 1;
+      wasOpen = open;
+    }
+    check('у наблюдателя глаза раскрываются стаей', maxEyes >= 8, `самая большая стая=${maxEyes}`);
+    check('глаза приходят волнами, а не текут непрерывно', waves >= 2 && waves <= 6, `волн=${waves}`);
+
+    // 11.8 Пылинки, ставшие глазом, на секунду перестают быть пылью.
+    const hidden = renderer.motes.filter((mote) => mote.hiddenUntil > 0).length;
+    check('часть пыли ушла в глаза', hidden >= 8, `спрятано=${hidden}`);
+  }
+
+  // 12. Панель взгляда на странице: три куба, крестик и запрет занятого куба.
+  {
+    const page = readFileSync('src/pages/GamePage.tsx', 'utf8');
+    check('панель кубов только у мастера', /\{isDm && \(\s*<div className="absolute top-4 left-1\/2/.test(page));
+    check('плитка наблюдателя зовёт перспективу', /setPerspectiveCube\(player\.playerId\)/.test(page));
+    check(
+      'куб игрока в сети выбрать нельзя',
+      /const busy = player\.online;/.test(page) && /disabled=\{busy\}/.test(page)
+    );
+    check('панель сворачивается в плитку с крестиком', /perspectiveCube === null \?/.test(page) && /<X /.test(page));
+    check('крестик возвращает в наблюдателя', /onClick=\{\(\) => setPerspectiveCube\(null\)\}/.test(page));
+    check(
+      'игрок зашёл — мастера перебрасывает в наблюдателя',
+      /if \(target\?\.online\) \{\s*setPerspectiveCube\(null\)/.test(page)
+    );
+    check('перспектива уходит в движок', /rendererRef\.current\?\.setPerspective\(isDm \? perspectiveCube : null\)/.test(page));
+    check('Esc снимает перспективу до выхода из комнаты', /perspectiveCubeRef\.current !== null\) \{\s*setPerspectiveCube\(null\)/.test(page));
   }
 
 } finally {
