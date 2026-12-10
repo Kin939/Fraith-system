@@ -123,7 +123,18 @@ if (alert && tough) {
   const parsed = lib.parseFullLssSheet(serialized);
   const text = parsed?.textByKey?.feats?.plainText ?? '';
   check('блок читается как спойлеры', text.includes(':::') && text.includes(alert.name), text.slice(0, 80));
-  check('преимущество черты сохраняется', text.includes('Преимущество'), text.slice(0, 120));
+  const withPrereq = feats.find((feat) => (feat.prerequisite ?? '').trim());
+  check('в справочнике есть черты с требованием', Boolean(withPrereq));
+  if (withPrereq) {
+    const preText =
+      lib.parseFullLssSheet(JSON.stringify(lib.appendFeatToRawLss(null, withPrereq)))?.textByKey
+        ?.feats?.plainText ?? '';
+    check(
+      'требование черты сохраняется в листе',
+      preText.includes('Преимущество') && preText.includes(withPrereq.prerequisite.slice(0, 20)),
+      preText.slice(0, 120)
+    );
+  }
   check('лист персонажа не ломается', Boolean(parsed?.name), parsed?.name);
 
   // Повторное добавление не теряет ранее записанное.

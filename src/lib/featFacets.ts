@@ -119,7 +119,12 @@ function detectProficiencies(text: string): string[] {
 function detectRequirements(feat: FeatEntry, text: string): string[] {
   const out: string[] = [];
   const levels: number[] = [];
-  for (const hit of text.matchAll(/(\d{1,2})\s*(?:-?го|-?й)\s*уров|уров(?:ень|ня)\s*(\d{1,2})/gi)) {
+  // «4 уровень», «4-го уровня», «уровень 4» — все варианты, которыми dnd.su
+  // пишет требование по уровню.
+  const levelSources = `${feat.prerequisite ?? ''} ${text.slice(0, 600)}`;
+  for (const hit of levelSources.matchAll(
+    /(\d{1,2})\s*(?:-?(?:й|го|ый|ой))?\s*уров(?:ень|ня|не)|уров(?:ень|ня)\s*(\d{1,2})/gi
+  )) {
     const value = Number(hit[1] ?? hit[2]);
     if (value >= 2 && value <= 20) levels.push(value);
   }
@@ -151,8 +156,8 @@ function detectOther(text: string): string[] {
     out.push('Заклинание');
   }
   if (/сопротивлени\w+ (?:урону|типу урона)|иммунитет/i.test(text)) out.push('Сопротивление');
-  if (/\bреакци/i.test(text)) out.push('Реакция');
-  if (/бонусн\w+ действи/i.test(text)) out.push('Бонусное действие');
+  if (/реакци/i.test(text)) out.push('Реакция');
+  if (/бонусн\w*\s+действи/i.test(text)) out.push('Бонусное действие');
   if (/скорост\w+ (?:ходьбы|передвижения|полёта|плавания)|ваша скорость/i.test(text)) {
     out.push('Скорость');
   }
