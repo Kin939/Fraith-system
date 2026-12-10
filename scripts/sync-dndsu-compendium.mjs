@@ -197,7 +197,7 @@ function parseIndexLinks(html, matcher) {
     if (!text || text.length > 200) continue;
     if (seen.has(parsed.url)) continue;
     seen.add(parsed.url);
-    links.push({ ...parsed, indexText: text });
+    links.push({ ...parsed, indexText: text, at: match.index });
   }
   return links;
 }
@@ -574,7 +574,10 @@ async function loadEntry(link, kind) {
   const { name, nameEn } = splitNames(headline);
   const text = collapse(stripTags(body));
   let sourceTitle =
-    trustworthySource(findSource(html)) || trustworthySource(readLabel(text, ['Источник'])) || '';
+    trustworthySource(findSource(html)) ||
+    trustworthySource(readLabel(text, ['Источник'])) ||
+    trustworthySource(link.sectionTitle) ||
+    '';
   const paragraphs = extractParagraphs(body);
   const traits = extractTraits(body);
   const details = {};
@@ -648,9 +651,12 @@ async function loadEntry(link, kind) {
     });
   }
 
+  // «DnD.su» — заголовок страницы не разобрался; настоящее имя есть в индексе.
+  const indexName = collapse(link.indexText ?? '').replace(RARITY_CODES, '').trim();
+  const fallbackName = /^dnd\.?su$/i.test(name ?? '') ? indexName : name;
   return {
     key: link.slug,
-    name: name || link.slug,
+    name: fallbackName || indexName || link.slug,
     nameEn,
     ...(kind === 'feat'
       ? {
@@ -722,6 +728,23 @@ async function readIndex(url, matcher, label) {
   try {
     const html = await fetchHtml(url);
     const links = parseIndexLinks(html, matcher);
+    // Список черт сгруппирован по книгам: «Player's Handbook», «Tasha's…».
+    // На самой странице черты источника часто нет, поэтому берём его из
+    // ближайшего заголовка перед ссылкой.
+    const headings = [...html.matchAll(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/gi)].map((hit) => ({
+      index: hit.index ?? 0,
+      text: collapse(stripTags(hit[1])),
+    }));
+    if (headings.length > 0) {
+      for (const link of links) {
+        let title = '';
+        for (const heading of headings) {
+          if (heading.index <= (link.at ?? 0)) title = heading.text;
+          else break;
+        }
+        link.sectionTitle = title;
+      }
+    }
     const generic = (html.match(/href="[^"]*\/\d+-[a-z0-9-]+\/?"/gi) ?? []).length;
     const probeKey = label === 'items' ? 'items' : 'backgrounds';
     REPORT.indexes.push({
@@ -831,7 +854,13 @@ async function syncFeats() {
   console.log(`  найдено ${unique.length}`);
   const chosen = LIMIT ? unique.slice(0, LIMIT) : unique;
   const entries = await mapLimit(chosen, CONCURRENCY, (link) => loadEntry(link, 'feat'));
-  return sortEntries(dedupeKeys(entries.filter((entry) => entry.name && entry.description)));
+  return sortEntries(
+    dedupeKeys(
+      entries.filter(
+        (entry) => entry.name && entry.description && !/^dnd\.?su$/i.test(entry.name.trim())
+      )
+    )
+  );
 }
 
 async function syncArtifacts() {
