@@ -83,14 +83,31 @@ export function appendFeatToRawLss(
   return mutateLssRawJson(rawJson, (sheet) => {
     const text = ensureObj(sheet, 'text');
     const block = ensureObj(text, 'feats');
-    const current =
+    // Блок текста в LSS — это `{ value: { data: { type: 'doc', content } } }`,
+    // ровно такой же формат отдаёт plainTextToLssDoc.
+    const currentValue =
       block.value && typeof block.value === 'object'
         ? (block.value as Record<string, unknown>)
-        : plainTextToLssDoc('');
-    const content = Array.isArray(current.content) ? [...(current.content as unknown[])] : [];
+        : {};
+    const currentDoc =
+      currentValue.data && typeof currentValue.data === 'object'
+        ? (currentValue.data as Record<string, unknown>)
+        : {};
+    const currentContent = Array.isArray(currentDoc.content)
+      ? [...(currentDoc.content as unknown[])]
+      : [];
     const addition = plainTextToLssDoc(featToSheetText(feat));
-    const extra = Array.isArray(addition.content) ? (addition.content as unknown[]) : [];
-    block.value = { ...current, type: 'doc', content: [...content, ...extra] };
+    const additionDoc =
+      addition.data && typeof addition.data === 'object'
+        ? (addition.data as Record<string, unknown>)
+        : {};
+    const additionContent = Array.isArray(additionDoc.content)
+      ? (additionDoc.content as unknown[])
+      : [];
+    block.value = {
+      ...currentValue,
+      data: { ...currentDoc, type: 'doc', content: [...currentContent, ...additionContent] },
+    };
   });
 }
 
