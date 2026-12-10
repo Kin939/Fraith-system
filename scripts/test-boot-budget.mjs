@@ -254,6 +254,37 @@ check('на простое греем не больше двух раздело�
 check('доску на простое не греем', !idleItems.includes('\'board\'') && !idleItems.includes('"board"'), idleItems);
 check('экономия трафика уважается', prefetch.includes('saveData'));
 
+console.log('\nТяжёлые разделы — только по клику');
+
+const prefetchSource = read('src/lib/prefetch.ts');
+check(
+  'доску не греем наведением',
+  /NEVER_WARM_ON_HOVER = new Set\(\['board'\]\)/.test(prefetchSource) &&
+    prefetchSource.includes('if (NEVER_WARM_ON_HOVER.has(id)) return;')
+);
+check(
+  'на простое доски тоже нет',
+  !idleItems.includes("'board'") && !idleItems.includes('"board"'),
+  idleItems
+);
+
+const viewer = read('src/components/literature/LiteratureViewer.tsx');
+check(
+  'mammoth грузится только когда открыли Word',
+  viewer.includes("await import('mammoth/mammoth.browser.js')") &&
+    !/^import .*mammoth/m.test(viewer)
+);
+
+const appSource = read('src/App.tsx');
+check(
+  'доска честно говорит, что грузит движок',
+  appSource.includes('Готовим холст') && appSource.includes("activeTab === 'board' ?")
+);
+check(
+  'данные доски на входе не просятся',
+  !/board:\s*\[/.test(appSource)
+);
+
 const vite = read('vite.config.ts');
 check(
   'зеркало не держит запуск дольше двух секунд',

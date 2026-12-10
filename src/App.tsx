@@ -289,9 +289,22 @@ export const App: React.FC = () => {
         <PageErrorBoundary resetKey={`${activeTab}-${dmSelectedPlayerId}`}>
           <Suspense
             fallback={
-              <div className="glass-panel hud-cut p-8 text-center text-sm text-muted">
-                Загрузка раздела…
-              </div>
+              activeTab === 'board' ? (
+                // Доска — единственный раздел, который честно долго грузится:
+                // движок tldraw весит почти полмегабайта сжатого кода. Говорим
+                // это прямо, вместо голого «Загрузка раздела…».
+                <div className="glass-panel hud-cut p-8 text-center space-y-2">
+                  <div className="text-sm text-text">Готовим холст…</div>
+                  <p className="text-xs text-muted max-w-md mx-auto leading-relaxed">
+                    Движок доски грузится один раз и остаётся в кеше браузера:
+                    следующее открытие вкладки будет мгновенным.
+                  </p>
+                </div>
+              ) : (
+                <div className="glass-panel hud-cut p-8 text-center text-sm text-muted">
+                  Загрузка раздела…
+                </div>
+              )
             }
           >
             {activeTab === 'character' && <CharacterPage />}
