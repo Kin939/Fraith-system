@@ -75,6 +75,40 @@ check(
   feats.some((feat) => feat.section === 'homebrew')
 );
 
+// Панель фильтров: у каждого пункта должны быть совпадения, иначе фильтр
+// выглядит рабочим, но всегда даёт пусто.
+const facets = await (async () => {
+  const dir2 = mkdtempSync(path.join(root, 'node_modules', '.test-facets-'));
+  const entry2 = path.join(dir2, 'entry.ts');
+  const bundle2 = path.join(dir2, 'facets.mjs');
+  writeFileSync(entry2, `export * from '${path.join(root, 'src/lib/featFacets.ts')}';`);
+  await esbuild.build({
+    entryPoints: [entry2],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile: bundle2,
+    logLevel: 'error',
+  });
+  const mod = await import(pathToFileURL(bundle2).href);
+  rmSync(dir2, { recursive: true, force: true });
+  return mod;
+})();
+
+for (const [key, order] of [
+  ['abilities', facets.ABILITY_LABELS],
+  ['proficiencies', facets.PROFICIENCY_LABELS],
+  ['requirements', facets.REQUIREMENT_LABELS],
+  ['skills', facets.SKILL_LABELS],
+  ['other', facets.OTHER_LABELS],
+]) {
+  const options = facets.facetOptions(feats, key, order);
+  const matched = options.filter((option) =>
+    feats.some((feat) => facets.matchesFacets(feat, { [key]: option }))
+  );
+  check(`фильтр «${key}»: у каждого варианта есть черты`, options.length > 0 && matched.length === options.length, { options, matched });
+}
+
 const alert = feats.find((feat) => feat.key === 'alert');
 const tough = feats.find((feat) => feat.key === 'tough');
 check('в справочнике есть «Бдительный»', Boolean(alert));
@@ -89,7 +123,18 @@ if (alert && tough) {
   const parsed = lib.parseFullLssSheet(serialized);
   const text = parsed?.textByKey?.feats?.plainText ?? '';
   check('блок читается как спойлеры', text.includes(':::') && text.includes(alert.name), text.slice(0, 80));
-  check('преимущество черты сохраняется', text.includes('Преимущество'), text.slice(0, 120));
+  const withPrereq = feats.find((feat) => (feat.prerequisite ?? '').trim());
+  check('в справочнике есть черты с требованием', Boolean(withPrereq));
+  if (withPrereq) {
+    const preText =
+      lib.parseFullLssSheet(JSON.stringify(lib.appendFeatToRawLss(null, withPrereq)))?.textByKey
+        ?.feats?.plainText ?? '';
+    check(
+      'требование черты сохраняется в листе',
+      preText.includes('Преимущество') && preText.includes(withPrereq.prerequisite.slice(0, 20)),
+      preText.slice(0, 120)
+    );
+  }
   check('лист персонажа не ломается', Boolean(parsed?.name), parsed?.name);
 
   // Повторное добавление не теряет ранее записанное.

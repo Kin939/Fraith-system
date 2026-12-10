@@ -438,10 +438,73 @@ function extractParagraphs(body) {
     if (text.length < 40) continue;
     if (/^Источник:/.test(text)) continue;
     if (/^[А-ЯЁ\s,.:«»()-]{0,40}$/.test(text)) continue;
+    // Заглушка галереи — не текст черты, но попадала в описание.
+    if (/на данный момент в галерее нет изображений/i.test(text)) continue;
     paragraphs.push(text);
     if (paragraphs.join(' ').length > 1400) break;
   }
   return paragraphs;
+}
+
+/**
+ * Пункты списка без жирного начала: у черт «Книги игрока» преимущества идут
+ * обычными <li> («• Вы получаете +5 к пассивной Внимательности»), а
+ * extractTraits их пропускает — из-за этого половина черт приходила без
+ * списка преимуществ и с обрывком вместо описания.
+ */
+function extractListItems(body, limit = 12) {
+  const items = [];
+  const liRe = /<li[^>]*>([\s\S]*?)<\/li>/gi;
+  let match;
+  while ((match = liRe.exec(body)) !== null) {
+    const text = collapse(stripTags(match[1]));
+    if (text.length < 12) continue;
+    if (/на данный момент в галерее нет изображений/i.test(text)) continue;
+    // «Бдительный — Черты Бдительный [Alert]PH14 PH24 Распечатать» — шапка
+    // карточки, а не пункт преимуществ.
+    if (/Распечатать/i.test(text)) continue;
+    if (/—\s*Черты\b/i.test(text)) continue;
+    if (items.includes(text)) continue;
+    items.push(text);
+    if (items.length >= limit) break;
+  }
+  return items;
+}
+
+/**
+ * «Преимущество» черты. В свёрнутом тексте метки не отделены переводами строк,
+ * поэтому старый readLabel тянул 140 символов прозы («м спасброски Телосложения
+ * для поддержания концентрации…»). Настоящее преимущество — короткая строка,
+ * которая начинается с заглавной: «Сила 13 или выше», «Использование
+ * заклинаний». Всё остальное выбрасываем.
+ */
+function cleanPrerequisite(value) {
+  const text = collapse(String(value ?? '')).replace(/^[\s:.,;-]+/, '');
+  if (!text) return '';
+  if (!/^[А-ЯЁA-Z0-9«"(]/.test(text)) return '';
+  if (/на данный момент|галерее|Авторизуйтесь|\.\.\.|…/i.test(text)) return '';
+  return truncate(text, 120);
+}
+
+/**
+ * «Преимущество» из свёрнутого текста. Берём только короткое значение,
+ * которое начинается с заглавной или цифры: иначе это обрывок прозы
+ * («м спасброски Телосложения для поддержания концентрации…»).
+ */
+function readPrerequisiteFromText(text) {
+  for (const hit of text.matchAll(/(?:Требование|Требования|Преимущество)\s*[:.]?\s*([^.;•]{2,90})/gi)) {
+    const value = cleanPrerequisite(hit[1]);
+    if (value) return value;
+  }
+  return '';
+}
+
+/** Строка «Преимущество: …» из своей же карточки, а не из прозы. */
+function readPrerequisiteBlock(html) {
+  const re = /<(p|li|div)[^>]*>\s*(?:<[^>]+>\s*)*(?:Требование|Требования|Преимущество)\s*:?\s*([\s\S]*?)<\/\1>/i;
+  const hit = html.match(re);
+  if (!hit) return '';
+  return cleanPrerequisite(collapse(stripTags(hit[2])));
 }
 
 /** Пары «Название — текст» из <li>/<p> с жирным началом. */
@@ -627,7 +690,7 @@ async function loadEntry(link, kind) {
     trustworthySource(link.sectionTitle) ||
     '';
   const paragraphs = extractParagraphs(body);
-  const traits = extractTraits(body);
+  const traits = extractTraits(body, kind === 'artifact' ? 8 : 12);
   const details = {};
 
   if (kind === 'artifact') {
@@ -669,13 +732,18 @@ async function loadEntry(link, kind) {
     const speedFeet = speedRaw.match(/(\d+)\s*фут/i)?.[0];
     if (speedFeet) details.speed = speedFeet;
   } else if (kind === 'feat') {
-    // У черты в шапке карточки стоит «Преимущество» (prerequisite) — раньше
-    // оно попадало в общий текст и терялось среди прозы.
-    const prerequisite =
-      readField(html, text, ['Преимущество', 'Требование', 'Требования'], 120) ||
-      traitValue(traits, ['Преимущество', 'Требование']);
+    const prerequisite = readPrerequisiteBlock(html) || readPrerequisiteFromText(text);
     if (prerequisite) details.prerequisite = prerequisite;
     details.section = link.section === 'homebrew' ? 'homebrew' : 'official';
+    // Список преимуществ без жирных заголовков дописываем в описание.
+    const paragraphText = paragraphs.join(' ');
+    const bullets = extractListItems(body).filter((item) => {
+      // Требование уже лежит в отдельном поле карточки.
+      if (/^(?:Требование|Требования|Преимущество)\s*:/i.test(item)) return false;
+      // Пункт повторяет абзац — второй раз в описании он не нужен.
+      return !paragraphText.includes(item.slice(0, 60));
+    });
+    if (bullets.length > 0) details.bullets = bullets;
   } else {
     const skills = readField(html, text, ['Навыки']) || traitValue(traits, ['Навыки']);
     if (skills) details.skills = skills;
@@ -715,7 +783,15 @@ async function loadEntry(link, kind) {
     // Код из индекса приоритетнее разбора страницы: он проставлен сайтом.
     source: link.sourceBadge || sourceBadge(sourceTitle),
     subtitle: details.rarity || details.size || details.skills || details.type || '',
-    description: truncate(paragraphs.join('\n\n') || meta.description || '', 1200),
+    description: truncate(
+      [
+        paragraphs.join('\n\n') || meta.description || '',
+        ...(details.bullets ?? []).map((item) => `• ${item}`),
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      kind === 'artifact' ? 700 : 1800
+    ),
     traits,
     details,
     image: normalizeImage(meta.ogImage) || imageFromBody(html),
@@ -930,21 +1006,25 @@ async function syncFeats() {
 }
 
 async function syncArtifacts() {
-  console.log('→ артефакты: sitemap + страницы предметов');
-  let all = await readIndex(`${BASE}/items/`, itemMatcher, 'items');
+  console.log('→ предметы: sitemap + страницы предметов');
+  // Вкладка показывает все магические предметы, а не только легендарные:
+  // обычный свиток или зелье — тоже предмет, и игрок ищет их там же.
+  let all = (await readIndex(`${BASE}/items/`, itemMatcher, 'items')).filter(
+    (link) => link.section === 'official'
+  );
   if (all.length === 0) all = await loadItemLinksFromSitemap();
   const chosen = LIMIT ? all.slice(0, LIMIT) : all;
   console.log(`  к проверке: ${chosen.length}`);
 
   const rarityCount = {};
   const unknown = [];
-  const entries = await mapLimit(chosen, Math.max(2, CONCURRENCY - 1), async (link) => {
+  const entries = await mapLimit(chosen, CONCURRENCY, async (link) => {
     const entry = await loadEntry(link, 'artifact');
     const rarity = entry.details.rarity ?? '';
     rarityCount[rarity || '—'] = (rarityCount[rarity || '—'] ?? 0) + 1;
     if (!rarity) unknown.push(link.url);
-    if (rarity === 'Артефакт' || rarity === 'Легендарный') return entry;
-    return null;
+    // Без редкости — это обычное снаряжение (верёвка, факел): не магия.
+    return rarity ? entry : null;
   });
   console.log('  редкости:', JSON.stringify(rarityCount), 'без редкости:', unknown.length);
   if (unknown[0]) console.log('  пример без редкости:', unknown[0]);

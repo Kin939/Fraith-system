@@ -237,10 +237,37 @@ async function patchBackgrounds() {
   console.log(`✓ backgrounds.json: ${rows.length} → ${out.length}`);
 }
 
+/**
+ * Имя-слаг (`_1_mithral_half_plate`) — заголовок страницы не разобрался.
+ * Читаемое имя из слага лучше, чем подчёркивания в карточке.
+ */
+function prettifySlugName(name) {
+  if (!/^_?\d*_?[a-z0-9_]+$/.test(name)) return name;
+  const words = name
+    .replace(/^_+/, '')
+    .replace(/^\d+_?/, '')
+    .replace(/_[0-9]+_?/g, ' ')
+    .replace(/_/g, ' ')
+    .trim();
+  if (!words) return name;
+  return words
+    .split(' ')
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
 async function patchArtifacts() {
   const rows = await load('artifacts.json');
   if (!Array.isArray(rows)) return;
-  const out = dedupeName(rows.map(cleanEntry));
+  const renamed = rows.map((row) => {
+    let name = prettifySlugName(String(row.name ?? ''));
+    // Служебный префикс слаг-ключа (_1_…) уже убран, но если имя успело
+    // сохраниться с цифрой — снимаем и её.
+    if (!/[А-ЯЁа-яё]/.test(name)) name = name.replace(/^\d+\s+/, '');
+    return { ...row, name };
+  });
+  const out = dedupeName(renamed.map(cleanEntry));
   await save('artifacts.json', out);
   console.log(`✓ artifacts.json: ${rows.length} → ${out.length}`);
 }

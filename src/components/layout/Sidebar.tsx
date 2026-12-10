@@ -89,7 +89,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'spells', label: 'Заклинания', icon: <BookOpen className="w-4 h-4" strokeWidth={1.5} /> },
     { id: 'bestiary', label: 'Бестиарий', icon: <Skull className="w-4 h-4" strokeWidth={1.5} /> },
     // Компендиум — строго после «Заклинаний» и перед «Связями»
-    { id: 'artifacts', label: 'Артефакты', icon: <Gem className="w-4 h-4" strokeWidth={1.5} /> },
+    { id: 'artifacts', label: 'Предметы', icon: <Gem className="w-4 h-4" strokeWidth={1.5} /> },
     { id: 'species', label: 'Рассы', icon: <Dna className="w-4 h-4" strokeWidth={1.5} /> },
     { id: 'backgrounds', label: 'Предыстории', icon: <Feather className="w-4 h-4" strokeWidth={1.5} /> },
     { id: 'feats', label: 'Черты', icon: <Award className="w-4 h-4" strokeWidth={1.5} /> },
