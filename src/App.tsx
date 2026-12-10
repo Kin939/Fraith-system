@@ -242,12 +242,12 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row">
-      <div
-        className="hidden lg:block shrink-0 overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
-        style={{ width: sidebarCollapsed ? 0 : 256 }}
-      >
-        <Sidebar onLogout={logout} onToggleCollapsed={() => setSidebarCollapsed(true)} />
-      </div>
+      {/* Панель сама держит ширину и sticky: обёртка с overflow-hidden ломала прилипание */}
+      <Sidebar
+        onLogout={logout}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={() => setSidebarCollapsed(true)}
+      />
 
       {/*
         Свёрнутая панель оставляет за собой «язычок» у края экрана — это та же
