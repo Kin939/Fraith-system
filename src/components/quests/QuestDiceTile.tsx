@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Dices, RotateCcw } from 'lucide-react';
+import { Dices } from 'lucide-react';
 import { questTileCssVars } from '../../lib/questStyle';
 import type { Quest } from '../../lib/types';
 
@@ -18,7 +18,6 @@ interface RollRecord {
 }
 
 const DICE = [4, 6, 8, 10, 12, 20, 100] as const;
-const HISTORY_LIMIT = 6;
 const STORAGE_KEY = 'fraith.quests.dice-modifier';
 
 function readModifier(): number {
@@ -37,12 +36,13 @@ function formatTime(date: Date): string {
 
 /**
  * Плитка «Броски» — та же геометрия и палитра, что у плиток квестов, но без
- * содержимого квеста: только кости, модификатор и последние результаты.
+ * содержимого квеста: только кости, модификатор и результат последнего броска.
  * Живёт справа от списка, чтобы бросок был под рукой, пока читаешь квест.
  */
 export const QuestDiceTile: React.FC<QuestDiceTileProps> = ({ quest }) => {
   const [modifier, setModifier] = useState(readModifier);
-  const [history, setHistory] = useState<RollRecord[]>([]);
+  // Держим только последний бросок: списка «ранее» в плитке больше нет.
+  const [last, setLast] = useState<RollRecord | null>(null);
   const [pulse, setPulse] = useState(0);
 
   useEffect(() => {
@@ -76,13 +76,11 @@ export const QuestDiceTile: React.FC<QuestDiceTileProps> = ({ quest }) => {
         total: value + modifier,
         at: formatTime(new Date()),
       };
-      setHistory((prev) => [record, ...prev].slice(0, HISTORY_LIMIT));
+      setLast(record);
       setPulse((prev) => prev + 1);
     },
     [modifier]
   );
-
-  const last = history[0] ?? null;
 
   return (
     <div
@@ -96,16 +94,6 @@ export const QuestDiceTile: React.FC<QuestDiceTileProps> = ({ quest }) => {
           <Dices className="w-3.5 h-3.5 text-[var(--q-accent)]" strokeWidth={1.6} />
           Броски
         </span>
-        {history.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setHistory([])}
-            className="text-[var(--q-text-muted)] hover:text-[var(--q-text)] transition-colors"
-            title="Очистить историю"
-          >
-            <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.6} />
-          </button>
-        )}
       </div>
 
       {/* Результат последнего броска */}
@@ -164,27 +152,6 @@ export const QuestDiceTile: React.FC<QuestDiceTileProps> = ({ quest }) => {
           </button>
         </div>
       </div>
-
-      {/* История */}
-      {history.length > 1 && (
-        <div className="relative z-10 px-3 pb-3 space-y-1">
-          <div className="text-[10px] uppercase tracking-wide text-[var(--q-text-muted)]">Ранее</div>
-          {history.slice(1).map((record) => (
-            <div
-              key={record.id}
-              className="flex items-center justify-between gap-2 text-[11px] text-[var(--q-text-soft)] font-mono tabular-nums"
-            >
-              <span>
-                d{record.die} → {record.rolls.join('+')}
-                {record.modifier
-                  ? ` ${record.modifier > 0 ? '+' : '−'}${Math.abs(record.modifier)}`
-                  : ''}
-              </span>
-              <span className="text-[var(--q-text-muted)]">{record.at}</span>
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 };
