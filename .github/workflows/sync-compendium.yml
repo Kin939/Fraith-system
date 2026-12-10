@@ -51,6 +51,14 @@ jobs:
         with:
           node-version: '20'
 
+      # Пуш в файл-триггер запускает синхронизацию без прав на workflow_dispatch:
+      # содержимое файла — список разделов (feats, races, backgrounds, artifacts).
+      - name: Read sync target from trigger file
+        if: github.event_name == 'push'
+        run: |
+          value="$(tr -d '[:space:]' < scripts/sync-dndsu-compendium.trigger)"
+          echo "SYNC_ONLY=$value" >> "$GITHUB_ENV"
+
       - name: Crawl dnd.su
         id: crawl
         continue-on-error: true
