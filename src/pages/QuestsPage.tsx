@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Crown, Star } from 'lucide-react';
 import { TileSizeControl } from '../components/common/TileSizeControl';
 import { QuestDetail } from '../components/quests/QuestDetail';
+import { QuestDiceTile } from '../components/quests/QuestDiceTile';
 import { QuestTile } from '../components/quests/QuestTile';
 import { patchQuestTile } from '../lib/api';
 import { SectionSkeleton } from '../components/common/SectionSkeleton';
@@ -129,10 +130,10 @@ export const QuestsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Split View: Stack on mobile, компактная колонка списка на lg+ */}
+      {/* Три зоны: список · квест · броски */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Wide rectangular cards — one per row so quests never look like squares */}
-        <div className="lg:col-span-4 grid grid-cols-1 gap-2.5">
+        {/* Список квестов: своя прокрутка без видимой полосы — страница не «едет» */}
+        <div className="quests-scroll lg:col-span-4 xl:col-span-3 grid grid-cols-1 gap-2.5 lg:max-h-[calc(100dvh-11rem)] lg:overflow-y-auto lg:pr-1">
           {filteredQuests.length === 0 ? (
             <div className="glass-panel hud-cut p-6 text-center text-sm text-muted">
               Квестов с выбранным статусом нет
@@ -153,13 +154,18 @@ export const QuestsPage: React.FC = () => {
           )}
         </div>
 
-        <div className="lg:col-span-8 lg:sticky lg:top-6">
+        <div className="lg:col-span-8 xl:col-span-6 lg:sticky lg:top-6">
           <QuestDetail
             quest={selectedQuest}
             isDm={Boolean(isDm)}
             onEditQuest={() => setActiveTab('dm')}
             onToggleImportant={isDm ? (q) => void handleToggleImportant(q) : undefined}
           />
+        </div>
+
+        {/* Броски — правая колонка, в палитре выбранного квеста */}
+        <div className="lg:col-span-12 xl:col-span-3 lg:sticky lg:top-6">
+          <QuestDiceTile quest={selectedQuest} />
         </div>
       </div>
     </div>
