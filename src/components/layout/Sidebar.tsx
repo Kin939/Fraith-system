@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import {
   BookOpen,
   CalendarClock,
@@ -16,11 +16,9 @@ import {
   Skull,
   Sparkles,
   Swords,
-  Trash2,
   User,
   Users, Award } from 'lucide-react';
 import { resolvePublicAssetUrl } from '../../lib/cdnAssets';
-import { apiFetch } from '../../lib/api';
 import { CampaignTabId, useCampaignStore } from '../../lib/store';
 import { PresenceDot } from './PresenceDot';
 import type { PlayerId } from '../../lib/types';
@@ -47,12 +45,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const inspirationPoints = useCampaignStore((s) => s.inspirationPoints);
   const unreadChatCount = useCampaignStore((s) => s.unreadChatCount);
   const nextSession = useCampaignStore((s) => s.nextSession);
-  const rolls = useCampaignStore((s) => s.rolls);
-  const setRolls = useCampaignStore((s) => s.setRolls);
-  const pushToast = useCampaignStore((s) => s.pushToast);
   const charactersById = useCampaignStore((s) => s.charactersById);
-
-  const [clearingRolls, setClearingRolls] = useState(false);
 
   /** Портреты для списка «За столом»: персонаж игрока → иначе аватар аккаунта */
   const onlineAvatars = useMemo<Record<number, string | null>>(() => {
@@ -126,28 +119,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: <Crown className="w-4 h-4" strokeWidth={1.5} />,
     });
   }
-
-  const handleClearRolls = async () => {
-    if (!isDm || rolls.length === 0) return;
-    setClearingRolls(true);
-    try {
-      await apiFetch('/api/dm/rolls', { method: 'DELETE' });
-      setRolls([]);
-      pushToast({
-        title: 'Лента бросков очищена',
-        message: 'История кубиков очищена у всех участников за столом',
-        variant: 'info',
-      });
-    } catch (err) {
-      pushToast({
-        title: 'Ошибка очистки ленты',
-        message: err instanceof Error ? err.message : 'Попробуйте снова',
-        variant: 'error',
-      });
-    } finally {
-      setClearingRolls(false);
-    }
-  };
 
   return (
     /*
@@ -304,56 +275,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
 
-          {/* Live Dice Roll Feed */}
-          <div className="mt-6 mb-2 px-2 flex items-center justify-between">
-            <span className="text-xs text-muted">Броски</span>
-
-            {isDm && rolls.length > 0 && (
-              <button
-                type="button"
-                disabled={clearingRolls}
-                onClick={() => void handleClearRolls()}
-                className="inline-flex items-center gap-1 text-xs text-muted hover:text-negative transition-colors"
-                title="Очистить историю бросков у всех за столом"
-              >
-                <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>{clearingRolls ? '…' : 'Очистить'}</span>
-              </button>
-            )}
-          </div>
-
-          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-            {rolls.length === 0 ? (
-              <div className="px-2.5 py-2 text-xs text-muted">
-                Пока нет бросков
-              </div>
-            ) : (
-              rolls.slice(0, 8).map((r, idx) => (
-                <div
-                  key={`${r.id ?? idx}-${r.createdAt}`}
-                  className="p-2.5 bg-surface border border-border text-xs space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-text truncate">{r.characterName}</span>
-                    <span
-                      className={`hud-keycap ${
-                        r.isCrit
-                          ? r.critKind === 'failure'
-                            ? 'text-negative border-negative/30'
-                            : 'text-positive border-positive/30'
-                          : 'text-text'
-                      }`}
-                    >
-                      {r.total}
-                    </span>
-                  </div>
-                  <div className="font-mono text-xs text-muted truncate">
-                    {r.title} · {r.breakdown || r.formula}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
         </div>
 
         {/* Подвал листа: прижат к самому низу панели, без отступа снизу */}
