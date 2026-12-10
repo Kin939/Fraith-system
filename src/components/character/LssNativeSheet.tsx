@@ -29,6 +29,8 @@ import { apiFetch, uploadImageAsset } from '../../lib/api';
 import { resolveImageUrl } from '../../lib/artwork';
 import { glyphToHudAssetKey } from '../../lib/hudIcons';
 import { HudIcon } from '../common/HudIcon';
+import { FeatPickerModal } from './FeatPickerModal';
+import { appendFeatToRawLss, featsFromRawLss, type FeatEntry } from '../../lib/feats';
 import {
   DND_CLASS_LABELS_RU,
   DND_HOMEBREW_CLASS_BY_KEY,
@@ -148,6 +150,9 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
   onProfileUpdated,
 }) => {
   const pushToast = useCampaignStore((s) => s.pushToast);
+  // Выбор черты из листа: второй путь добавления рядом с вкладкой «Черты».
+  const [featPickerOpen, setFeatPickerOpen] = useState(false);
+  const [featBusyKey, setFeatBusyKey] = useState<string | null>(null);
   const jumpToSpellInCatalog = useCampaignStore((s) => s.jumpToSpellInCatalog);
   const updateLearnedSpellsInStore = useCampaignStore((s) => s.updateLearnedSpellsInStore);
   const updateCharacterProfileInStore = useCampaignStore((s) => s.updateCharacterProfileInStore);
@@ -1580,6 +1585,38 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
     if (!canEdit || !sheet) return;
     const currentText = sheet.textByKey[key]?.plainText ?? '';
     setEditingBlock({ key, title, text: currentText });
+  };
+
+  /** Черты, уже стоящие в листе: по ним пикер скрывает повторы. */
+  const sheetFeatNames = useMemo(
+    () => featsFromRawLss(profile.rawLssJson ?? null),
+    [profile.rawLssJson]
+  );
+
+  /**
+   * Добавление черты из самого листа: пишем в сырой LSS и отправляем обычным
+   * путём листа, поэтому остальное содержимое (заклинания, заметки) не трогаем.
+   */
+  const addFeatToSheet = async (feat: FeatEntry) => {
+    if (!canEdit) return;
+    setFeatBusyKey(feat.key);
+    try {
+      const next = appendFeatToRawLss(profile.rawLssJson ?? null, feat);
+      await onSyncJson(next);
+      pushToast({
+        title: 'Черта добавлена',
+        message: `${feat.name} — в блоке «Черты (Feats)»`,
+        variant: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Не удалось добавить черту',
+        message: err instanceof Error ? err.message : 'Попробуйте ещё раз',
+        variant: 'error',
+      });
+    } finally {
+      setFeatBusyKey(null);
+    }
   };
 
   // Empty Slot View
@@ -3747,12 +3784,27 @@ export const LssNativeSheet: React.FC<LssNativeSheetProps> = ({
                   primaryNodes={sheet.textByKey.feats?.nodes}
                   canEdit={canEdit}
                   onEdit={() => openBlockEditor('feats', 'Черты (Feats)')}
+                  extraAction={{
+                    title: 'Добавить черту из справочника',
+                    onClick: () => setFeatPickerOpen(true),
+                  }}
                   minHeight="min-h-[150px]"
                 />
               </div>
             </div>
           </div>
         </div>
+      )}
+
+      {featPickerOpen && (
+        <FeatPickerModal
+          existing={sheetFeatNames}
+          busyName={featBusyKey}
+          onPick={(feat) => {
+            void addFeatToSheet(feat);
+          }}
+          onClose={() => setFeatPickerOpen(false)}
+        />
       )}
 
       {/* ===================================================================== */}
@@ -5541,6 +5593,8 @@ interface ClassicTextBoxProps {
   secondaryNodes?: LssRichParagraph[];
   canEdit: boolean;
   onEdit: () => void;
+  /** Дополнительное действие в шапке блока (например, «добавить черту»). */
+  extraAction?: { title: string; onClick: () => void };
   minHeight?: string;
 }
 
@@ -5550,6 +5604,7 @@ const ClassicTextBox: React.FC<ClassicTextBoxProps> = ({
   secondaryNodes,
   canEdit,
   onEdit,
+  extraAction,
   minHeight = 'min-h-[140px]',
 }) => {
   const combined = useMemo(() => {
@@ -5565,14 +5620,26 @@ const ClassicTextBox: React.FC<ClassicTextBoxProps> = ({
           <span>{title}</span>
         </span>
         {canEdit && (
-          <button
-            type="button"
-            onClick={onEdit}
-            className="text-muted hover:text-accent transition-colors"
-            title={`Редактировать «${title}»`}
-          >
-            <Pencil className="w-3.5 h-3.5" />
-          </button>
+          <span className="inline-flex items-center gap-2">
+            {extraAction && (
+              <button
+                type="button"
+                onClick={extraAction.onClick}
+                className="text-muted hover:text-accent transition-colors"
+                title={extraAction.title}
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onEdit}
+              className="text-muted hover:text-accent transition-colors"
+              title={`Редактировать «${title}»`}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+          </span>
         )}
       </div>
 

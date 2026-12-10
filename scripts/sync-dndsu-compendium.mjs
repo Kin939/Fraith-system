@@ -146,8 +146,9 @@ const SOURCE_BADGES = [
   ['The Book of Many Things', 'BMT'],
   ["Baldur's Gate: Descent Into Avernus", 'BGDIA'],
   ['Homebrew', 'HB'],
-  ['Plane Shift: Amonkhet', 'PS:A'],
-  ['Plane Shift: Innistrad', 'PS:In'],
+  // «PS:A» уже занят Planescape, поэтому у Plane Shift свои трёхбуквенные коды.
+  ['Plane Shift: Amonkhet', 'PSA'],
+  ['Plane Shift: Innistrad', 'PSI'],
 ];
 
 /**
@@ -200,6 +201,48 @@ function parseIndexLinks(html, matcher) {
     links.push({ ...parsed, indexText: text, at: match.index });
   }
   return links;
+}
+
+/**
+ * Источник и имя прямо из индекса.
+ *
+ * Каждая карточка списка несёт `data-letter` (код книги) и `data-search`
+ * («Бдительный,Alert,»), а внутри — ссылку и заголовок. На самой странице
+ * черты/расы блока «Источник» часто нет, поэтому раньше источник уезжал в
+ * обрывок текста или в заголовок группы («Черты»). Индекс — единственное
+ * место, где источник проставлен сайтом явно.
+ */
+function indexSourceHints(html, matcher) {
+  const hints = new Map();
+  // В разметке списка кавычки местами экранированы (`class=\"col …\"`).
+  const raw = html.replace(/\\"/g, '"');
+  // Именно карточка (`list-item__spell`/`list-item__race`), а не заголовок
+  // внутри неё (`list-item-title`): иначе источник берётся у соседа.
+  const itemRe = /<div\b([^>]*class=["'][^"']*list-item__[^"']*["'][^>]*)>/gi;
+  let match;
+  while ((match = itemRe.exec(raw)) !== null) {
+    const attrs = match[1];
+    const tail = raw.slice(match.index, match.index + 1200);
+    const href = tail.match(/href=["']([^"']+)["']/);
+    if (!href) continue;
+    const parsed = matcher(decodeEntities(href[1]));
+    if (!parsed) continue;
+    const attr = (name) => {
+      const hit = attrs.match(new RegExp(`${name}=["']([^"']*)["']`, 'i'));
+      return hit ? decodeEntities(hit[1]) : '';
+    };
+    const badge = collapse(attr('data-letter'));
+    const search = attr('data-search');
+    const [searchRu, searchEn] = search.split(',').map((part) => collapse(part));
+    const titleHit = tail.match(/list-item-title[^>]*>([\s\S]*?)<\//);
+    const title = titleHit ? collapse(stripTags(titleHit[1])) : '';
+    hints.set(parsed.url, {
+      badge,
+      name: title || searchRu,
+      nameEn: searchEn,
+    });
+  }
+  return hints;
 }
 
 function raceMatcher(href) {
@@ -571,7 +614,12 @@ async function loadEntry(link, kind) {
   const meta = extractMeta(html);
   const body = extractBody(html);
   const headline = findHeadline(html) || (meta.title ?? '').split('/')[0] || link.slug;
-  const { name, nameEn } = splitNames(headline);
+  const parsedNames = splitNames(headline);
+  // Имя из индекса точнее заголовка страницы: там же лежит и английское.
+  const { name, nameEn } =
+    link.indexName && kind !== 'artifact'
+      ? { name: link.indexName, nameEn: link.indexNameEn || parsedNames.nameEn }
+      : parsedNames;
   const text = collapse(stripTags(body));
   let sourceTitle =
     trustworthySource(findSource(html)) ||
@@ -664,7 +712,8 @@ async function loadEntry(link, kind) {
           section: details.section === 'homebrew' ? 'homebrew' : 'official',
         }
       : {}),
-    source: sourceBadge(sourceTitle),
+    // Код из индекса приоритетнее разбора страницы: он проставлен сайтом.
+    source: link.sourceBadge || sourceBadge(sourceTitle),
     subtitle: details.rarity || details.size || details.skills || details.type || '',
     description: truncate(paragraphs.join('\n\n') || meta.description || '', 1200),
     traits,
@@ -728,6 +777,14 @@ async function readIndex(url, matcher, label) {
   try {
     const html = await fetchHtml(url);
     const links = parseIndexLinks(html, matcher);
+    const hints = indexSourceHints(html, matcher);
+    for (const link of links) {
+      const hint = hints.get(link.url);
+      if (!hint) continue;
+      link.sourceBadge = hint.badge;
+      if (hint.name) link.indexName = hint.name;
+      if (hint.nameEn) link.indexNameEn = hint.nameEn;
+    }
     // Список черт сгруппирован по книгам: «Player's Handbook», «Tasha's…».
     // На самой странице черты источника часто нет, поэтому берём его из
     // ближайшего заголовка перед ссылкой.
@@ -824,14 +881,6 @@ async function syncFeats() {
     readIndex(`${BASE}/feats/`, featMatcher, 'feats'),
     readIndex(`${BASE}/homebrew/feats/`, featMatcher, 'homebrew-feats'),
   ]);
-  try {
-    const indexHtml = await fetchHtml(`${BASE}/feats/`);
-    await writeFile(path.join(OUT_DIR, '_debug-index.html'), indexHtml.slice(0, 200000), 'utf8');
-    const pageHtml = await fetchHtml(`${BASE}/feats/101-actor/`);
-    await writeFile(path.join(OUT_DIR, '_debug-page.html'), pageHtml.slice(0, 200000), 'utf8');
-  } catch (err) {
-    REPORT.warnings = [...(REPORT.warnings ?? []), { debug: String(err.message) }];
-  }
   REPORT.featHeads = [...(await (async () => {
     try {
       return await (await fetch(`${BASE}/feats/`)).text();

@@ -1,8 +1,1 @@
-feats
-
-
-
-
-
-
-
+feats,races,backgrounds,artifacts

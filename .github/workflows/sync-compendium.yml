@@ -76,6 +76,12 @@ jobs:
           tail -c 30000 /tmp/crawl.log > public/data/compendium/_crawl.log
           exit $status
 
+      # Краулер идёт по живой разметке и иногда цепляет обрывок текста вместо
+      # источника — чистка идемпотентная, поэтому гоняем её после каждого синка.
+      - name: Чистка источников и дублей
+        if: always()
+        run: node scripts/patch-compendium-data.mjs
+
       - name: Commit data
         if: always()
         run: |
