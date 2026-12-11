@@ -223,11 +223,13 @@ if (!existsSync(distIndex)) {
     const runBootstrap = async ({
       host = 'fraith-system.example.workers.dev',
       stored = null,
+      names = null,
       works = [],
       manifests = [],
     } = {}) => {
       const attempts = [];
       const store = new Map(stored ? [['fraith:asset-base', stored]] : []);
+      if (names) store.set('fraith:asset-names', JSON.stringify(names));
       const fakeWindow = { location: { hostname: host, reload: () => {} } };
       const elements = {};
       const element = (id) => {
@@ -347,6 +349,31 @@ if (!existsSync(distIndex)) {
         attempts
       );
       check('база из манифеста запомнена', store.get('fraith:asset-base') === TAG_BASE, store.get('fraith:asset-base'));
+      check(
+        'имена файлов зеркала запомнены на сессию',
+        (JSON.parse(store.get('fraith:asset-names') || '{}') || {}).js === 'assets/index-FROM-MANIFEST.js',
+        store.get('fraith:asset-names')
+      );
+    }
+
+    {
+      // Второй холодный запуск: база и имена зеркала уже известны, поэтому до
+      // зеркала уходит один запрос с правильным именем, без 404 на имя из HTML.
+      const mirror = `https://fastly.jsdelivr.net/gh/Kin939/Fraith-system@cdn-${sha}/`;
+      const { attempts } = await runBootstrap({
+        stored: mirror,
+        names: { sha, js: 'assets/index-KNOWN.js', css: 'assets/style-KNOWN.css' },
+        works: [`${mirror}assets/index-KNOWN.js`],
+      });
+      check('запомненные имена зеркала уходят первым запросом', attempts[0] === `${mirror}assets/index-KNOWN.js`, attempts);
+    }
+
+    {
+      const { attempts } = await runBootstrap({
+        names: { sha: 'deadbeef0000', js: 'assets/index-OLD.js', css: '' },
+        works: ['https://gcore.jsdelivr.net/'],
+      });
+      check('имена чужой сборки не используются', attempts[0] && !attempts[0].includes('index-OLD.js'), attempts);
     }
 
     {
