@@ -217,10 +217,23 @@ if (!existsSync(distIndex)) {
   if (!bootstrap) {
     check('бутстрап есть в index.html', false);
   } else {
-    const runBootstrap = async ({ host = 'fraith-system.example.workers.dev', stored = null, works = [] } = {}) => {
+    const sha = (html.match(/name="fraith-build" content="([0-9a-f]+)\|/) || [])[1] || '000000000000';
+    const TAG_BASE = `https://gcore.jsdelivr.net/gh/Kin939/Fraith-system@cdn-${sha}/`;
+
+    const runBootstrap = async ({
+      host = 'fraith-system.example.workers.dev',
+      stored = null,
+      works = [],
+      manifests = [],
+    } = {}) => {
       const attempts = [];
       const store = new Map(stored ? [['fraith:asset-base', stored]] : []);
       const fakeWindow = { location: { hostname: host, reload: () => {} } };
+      const elements = {};
+      const element = (id) => {
+        if (!elements[id]) elements[id] = { style: {}, innerHTML: '', textContent: '' };
+        return elements[id];
+      };
 
       const makeElement = () => {
         const element = { rel: '', href: '', crossOrigin: '', type: '', style: {}, onload: null, onerror: null, _src: '' };
@@ -242,13 +255,21 @@ if (!existsSync(distIndex)) {
           head: { appendChild: () => {} },
           body: { appendChild: () => {} },
           createElement: makeElement,
-          getElementById: () => ({ style: {}, innerHTML: '' }),
+          getElementById: element,
         },
         sessionStorage: {
           getItem: (key) => (store.has(key) ? store.get(key) : null),
           setItem: (key, value) => store.set(key, String(value)),
+          removeItem: (key) => store.delete(key),
         },
-        fetch: () => Promise.reject(new Error('нет сети в тесте')),
+        fetch: (url) => {
+          const hit = manifests.find((item) => String(url).startsWith(item.prefix));
+          if (hit) {
+            if (hit.fail) return Promise.reject(new Error(hit.fail));
+            return Promise.resolve({ ok: true, status: 200, json: async () => hit.json });
+          }
+          return Promise.reject(new Error('нет сети в тесте'));
+        },
         AbortController,
         setTimeout,
         clearTimeout,
@@ -261,7 +282,7 @@ if (!existsSync(distIndex)) {
       vm.createContext(sandbox);
       vm.runInContext(bootstrap, sandbox);
       await sleep(40);
-      return { attempts, store, window: fakeWindow };
+      return { attempts, store, elements, window: fakeWindow };
     };
 
     {
@@ -305,6 +326,68 @@ if (!existsSync(distIndex)) {
       const { attempts, window: fakeWindow } = await runBootstrap({ host: 'localhost', works: ['./'] });
       check('локально грузимся сразу с origin', attempts.length === 1 && attempts[0].startsWith('./'), attempts);
       check('локально база = ./', fakeWindow.__FRAITH_ASSET_BASE__ === './');
+    }
+
+    {
+      // Имена файлов зависят от содержимого сборки, и у двух билдеров одного
+      // коммита они расходятся. Манифест зеркала называет свои имена — их и
+      // грузим, иначе зеркало бесполезно ровно в тот день, когда оно нужно.
+      const { attempts, store } = await runBootstrap({
+        works: [`${TAG_BASE}assets/index-FROM-MANIFEST.js`],
+        manifests: [
+          {
+            prefix: TAG_BASE,
+            json: { commit: sha, js: 'assets/index-FROM-MANIFEST.js', css: 'assets/style-X.css' },
+          },
+        ],
+      });
+      check(
+        'манифест зеркала подставляет свои имена файлов',
+        attempts[attempts.length - 1] === `${TAG_BASE}assets/index-FROM-MANIFEST.js`,
+        attempts
+      );
+      check('база из манифеста запомнена', store.get('fraith:asset-base') === TAG_BASE, store.get('fraith:asset-base'));
+    }
+
+    {
+      const { attempts } = await runBootstrap({
+        works: [],
+        manifests: [{ prefix: TAG_BASE, json: { commit: 'deadbeef0000', js: 'assets/index-OLD.js', css: '' } }],
+      });
+      check('манифест другой сборки пропускается', attempts.every((src) => !src.includes('index-OLD.js')), attempts);
+    }
+
+    {
+      const { attempts, window: fakeWindow } = await runBootstrap({ stored: './', works: ['./'] });
+      check('переключение на origin из прошлой сессии работает', attempts[0]?.startsWith('./'), attempts);
+      check('рантайм видит origin первым', fakeWindow.__FRAITH_ASSET_BASES__[0] === './', fakeWindow.__FRAITH_ASSET_BASES__);
+    }
+
+    {
+      const { attempts, store, elements, window: fakeWindow } = await runBootstrap({
+        works: [],
+        stored: `https://fastly.jsdelivr.net/gh/Kin939/Fraith-system@cdn-${sha}/`,
+      });
+      const retry = elements['fraith-boot-retry'];
+      const status = elements['fraith-boot-status'];
+      check('карточка показывает кнопку повтора', retry?.style.display === 'inline-block', retry && retry.style.display);
+      check('карточка объясняет провал', /Не удалось загрузить скрипты/.test(status?.innerHTML || ''), status?.innerHTML);
+      const report = fakeWindow.__FRAITH_BOOT_REPORT__ || '';
+      check('в отчёте есть сборка', report.includes(sha), report);
+      check(
+        'в отчёте перечислены хосты',
+        report.includes('gcore.jsdelivr.net') && report.includes('origin'),
+        report
+      );
+      const before = attempts.length;
+      fakeWindow.__fraithBootRetry();
+      await sleep(40);
+      check('кнопка снимает закреплённую базу', !store.get('fraith:asset-base'), store.get('fraith:asset-base'));
+      check(
+        'кнопка повторяет попытку мимо кэша',
+        attempts.slice(before).some((src) => src.includes('?b=')),
+        attempts.slice(before)
+      );
     }
   }
 }
