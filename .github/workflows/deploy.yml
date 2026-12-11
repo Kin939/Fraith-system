@@ -46,6 +46,12 @@ jobs:
           # Ключ лицензии tldraw SDK для production-сборки (см. README → «Доска»)
           VITE_TLDRAW_LICENSE_KEY: ${{ secrets.TLDRAW_LICENSE_KEY }}
 
+      - name: Boot chain & section recovery
+        # dist/ собран предыдущим шагом. Скрипт прогоняет настоящий бутстрап из
+        # dist/index.html в песочнице node:vm — тот самый код, который решает,
+        # откроется ли портал у игрока в РФ, где Cloudflare режется по ТСПУ.
+        run: node scripts/test-frontend-recovery.mjs
+
   publish-cdn-mirror:
     name: Publish Static JS/CSS Mirror for RU Players (jsDelivr G-Core CDN)
     needs: build

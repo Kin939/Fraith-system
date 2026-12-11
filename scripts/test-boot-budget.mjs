@@ -292,8 +292,17 @@ check(
   vite.match(/MIRROR_TIMEOUT = (\d+)/)?.[1]
 );
 check(
-  'origin пробуется один раз, а не дважды',
-  vite.includes('Origin в список попыток не ставим')
+  'origin в цепочке один раз: ветки preferOrigin и обычная взаимоисключающие',
+  vite.includes('if (!preferOrigin) {') &&
+    (vite.match(/tryOrigin\(false, next\)/g) || []).length === 2 &&
+    // второй такой вызов живёт в ветке preferOrigin, то есть за запуск
+    // выполняется ровно один из двух
+    /if \(preferOrigin\) \{\s*steps\.push\(function \(next\) \{\s*tryOrigin\(false, next\);/s.test(vite),
+  'проверьте ветки origin в бутстрапе'
+);
+check(
+  'после провала origin пробуется ещё раз мимо кэша',
+  (vite.match(/tryOrigin\(true, next\)/g) || []).length === 1 && vite.includes('?b=')
 );
 check(
   'origin остался последней базой для догрузки чанков',
