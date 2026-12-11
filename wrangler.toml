@@ -14,6 +14,21 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
+# --- Домен, который провайдер не режет -------------------------------------
+# Провайдеры в РФ сбрасывают TCP на SNI `*.workers.dev`: портал не открывается
+# вообще, браузер показывает ERR_CONNECTION_RESET ещё до нашего HTML. Лечится
+# своим доменом в той же зоне Cloudflare — он ходит через тот же Worker, но под
+# другим именем, и блокировка по `workers.dev` его не касается.
+#
+# Проще всего добавить его в дашборде (Workers → fraith-system → Settings →
+# Domains & Routes → Add → Custom domain) — Cloudflare сам создаст DNS-запись и
+# маршрут. Если домен должен жить в репозитории, раскомментируйте блок ниже и
+# замените имя: DNS-запись `fraith.example.com` должна быть в зоне Cloudflare.
+#
+# [[routes]]
+# pattern = "fraith.example.com"
+# custom_domain = true
+
 [vars]
 CAMPAIGN_ID = "fraith-main-campaign"
 JWT_SECRET = "change-me-in-production-via-wrangler-secret-put"
