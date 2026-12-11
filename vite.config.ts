@@ -101,6 +101,11 @@ function fraithCdnBootstrapPlugin(): Plugin {
   // (src/lib/chunkRecovery.ts) знало, куда переключаться.
   var BASE_STORE = "fraith:asset-base";
   var REPORT_STORE = "fraith:boot-report";
+  // Имена файлов, которые назвало зеркало. Своё имя из HTML к зеркалу не
+  // относится: origin собирает один билдер, зеркало — другой (в GitHub Actions
+  // есть ключ tldraw, в Cloudflare его нет), и хеши у них расходятся. Запомнив
+  // имена зеркала, следующий холодный запуск идёт туда одним запросом.
+  var NAMES_STORE = "fraith:asset-names";
 
   // Живое зеркало отдаёт первый байт заметно раньше двух секунд. Origin даём
   // больше: в РФ соединение с Cloudflare либо рвётся сразу, либо идёт.
@@ -134,6 +139,32 @@ function fraithCdnBootstrapPlugin(): Plugin {
   function stamp() {
     return String(Date.now());
   }
+
+  function readStoredNames() {
+    try {
+      var raw = sessionStorage.getItem(NAMES_STORE);
+      if (!raw) return null;
+      var names = JSON.parse(raw);
+      if (!names || names.sha !== BUILD || !names.js) return null;
+      return names;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function storeNames(js, css) {
+    try {
+      sessionStorage.setItem(NAMES_STORE, JSON.stringify({ sha: BUILD, js: js, css: css || "" }));
+    } catch (e) {
+      // приватный режим — обойдёмся именами из HTML
+    }
+  }
+
+  // К зеркалам идём с именами зеркала (если они уже известны), к origin — всегда
+  // с именами из своего HTML: это разные сборки одного коммита.
+  var storedNames = readStoredNames();
+  var mirrorJs = storedNames ? storedNames.js : ENTRY_JS;
+  var mirrorCss = storedNames ? storedNames.css : ENTRY_CSS;
 
   function pushReport(name, note) {
     for (var i = 0; i < report.length; i++) {
@@ -314,6 +345,7 @@ function fraithCdnBootstrapPlugin(): Plugin {
           return;
         }
         pushReport(name, "сборка " + String(m.commit || BUILD || "?").slice(0, 7));
+        storeNames(m.js, m.css);
         loadBundle(base, m.js, m.css || "", ORIGIN_TIMEOUT, labelOf(base), onFail);
       })
       .catch(function (e) {
@@ -384,7 +416,7 @@ function fraithCdnBootstrapPlugin(): Plugin {
     for (var i = 0; i < bases.length; i++) {
       (function (base) {
         steps.push(function (next) {
-          loadBundle(base, ENTRY_JS, ENTRY_CSS, MIRROR_TIMEOUT, labelOf(base), next);
+          loadBundle(base, mirrorJs, mirrorCss, MIRROR_TIMEOUT, labelOf(base), next);
         });
       })(bases[i]);
     }
