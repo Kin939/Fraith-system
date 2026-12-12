@@ -189,6 +189,12 @@ const EYE_GAP_MIN_MS = 200;
 const EYE_GAP_MAX_MS = 520;
 /** Больше этого числа глаз одновременно не держим: кадр не резиновый. */
 const EYE_MAX_OPEN = 8;
+/**
+ * Запас в пикселях, с которым глаз рождается: центр обязан быть в пустоте так,
+ * чтобы габарит целиком остался вне пола и стен. Иначе половина ромба лежала бы
+ * на стене, и глаз читался бы наклейкой поверх карты.
+ */
+const EYE_BIRTH_RADIUS = 14;
 
 interface VoidMote {
   nx: number;
@@ -475,7 +481,10 @@ export class GameRenderer {
   private motes: VoidMote[] = [];
   private motesAnchor = { x: 0, y: 0 };
   private motesCount = 0;
-  /** Глаза, в которые на секунду превращается пыль (только у наблюдателя). */
+  /**
+   * Глаза, в которые на секунду превращается пыль. Только у мастера — и когда
+   * он наблюдатель, и когда смотрит из кубика игрока.
+   */
   private eyes: VoidEye[] = [];
   private nextEyesAt = 0;
   /** Режим телепорта: подсвечены клетки, куда можно перенести выбранный куб. */
@@ -1117,11 +1126,15 @@ export class GameRenderer {
   /**
    * Раз в ~5 секунд случайная стая пыли превращается в глаза. Глаза
    * раскрываются на секунду и закрываются — и снова становятся пылью.
-   * Только у мастера-наблюдателя: игроки смотрят из кубика и в пустоту не
-   * заглядывают.
+   * Только у мастера: наблюдателем он видит всю карту, а из кубика игрока —
+   * ровно то же поле, и пустота должна жить в обоих режимах. Игроки смотрят из
+   * кубика и в пустоту не заглядывают.
    */
   private maybeSpawnEyes(nowMs: number): void {
-    const observer = this.isDm && this.perspectiveCube === null;
+    // Мастер — всегда зритель пустоты: и наблюдателем, и когда смотрит из
+    // кубика игрока. Раньше в перспективе куба глаза гасились, и пустота там
+    // оставалась мёртвой.
+    const observer = this.isDm;
     if (!observer) {
       if (this.eyes.length > 0) this.eyes = [];
       this.nextEyesAt = 0;
@@ -1161,18 +1174,66 @@ export class GameRenderer {
     });
   }
 
-  /** Точка экрана в пустоте, а не над полом комнаты. */
-  private isVoidPoint(nx: number, ny: number): boolean {
+  /** Параллакс пыли: насколько сдвинулась камера с момента, когда поле засеяли. */
+  private moteParallax(): { x: number; y: number } {
     const px = this.cell * this.zoom;
-    const wx = this.camera.x + (nx * this.width - this.width / 2) / px;
-    const wy = this.camera.y + (ny * this.height - this.height / 2) / px;
-    if (nx < 0.02 || nx > 0.98 || ny < 0.14 || ny > 0.94) return false;
+    return {
+      x: (this.camera.x - this.motesAnchor.x) * px * 0.24,
+      y: (this.camera.y - this.motesAnchor.y) * px * 0.24,
+    };
+  }
+
+  /** Точка экрана, куда сейчас легла пылинка с координатами `nx, ny`. */
+  private motePoint(nx: number, ny: number, par: { x: number; y: number }): { x: number; y: number } {
+    const w = Math.max(1, this.width);
+    const h = Math.max(1, this.height);
+    return {
+      x: (((nx * w - par.x) % w) + w) % w,
+      y: (((ny * h - par.y) % h) + h) % h,
+    };
+  }
+
+  /**
+   * Насколько точка экрана «в пустоте»: 1 — чистый космос, 0 — карта и её
+   * предметы. Гаснет плавно за полклетки, поэтому глаз не прыгает с карты, а
+   * истаивает у самой стены. Радиус глаза вычитается из расстояния: габарит
+   * остаётся в пустоте целиком, а не налезает на стену наполовину.
+   *
+   * Раньше это проверялось только при рождении глаза и без параллакса, поэтому
+   * стоило мастеру двинуть камеру — и глаза уезжали на комнату, поверх пола,
+   * стен и мебели.
+   */
+  private voidFadeAt(x: number, y: number, radiusPx = 0): number {
+    const px = this.cell * this.zoom;
+    if (!(px > 0)) return 0;
+    const wx = this.camera.x + (x - this.width / 2) / px;
+    const wy = this.camera.y + (y - this.height / 2) / px;
     const cx = Math.floor(wx);
     const cy = Math.floor(wy);
-    if (isFloorCell(cx, cy) || isFloorCell(cx + 1, cy) || isFloorCell(cx, cy + 1) || isFloorCell(cx + 1, cy + 1)) {
-      return false;
+    let best = Number.POSITIVE_INFINITY;
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const gx = cx + dx;
+        const gy = cy + dy;
+        if (!isFloorCell(gx, gy)) continue;
+        // Расстояние от точки до прямоугольника клетки — и до пола, и до стен,
+        // и до мебели, которая стоит на полу.
+        const nx = clamp(wx, gx, gx + 1);
+        const ny = clamp(wy, gy, gy + 1);
+        const distance = Math.hypot(wx - nx, wy - ny);
+        if (distance < best) best = distance;
+      }
     }
-    return true;
+    if (best === Number.POSITIVE_INFINITY) return 1;
+    return clamp((best - radiusPx / px - 0.06) / 0.42, 0, 1);
+  }
+
+  /** Точка пыли в пустоте, а не над полом комнаты. */
+  private isVoidPoint(nx: number, ny: number): boolean {
+    if (nx < 0.02 || nx > 0.98 || ny < 0.14 || ny > 0.94) return false;
+    // Положение считаем так же, как его увидит отрисовка, — с параллаксом.
+    const point = this.motePoint(nx, ny, this.moteParallax());
+    return this.voidFadeAt(point.x, point.y, EYE_BIRTH_RADIUS) >= 0.999;
   }
 
   /** Пыль и глаза — сразу над маской обзора: пустота светится в темноте. */
@@ -1182,8 +1243,7 @@ export class GameRenderer {
     const ctx = this.ctx;
     const px = this.cell * this.zoom;
     // Параллакс: насколько сдвинулась камера с момента, когда поле засеяли.
-    const parX = (this.camera.x - this.motesAnchor.x) * px * 0.24;
-    const parY = (this.camera.y - this.motesAnchor.y) * px * 0.24;
+    const par = this.moteParallax();
     const fogOn = this.visionCubeId() !== null;
     // Куда смотреть глазам: экранные центры всех кубиков. Ближайший к глазу
     // кубик и становится его целью — глаза провожают того, кто рядом.
@@ -1202,8 +1262,9 @@ export class GameRenderer {
     ctx.fillStyle = '#ffffff';
     for (const mote of this.motes) {
       if (mote.hiddenFrom <= nowMs && mote.hiddenUntil > nowMs) continue;
-      const x = (((mote.nx * this.width - parX) % this.width) + this.width) % this.width;
-      const y = (((mote.ny * this.height - parY) % this.height) + this.height) % this.height;
+      const point = this.motePoint(mote.nx, mote.ny, par);
+      const x = point.x;
+      const y = point.y;
       // Над комнатой пыль почти не видна: она живёт в пустоте, а не в комнате.
       const wx = this.camera.x + (x - this.width / 2) / px;
       const wy = this.camera.y + (y - this.height / 2) / px;
@@ -1234,12 +1295,18 @@ export class GameRenderer {
     for (const eye of this.eyes) {
       const t = nowMs - eye.startedAt;
       if (t < 0 || t > EYE_OPEN_MS) continue;
-      const x = (((eye.nx * this.width - parX) % this.width) + this.width) % this.width;
-      const y = (((eye.ny * this.height - parY) % this.height) + this.height) % this.height;
+      const point = this.motePoint(eye.nx, eye.ny, par);
+      const x = point.x;
+      const y = point.y;
+      // Карта под глазом — не место для глаза. Камера сдвинулась, пылинка
+      // уехала на комнату, и глаз обязан истаять, а не лежать поверх пола, стен
+      // и мебели. Гаснет он плавно — за полклетки до стены.
+      const fade = this.voidFadeAt(x, y, eye.radius);
+      if (fade <= 0.01) continue;
       // Раскрылся за 130 мс, держится, закрывается за последние 220 мс.
       const open = Math.min(1, t / 130) * Math.min(1, (EYE_OPEN_MS - t) / 220);
       const gaze = this.eyeGaze(x, y, eye.rot, targets);
-      this.drawSketchEye(ctx, x, y, eye.radius, Math.max(0, open), eye.alpha, eye.seed, eye.rot, gaze);
+      this.drawSketchEye(ctx, x, y, eye.radius, Math.max(0, open), eye.alpha * fade, eye.seed, eye.rot, gaze);
     }
     // Долго держать погасшие глаза незачем: следующая стая сеет их заново.
     this.eyes = this.eyes.filter((eye) => nowMs - eye.startedAt <= EYE_OPEN_MS);
