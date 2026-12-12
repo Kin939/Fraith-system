@@ -129,11 +129,11 @@ try {
   ];
 
   /** Свежий движок мастера со счётчиками колбэков. */
-  const makeRenderer = (players) => {
+  const makeRenderer = (players, options = {}) => {
     const log = { picks: [], moves: [], targets: [], cancels: 0, tv: 0, tvMoves: [], tvMoveCancels: 0 };
     const renderer = new GameRenderer({
       canvas: canvasObj,
-      isDm: true,
+      isDm: options.isDm ?? true,
       selfPlayerId: null,
       onMove: (dir, playerId) => log.moves.push({ dir, playerId }),
       onCubeClick: (id) => log.picks.push(id),
@@ -479,14 +479,21 @@ try {
     // 11.5 Пыль есть всегда: пустота не выглядит пустой.
     check('в пустоте летает пыль', renderer.motes.length > 20, `пылинок=${renderer.motes.length}`);
 
-    // 11.6 Глаза — только у наблюдателя. В перспективе куба их не бывает вовсе.
+    // 11.6 Глаза живут и в перспективе куба: мастер смотрит глазами игрока, но
+    // пустота вокруг комнаты остаётся живой. Раньше здесь их гасили.
     renderer.setPerspective(1);
-    let eyesInPerspective = 0;
+    const perspectiveEyes = new Set();
     for (let i = 0; i < 400; i += 1) {
-      renderer.render((3_000 + i * 16) / 1000, 3_000 + i * 16);
-      eyesInPerspective += renderer.eyes.length;
+      const nowMs = 3_000 + i * 16;
+      renderer.update(0.016, nowMs);
+      renderer.render(nowMs / 1000, nowMs);
+      for (const eye of renderer.eyes) perspectiveEyes.add(eye.startedAt);
     }
-    check('в перспективе куба глаз нет', eyesInPerspective === 0, `глаз=${eyesInPerspective}`);
+    check(
+      'в перспективе куба глаза тоже раскрываются',
+      perspectiveEyes.size >= 3,
+      `глаз=${perspectiveEyes.size}`
+    );
 
     // 11.7 У наблюдателя глаза раскрываются сами — волнами примерно раз в пять секунд.
     renderer.setPerspective(null);
@@ -558,6 +565,65 @@ try {
     check('глаз смотрит вниз на нижний кубик', down.y > 0.05, `y=${down.y.toFixed(2)}`);
     check('из двух кубиков глаз выбирает ближний', nearest.x < -0.1, `x=${nearest.x.toFixed(2)}`);
     check('без кубиков зрачок смотрит прямо', none.x === 0 && none.y === 0);
+
+    // 11.10 Карта под глазом — не место для глаза: мастер таскает камеру, а
+    // нарисованные глаза обязаны оставаться в пустоте и не лезть на пол, стены
+    // и мебель.
+    {
+      renderer.setPerspective(null);
+      const drawn = [];
+      const original = renderer.drawSketchEye.bind(renderer);
+      renderer.drawSketchEye = (ctx, x, y, radius, open, alpha, seed, rot, gaze) => {
+        // Камеру запоминаем в момент отрисовки: она едет каждый кадр, и
+        // пересчитывать старые глаза по сегодняшней камере бессмысленно.
+        drawn.push({
+          x,
+          y,
+          radius,
+          camX: renderer.camera.x,
+          camY: renderer.camera.y,
+          px: renderer.cell * renderer.zoom,
+        });
+        return original(ctx, x, y, radius, open, alpha, seed, rot, gaze);
+      };
+      // Время идёт только вперёд: глаза рождаются от `nextEyesAt`, и окно
+      // должно быть позже всех предыдущих проверок.
+      for (let i = 0; i < 700; i += 1) {
+        const nowMs = 60_000 + i * 16;
+        renderer.camera.x = 6 + Math.sin(i / 37) * 3.4;
+        renderer.camera.y = 2.6 + Math.cos(i / 53) * 1.7;
+        renderer.render(nowMs / 1000, nowMs);
+      }
+      const onMap = drawn.filter((eye) => {
+        const wx = eye.camX + (eye.x - renderer.width / 2) / eye.px;
+        const wy = eye.camY + (eye.y - renderer.height / 2) / eye.px;
+        const r = eye.radius / eye.px;
+        for (const dx of [-r, 0, r]) {
+          for (const dy of [-r, 0, r]) {
+            if (map.isFloorCell(Math.floor(wx + dx), Math.floor(wy + dy))) return true;
+          }
+        }
+        return false;
+      });
+      check(
+        'глаза не залезают на карту при движении камеры',
+        drawn.length > 50 && onMap.length === 0,
+        `нарисовано=${drawn.length}, на карте=${onMap.length}`
+      );
+    }
+
+    // 11.11 У игрока глаз нет: он смотрит из кубика и в пустоту не выглядывает.
+    {
+      const player = makeRenderer(state(), { isDm: false });
+      let playerEyes = 0;
+      for (let i = 0; i < 300; i += 1) {
+        const nowMs = 5_000 + i * 16;
+        player.renderer.update(0.016, nowMs);
+        player.renderer.render(nowMs / 1000, nowMs);
+        playerEyes += player.renderer.eyes.length;
+      }
+      check('у игрока глаз пустоты нет', playerEyes === 0, `глаз=${playerEyes}`);
+    }
   }
 
   // 12. Панель взгляда на странице: три куба, крестик и запрет занятого куба.
