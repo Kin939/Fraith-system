@@ -1,0 +1,161 @@
+{
+ "startedAt": "2026-12-10T13:58:24.040Z",
+ "indexes": [
+  {
+   "label": "feats",
+   "url": "https://dnd.su/feats/",
+   "htmlBytes": 87809,
+   "anchorsWithId": 5,
+   "links": 105,
+   "firstLinks": [
+    {
+     "url": "https://dnd.su/feats/101-actor/",
+     "text": "Артистичный"
+    },
+    {
+     "url": "https://dnd.su/feats/102-athlete/",
+     "text": "Атлетичный"
+    },
+    {
+     "url": "https://dnd.su/feats/103-alert/",
+     "text": "Бдительный"
+    }
+   ],
+   "hrefSample": [
+    "href='/feats/'",
+    "href=\"/race/\"",
+    "href=\"/beta/img/sprite.svg#race\"",
+    "href=\"/backgrounds/\"",
+    "href=\"/feats/\"",
+    "href=\"/login/vkontakte/?from=%2Ffeats%2F\"",
+    "href=\"/login/yandex/?from=%2Ffeats%2F\"",
+    "href=\"/homebrew/feats/\"",
+    "href='/feats/101-actor/'",
+    "href='/feats/102-athlete/'"
+   ],
+   "scripts": [
+    "https://www.googletagmanager.com/gtag/js?id=G-P6QSMG73H5",
+    "/beta/js/pack.common.min.js?v=3.0.142",
+    "/beta/js/common.min.js?v=3.0.142"
+   ],
+   "ajaxHints": [
+    "/img/favicon/manifest.json",
+    "https://fonts.googleapis.com",
+    "https://fonts.googleapis.com/css?family=Open+Sans:300,300i,400,400i,500,500i,600,60",
+    "https://fonts.googleapis.com/css2?family=Neucha&display=swap"
+   ],
+   "slugHits": []
+  },
+  {
+   "label": "homebrew-feats",
+   "url": "https://dnd.su/homebrew/feats/",
+   "htmlBytes": 89684,
+   "anchorsWithId": 5,
+   "links": 107,
+   "firstLinks": [
+    {
+     "url": "https://dnd.su/homebrew/feats/181-acrobat/",
+     "text": "Акробат"
+    },
+    {
+     "url": "https://dnd.su/homebrew/feats/203-alchemist/",
+     "text": "Алхимик"
+    },
+    {
+     "url": "https://dnd.su/homebrew/feats/183-arcanist/",
+     "text": "Арканист"
+    }
+   ],
+   "hrefSample": [
+    "href='/homebrew/feats/'",
+    "href=\"/race/\"",
+    "href=\"/beta/img/sprite.svg#race\"",
+    "href=\"/backgrounds/\"",
+    "href=\"/feats/\"",
+    "href=\"/login/vkontakte/?from=%2Fhomebrew%2Ffeats%2F\"",
+    "href=\"/login/yandex/?from=%2Fhomebrew%2Ffeats%2F\"",
+    "href=\"/homebrew/feats/\"",
+    "href='/homebrew/feats/181-acrobat/'",
+    "href='/homebrew/feats/203-alchemist/'"
+   ],
+   "scripts": [
+    "https://www.googletagmanager.com/gtag/js?id=G-P6QSMG73H5",
+    "/beta/js/pack.common.min.js?v=3.0.142",
+    "/beta/js/common.min.js?v=3.0.142"
+   ],
+   "ajaxHints": [
+    "/img/favicon/manifest.json",
+    "https://fonts.googleapis.com",
+    "https://fonts.googleapis.com/css?family=Open+Sans:300,300i,400,400i,500,500i,600,60",
+    "https://fonts.googleapis.com/css2?family=Neucha&display=swap"
+   ],
+   "slugHits": []
+  }
+ ],
+ "samples": [
+  {
+   "url": "https://dnd.su/feats/102-athlete/",
+   "kind": "feat",
+   "headline": "Атлетичный [Athlete]PH14 PH24",
+   "sourceTitle": "Черты",
+   "firstParagraph": "Вы прошли интенсивную физическую подготовку и получаете следующие преимущества:",
+   "traitsFound": 0,
+   "labelProbe": "Атлетичный / Черты D&D 5 / Player's Handbook Атлетичный — Черты Атлетичный [Athlete]PH14 PH24 Распечатать Вы прошли интенсивную физическую подготовку и получаете следующие преимущества: Увеличьте значение Силы или Ловкости на 1 при максимуме 20. Если вы лежите ничком, вставание использует только 5 футов перемещения. Лазание не заставляет вас тратить дополнительное перемещение. Вы можете совершать "
+  },
+  {
+   "url": "https://dnd.su/feats/101-actor/",
+   "kind": "feat",
+   "headline": "Артистичный [Actor]PH14 PH24",
+   "sourceTitle": "Черты",
+   "firstParagraph": "Научившись театральному искусству и подражанию, вы получаете следующие преимущества:",
+   "traitsFound": 0,
+   "labelProbe": "Артистичный / Черты D&D 5 / Player's Handbook Артистичный — Черты Артистичный [Actor]PH14 PH24 Распечатать Научившись театральному искусству и подражанию, вы получаете следующие преимущества: Увеличьте значение Харизмы на 1 при максимуме 20. Вы совершаете с преимуществом проверки Харизмы (Выступление) и Харизма (Обман), когда пытаетесь выдать себя за кого-то другого. Вы можете подражать речи кого-"
+  },
+  {
+   "url": "https://dnd.su/feats/103-alert/",
+   "kind": "feat",
+   "headline": "Бдительный [Alert]PH14 PH24",
+   "sourceTitle": "Черты",
+   "firstParagraph": "Вы всегда готовы к опасностям и получаете следующие преимущества:",
+   "traitsFound": 0,
+   "labelProbe": "Бдительный / Черты D&D 5 / Player's Handbook Бдительный — Черты Бдительный [Alert]PH14 PH24 Распечатать Вы всегда готовы к опасностям и получаете следующие преимущества: Вы получаете бонус +5 к проверкам инициативы. Вас не могут застать врасплох, пока вы в сознании. Другие существа не получают преимущество для бросков атаки по вам за то, что вы их не видите. Комментарии mnogotochnik 2 года назад #"
+  },
+  {
+   "url": "https://dnd.su/feats/104-war-caster/",
+   "kind": "feat",
+   "headline": "Боевой заклинатель [War Caster]PH14 PH24",
+   "sourceTitle": "Черты",
+   "firstParagraph": "Вы научились накладывать заклинания в пылу сражения и узнали техники, дающие следующие преимущества:",
+   "traitsFound": 0,
+   "labelProbe": "Боевой заклинатель / Черты D&D 5 / Player's Handbook Боевой заклинатель — Черты Боевой заклинатель [War Caster]PH14 PH24 Распечатать Требование: Способность накладывать хотя бы одно заклинание Вы научились накладывать заклинания в пылу сражения и узнали техники, дающие следующие преимущества: Вы совершаете с преимуществом спасброски Телосложения для поддержания концентрации на заклинании при получ"
+  },
+  {
+   "url": "https://dnd.su/feats/108-observant/",
+   "kind": "feat",
+   "headline": "Внимательный [Observant]PH14 PH24",
+   "sourceTitle": "Черты",
+   "firstParagraph": "Вы быстро улавливаете мелкие подробности и получаете следующие преимущества:",
+   "traitsFound": 0,
+   "labelProbe": "Внимательный / Черты D&D 5 / Player's Handbook Внимательный — Черты Внимательный [Observant]PH14 PH24 Распечатать Вы быстро улавливаете мелкие подробности и получаете следующие преимущества: Увеличьте значение Интеллекта или Мудрости на 1 при максимуме 20. Если вы видите рот существа, когда оно говорит на языке, который вы понимаете, вы можете прочитать по его губам, что оно говорит. Вы получаете "
+  },
+  {
+   "url": "https://dnd.su/feats/105-grappler/",
+   "kind": "feat",
+   "headline": "Борец [Grappler]PH14 PH24",
+   "sourceTitle": "Черты",
+   "firstParagraph": "Вы развили навыки, нужные для тесного захвата противников. Вы получаете следующие преимущества:",
+   "traitsFound": 0,
+   "labelProbe": "Борец / Черты D&D 5 / Player's Handbook Борец — Черты Борец [Grappler]PH14 PH24 Распечатать Требование: Сила 13 или выше Вы развили навыки, нужные для тесного захвата противников. Вы получаете следующие преимущества: Вы совершаете с преимуществом броски атаки по существу, которое держите в захвате. Вы можете действием попытаться скрутить схваченное вами существо. Для этого совершите ещё одну прове"
+  }
+ ],
+ "errors": [],
+ "featHeads": [
+  "DnD.su",
+  "Черты",
+  "Черты"
+ ],
+ "totals": {
+  "feats.json": 209
+ },
+ "finishedAt": "2026-12-10T13:58:45.924Z"
+}
