@@ -407,6 +407,15 @@ const deathTotal = (death: { speed?: number }): number => DEATH_TOTAL_MS * (deat
 const DEATH_TYPE_MS = 46;
 /** Две строки: в пустоте над коридором помещается только узкий столбец. */
 const DEATH_TEXT_LINES = ['Доступ', 'заблокирован'];
+/**
+ * Гарнитура «рукописного» текста: реплики сущности и телевизора, надпись на
+ * стекле. Neucha — рукописная кириллическая гарнитура, которая уже лежит в
+ * бандле для доски (`src/lib/boardFonts.ts`), поэтому новых файлов не
+ * прибавляется, а буквы перестают быть гладкими и типографскими.
+ */
+const NPC_FONT = '"Neucha", "Inter", system-ui, sans-serif';
+/** Neucha рисует буквы мельче Inter — кегль компенсируем, иначе текст «сыплется». */
+const NPC_FONT_SCALE = 1.12;
 /** Мастер не может увести кубик чаще, чем раз в четверть секунды. */
 const DM_STEP_LOCK_MS = 260;
 /** Плавность исчезновения/появления барьера: секунды до полного состояния. */
@@ -3339,47 +3348,30 @@ export class GameRenderer {
 
       ctx.save();
       ctx.globalAlpha = alpha;
+      // Шрифт игрока не меняем: у него по-прежнему Inter. Рамки нет вовсе —
+      // ни плашки, ни обводки, ни полоски сверху: над кубиком висит голая
+      // строка его цвета.
       ctx.font = `500 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
 
-      // Реплика лежит в рамке: короткая строка не «расползается» по карте, а
-      // длинная не выглядит обрывком текста.
       const lines = this.wrapPlain(chat.text, Math.min(this.width * 0.42, cellPx * 4.2));
       const lineHeight = size * 1.25;
-      let widest = 0;
-      for (const line of lines) widest = Math.max(widest, ctx.measureText(line).width);
-      const padX = size * 0.62;
-      const padY = size * 0.44;
-      const boxW = widest + padX * 2;
-      const boxH = lines.length * lineHeight + padY * 2;
-      const boxTop = cy - lines.length * lineHeight - padY;
 
-      const radius = size * 0.34;
-      ctx.beginPath();
-      ctx.moveTo(cx - boxW / 2 + radius, boxTop);
-      ctx.arcTo(cx + boxW / 2, boxTop, cx + boxW / 2, boxTop + boxH, radius);
-      ctx.arcTo(cx + boxW / 2, boxTop + boxH, cx - boxW / 2, boxTop + boxH, radius);
-      ctx.arcTo(cx - boxW / 2, boxTop + boxH, cx - boxW / 2, boxTop, radius);
-      ctx.arcTo(cx - boxW / 2, boxTop, cx + boxW / 2, boxTop, radius);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(6, 7, 11, 0.82)';
-      ctx.fill();
-      ctx.strokeStyle = this.withAlpha(chat.color, 0.55);
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      // Полоска цвета игрока сверху рамки — видно, чья реплика.
-      ctx.fillStyle = this.withAlpha(chat.color, 0.85);
-      ctx.fillRect(cx - boxW / 2 + size * 0.34, boxTop, boxW - size * 0.68, Math.max(1, size * 0.08));
-
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-      ctx.shadowBlur = 6;
-      lines.forEach((line, index) => {
-        const y = cy - (lines.length - 1 - index) * lineHeight;
-        ctx.fillStyle = chat.color;
-        ctx.fillText(line, cx, y);
-      });
+      // Читаемость без плашки держит тень: сначала та же строка тёмным
+      // ореолом, потом цветом — так буквы видны и на светлом полу, и на
+      // пёстрой карте, но под текстом нет ни одного прямоугольника.
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+      ctx.shadowBlur = size * 0.6;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+      for (const [index, line] of lines.entries()) {
+        ctx.fillText(line, cx, cy - (lines.length - 1 - index) * lineHeight);
+      }
+      ctx.shadowBlur = size * 0.2;
+      ctx.fillStyle = chat.color;
+      for (const [index, line] of lines.entries()) {
+        ctx.fillText(line, cx, cy - (lines.length - 1 - index) * lineHeight);
+      }
       ctx.restore();
     }
   }
@@ -3529,10 +3521,12 @@ export class GameRenderer {
     }
 
     // Шрифт и начертание — как у надписи «Доступ / заблокирован»: та же
-    // гарнитура, вес 500 и разрядка, поэтому буквы выглядят так же гладко.
-    const tracking = size * 0.12;
+    // рукописная гарнитура, поэтому буквы выглядят так же криво и от руки.
+    // Разрядку держим маленькой: у рукописного шрифта большие пробелы между
+    // буквами сразу читаются как «набрано в редакторе».
+    const tracking = size * 0.05;
     ctx.save();
-    ctx.font = `500 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+    ctx.font = `400 ${size * NPC_FONT_SCALE}px ${NPC_FONT}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
 
@@ -4659,6 +4653,7 @@ export class GameRenderer {
     const cy = this.screenY(center.y);
     const size = clamp(Math.min(this.width, this.height) * 0.024, 13, 22);
     const lineHeight = size * 1.45;
+    const fontPx = size * NPC_FONT_SCALE;
 
     const typed = clamp(Math.floor((serverNow - message.startedAt) / GAME_ENTITY_TYPE_MS), 0, message.text.length);
     if (typed <= 0) return;
@@ -4674,7 +4669,10 @@ export class GameRenderer {
     const blockWidth = Math.max(110, Math.min(cell * 3.4, this.width - margin * 2));
 
     ctx.save();
-    ctx.font = `800 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+    // Рукописная гарнитура: сущность говорит своими штрихами, а не машинным
+    // Inter. Жирность не просим — у Neucha одно начертание, и синтетический
+    // жирный смазал бы тонкие линии.
+    ctx.font = `400 ${fontPx}px ${NPC_FONT}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
 
@@ -5390,7 +5388,9 @@ export class GameRenderer {
       const wallX = this.screenX(5.1);
       const available = Math.max(48, glassX - wallX);
 
-      let size = Math.max(7, cellPx * 0.105);
+      // Ручная гарнитура мельче типографской, поэтому стартовый кегль чуть
+      // больше: дальше его всё равно подожмёт под ширину столбца пустоты.
+      let size = Math.max(8, cellPx * 0.115);
       let layout = this.measureLines(size, size * trackingRatio);
       if (layout.width > available) {
         size = Math.max(5, size * (available / layout.width) * 0.98);
@@ -5413,7 +5413,8 @@ export class GameRenderer {
 
       ctx.translate(centerX, centerY);
       ctx.rotate(death.tilt);
-      ctx.font = `500 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+      // Надпись на стекле — та же рука, что у сущности и телевизора.
+      ctx.font = `400 ${size * NPC_FONT_SCALE}px ${NPC_FONT}`;
 
       const totalChars = layout.lines.reduce((sum, line) => sum + line.chars.length, 0);
       const typedCount = clamp(Math.floor(local / DEATH_TYPE_MS) + 1, 0, totalChars);
@@ -5464,7 +5465,9 @@ export class GameRenderer {
   } {
     const ctx = this.ctx;
     const previous = ctx.font;
-    ctx.font = `500 ${size}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+    // Мерим тем же шрифтом, которым потом рисуем, — иначе кегль подбирается
+    // под Inter и надпись вылезает из столбца пустоты.
+    ctx.font = `400 ${size * NPC_FONT_SCALE}px ${NPC_FONT}`;
     const lines = DEATH_TEXT_LINES.map((text) => {
       const chars = Array.from(text);
       const widths = chars.map((ch) => ctx.measureText(ch).width);
