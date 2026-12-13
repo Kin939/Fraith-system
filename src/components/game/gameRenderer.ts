@@ -362,10 +362,34 @@ const FLIGHT_MS = 620;
 const LIGHTNING_MS = 460;
 /** Сколько луч сущности догорает после того, как широкая волна дошла. */
 const LASER_AFTERGLOW_MS = 620;
-/** Сколько полое кольцо волны сжимается в кубик, прежде чем исчезнуть в нём. */
-const LASER_IMPLODE_MS = 360;
-/** Радиус полого кольца у самого кубика, в долях клетки. */
-const WAVE_RING_START = 0.3;
+/** Сколько вспышка царапин в кубике втягивается в него после удара. */
+const LASER_BURST_MS = 360;
+/**
+ * Штрихи луча «кипят»: рисунок пересобирается четырнадцать раз в секунду, как
+ * у сущности и глаз телевизора. Кольца и заливок здесь нет вовсе — только
+ * дрожащие линии от руки.
+ */
+const LASER_BOIL_MS = 70;
+/** Сколько белых нитей в стволе луча и сколько искр-царапин вдоль него. */
+const LASER_THREADS = 3;
+const LASER_CRACKLES = 5;
+/** Пучок царапин на переднем крае волны и в точке попадания. */
+const LASER_CREST_SCRATCHES = 7;
+const LASER_BURST_SCRATCHES = 9;
+
+/**
+ * Псевдослучайное число по семени: в пределах одного такта «кипения» штрих
+ * дрожит одинаково, а на следующем такте — уже по-другому.
+ */
+const strokeNoise = (seed: number): number => {
+  let x = (seed | 0) || 0x9e3779b9;
+  x ^= x << 13;
+  x >>>= 0;
+  x ^= x >>> 17;
+  x ^= x << 5;
+  x >>>= 0;
+  return x / 4_294_967_296;
+};
 
 /**
  * Момент, когда кубик исчезает: у барьера он доезжает до стекла за
@@ -4196,7 +4220,14 @@ export class GameRenderer {
     return isRoomCCell(me.cell.x, me.cell.y) || isBridgeCell(me.cell.x, me.cell.y);
   }
 
-  /** Луч из глаза: красный ствол с белой жилой и ореолом. */
+  /**
+   * Луч из глаза — штрихами, как всё остальное у сущности и у глаз телевизора.
+   *
+   * Никаких гладких градиентов и колец: красная дымка под штрихом, веер из
+   * трёх-пяти дрожащих белых нитей и редкие тонкие насечки поперёк. Линии
+   * пересобираются каждые `LASER_BOIL_MS`, поэтому луч «кипит» от руки, а не
+   * светится неоновой трубкой.
+   */
   private drawLaserBeam(
     fromX: number,
     fromY: number,
@@ -4204,58 +4235,205 @@ export class GameRenderer {
     toY: number,
     power: number,
     cell: number,
-    /** Во сколько раз толще обычного луча — широкая волна идёт толще. */
+    /** Во сколько раз гуще и толще обычного: широкая волна идёт плотнее. */
     width = 1
   ): void {
     if (power <= 0.01) return;
+    const dx = toX - fromX;
+    const dy = toY - fromY;
+    const len = Math.hypot(dx, dy);
+    if (len < 2) return;
     const ctx = this.ctx;
-    const beam = ctx.createLinearGradient(fromX, fromY, toX, toY);
-    beam.addColorStop(0, `rgba(255, 90, 90, ${0.85 * power})`);
-    beam.addColorStop(1, `rgba(255, 240, 236, ${0.95 * power})`);
+    const slice = Math.floor(performance.now() / LASER_BOIL_MS);
+    // Нормаль к лучу: по ней дрожат нити и торчат искры.
+    const nx = -dy / len;
+    const ny = dx / len;
+    const ux = dx / len;
+    const uy = dy / len;
+    const scale = Math.min(width, 2.4);
+    // Нити всегда тонкие: широкая волна — это ПУЧОК штрихов, а не одна толстая
+    // труба. Чем толще волна, тем больше нитей и шире красная дымка под ними.
+    const core = Math.max(1.2, cell * 0.014 * Math.min(scale, 2));
+    const band = cell * 0.02 * scale;
+    const wobble = cell * 0.018 * Math.min(scale, 1.6);
+    const threads = LASER_THREADS + (scale > 1.5 ? 2 : 0);
+
+    ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.lineCap = 'round';
-    ctx.strokeStyle = beam;
-    ctx.lineWidth = Math.max(2, cell * 0.05 * width) * power + 1;
-    ctx.beginPath();
-    ctx.moveTo(fromX, fromY);
-    ctx.lineTo(toX, toY);
-    ctx.stroke();
-    ctx.lineWidth = Math.max(1, cell * 0.016 * Math.min(width, 2)) * power + 0.6;
-    ctx.strokeStyle = `rgba(255, 255, 255, ${0.9 * power})`;
-    ctx.stroke();
-    ctx.globalCompositeOperation = 'source-over';
+    ctx.lineJoin = 'round';
+
+    // Подложка: та же рука, но толще и тусклее — красное свечение под штрихом.
+    ctx.strokeStyle = `rgba(255, 72, 62, ${0.32 * power})`;
+    ctx.lineWidth = Math.max(2, cell * 0.044 * scale);
+    this.traceStroke(fromX, fromY, toX, toY, nx, ny, slice * 131 + 17, wobble * 1.2);
+
+    // Белые нити ствола: веер дрожащих линий поперёк луча.
+    ctx.strokeStyle = `rgba(255, 249, 246, ${0.8 * power})`;
+    ctx.lineWidth = Math.max(1, core * power);
+    for (let i = 0; i < threads; i += 1) {
+      const offset = (i / (threads - 1) - 0.5) * 2 * band;
+      this.traceStroke(
+        fromX + nx * offset,
+        fromY + ny * offset,
+        toX + nx * offset,
+        toY + ny * offset,
+        nx,
+        ny,
+        slice * 977 + i * 613,
+        wobble
+      );
+    }
+
+    // Искры-царапины поперёк ствола: короткие тонкие насечки, как штриховка
+    // карандашом. Никаких замкнутых фигур — только открытые чёрточки.
+    ctx.strokeStyle = `rgba(255, 186, 172, ${0.42 * power})`;
+    ctx.lineWidth = Math.max(1, core * 0.55);
+    const scratches = Math.round((LASER_CRACKLES + 2) * Math.min(1.8, scale));
+    for (let i = 0; i < scratches; i += 1) {
+      const along = 0.06 + strokeNoise(slice * 613 + i * 97) * 0.9;
+      const cx = fromX + dx * along;
+      const cy = fromY + dy * along;
+      const arm = cell * (0.04 + 0.07 * strokeNoise(slice * 311 + i * 53 + 7)) * scale;
+      const side = strokeNoise(slice * 149 + i * 29 + 3) < 0.5 ? -1 : 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(
+        cx + nx * arm * side + ux * arm * 0.35,
+        cy + ny * arm * side + uy * arm * 0.35
+      );
+      ctx.stroke();
+    }
+
+    ctx.restore();
   }
 
-  /** Вспышка в точке попадания: горячее ядро и красный ореол. */
-  private drawLaserFlare(x: number, y: number, power: number, cell: number): void {
-    if (power <= 0.01) return;
+  /** Дрожащая линия луча: семь точек вдоль оси, каждая сдвинута по нормали. */
+  private traceStroke(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    nx: number,
+    ny: number,
+    seed: number,
+    wobble: number
+  ): void {
     const ctx = this.ctx;
-    const radius = cell * 0.5 * power + 4;
-    const flare = ctx.createRadialGradient(x, y, 0, x, y, radius);
-    flare.addColorStop(0, `rgba(255, 230, 226, ${0.9 * power})`);
-    flare.addColorStop(0.4, `rgba(255, 80, 80, ${0.5 * power})`);
-    flare.addColorStop(1, 'rgba(255, 60, 60, 0)');
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = flare;
+    const steps = 7;
     ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalCompositeOperation = 'source-over';
+    for (let i = 0; i <= steps; i += 1) {
+      const t = i / steps;
+      // Концы держим на оси: луч выходит из глаза и упирается в кубик.
+      const shrink = i === 0 || i === steps ? 0.2 : 1;
+      const offset = (strokeNoise(seed + i * 137) - 0.5) * 2 * wobble * shrink;
+      const x = fromX + (toX - fromX) * t + nx * offset;
+      const y = fromY + (toY - fromY) * t + ny * offset;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  /**
+   * Вспышка в точке попадания — звёздочка царапин: белые лучи поверх красной
+   * подложки, каждый отдельной открытой чёрточкой.
+   *
+   * Раньше здесь был радиальный градиент: круглый ореол — единственное гладкое
+   * пятно во всём штриховом хозяйстве, да ещё и с ободом.
+   */
+  private drawLaserFlare(x: number, y: number, power: number, cell: number): void {
+    if (power <= 0.02) return;
+    const ctx = this.ctx;
+    const slice = Math.floor(performance.now() / LASER_BOIL_MS);
+    const reach = cell * (0.46 * Math.min(1.2, power) + 0.07);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    // Длинные лучи звезды — тонкие, короткие — толще: как нажим пера.
+    for (let i = 0; i < LASER_BURST_SCRATCHES; i += 1) {
+      const angle = (i / LASER_BURST_SCRATCHES) * Math.PI * 2 + strokeNoise(slice * 47 + i * 13) * 0.7;
+      const inner = reach * (0.12 + 0.2 * strokeNoise(slice * 71 + i * 19));
+      const outer = reach * (0.55 + 0.45 * strokeNoise(slice * 97 + i * 23));
+      const bend = (strokeNoise(slice * 131 + i * 31) - 0.5) * reach * 0.26;
+      const ca = Math.cos(angle);
+      const sa = Math.sin(angle);
+      ctx.strokeStyle = `rgba(255, 246, 242, ${(0.55 + 0.35 * strokeNoise(slice * 173 + i * 37)) * power})`;
+      ctx.lineWidth = Math.max(1, cell * (0.008 + 0.006 * strokeNoise(slice * 211 + i * 43)));
+      ctx.beginPath();
+      ctx.moveTo(x + ca * inner, y + sa * inner);
+      ctx.quadraticCurveTo(
+        x + ca * (inner + outer) * 0.5 - sa * bend,
+        y + sa * (inner + outer) * 0.5 + ca * bend,
+        x + ca * outer,
+        y + sa * outer
+      );
+      ctx.stroke();
+    }
+    // Красная подложка: те же лучи звезды, но длиннее, тусклее и толще. Каждый
+    // луч — отдельная открытая чёрточка, поэтому обода и кольца не возникает.
+    ctx.strokeStyle = `rgba(255, 74, 64, ${0.34 * power})`;
+    ctx.lineWidth = Math.max(2, cell * 0.026);
+    for (let i = 0; i < LASER_BURST_SCRATCHES; i += 1) {
+      const angle = (i / LASER_BURST_SCRATCHES) * Math.PI * 2 + strokeNoise(slice * 47 + i * 13) * 0.7;
+      const inner = reach * 0.1;
+      const outer = reach * (0.75 + 0.35 * strokeNoise(slice * 257 + i * 19));
+      const ca = Math.cos(angle);
+      const sa = Math.sin(angle);
+      ctx.beginPath();
+      ctx.moveTo(x + ca * inner, y + sa * inner);
+      ctx.lineTo(x + ca * outer, y + sa * outer);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Передний край волны — пучок коротких царапин вокруг кончика, а не кольцо.
+   * Свет идёт по лучу рваной вспышкой: линии торчат в стороны и кипят.
+   */
+  private drawLaserCrest(x: number, y: number, power: number, cell: number, spread = 1): void {
+    if (power <= 0.02) return;
+    const ctx = this.ctx;
+    const slice = Math.floor(performance.now() / LASER_BOIL_MS);
+    const reach = cell * 0.22 * spread;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = `rgba(255, 246, 242, ${0.8 * power})`;
+    ctx.lineWidth = Math.max(1, cell * 0.011 * Math.min(1.6, spread));
+    for (let i = 0; i < LASER_CREST_SCRATCHES; i += 1) {
+      const angle = (i / LASER_CREST_SCRATCHES) * Math.PI * 2 + strokeNoise(slice * 53 + i * 11) * 1.2;
+      const inner = reach * (0.1 + 0.25 * strokeNoise(slice * 29 + i * 7));
+      const outer = reach * (0.55 + 0.6 * strokeNoise(slice * 67 + i * 9));
+      const ca = Math.cos(angle);
+      const sa = Math.sin(angle);
+      ctx.beginPath();
+      ctx.moveTo(x + ca * inner, y + sa * inner);
+      ctx.lineTo(x + ca * outer - sa * reach * 0.18, y + sa * outer + ca * reach * 0.18);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   /**
    * Казнь лучом: кубик погибает ровно тогда, когда до него дошла широкая волна,
    * поэтому здесь уже нечего «выстреливать» — луч прошил цель и теперь просто
    * догорает, пока кубик рассыпается. Так смерть читается как «сожгло глазом».
+   *
+   * Гарь на полу — тоже штрих: пять-шесть угловатых насечек, разъезжающихся от
+   * точки удара, а не радиальное пятно с градиентом.
    */
   private drawLaserDeath(now: number): void {
     if (this.deaths.size === 0) return;
     // Луч видно оттуда же, откуда сущность: из третьей комнаты и с моста.
     if (!this.entityVisible()) return;
+    const ctx = this.ctx;
     const cell = this.cell * this.zoom;
     const eye = this.entityCenter();
     const ex = this.screenX(eye.x);
     const ey = this.screenY(eye.y);
+    const slice = Math.floor(performance.now() / LASER_BOIL_MS);
     for (const death of this.deaths.values()) {
       if (death.kind !== 'laser') continue;
       const t = now - death.startedAt;
@@ -4265,18 +4443,41 @@ export class GameRenderer {
       const ty = this.screenY(death.at.y);
       this.drawLaserBeam(ex, ey, tx, ty, power * 0.55, cell);
       this.drawLaserFlare(tx, ty, power, cell);
-      // Гарь: кубик догорает на месте, свет уходит в пол.
-      const radius = cell * (0.5 + 0.6 * (1 - power));
-      this.ctx.save();
-      this.ctx.globalCompositeOperation = 'lighter';
-      const burn = this.ctx.createRadialGradient(tx, ty, 0, tx, ty, radius);
-      burn.addColorStop(0, `rgba(255, 70, 60, ${0.22 * power})`);
-      burn.addColorStop(1, 'rgba(120, 10, 10, 0)');
-      this.ctx.fillStyle = burn;
-      this.ctx.beginPath();
-      this.ctx.arc(tx, ty, radius, 0, Math.PI * 2);
-      this.ctx.fill();
-      this.ctx.restore();
+
+      // Гарь: насечки углём, расходятся по полу и гаснут вместе со светом.
+      const reach = cell * (0.3 + 0.5 * (1 - power));
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = `rgba(255, 96, 74, ${0.34 * power})`;
+      ctx.lineWidth = Math.max(1.2, cell * 0.016);
+      for (let i = 0; i < 6; i += 1) {
+        const angle = (i / 6) * Math.PI * 2 + strokeNoise(7 + i * 13) * 1.1 + strokeNoise(slice * 31 + i) * 0.3;
+        const inner = reach * 0.22;
+        const outer = reach * (0.55 + 0.45 * strokeNoise(31 + i * 17));
+        const ca = Math.cos(angle);
+        const sa = Math.sin(angle);
+        ctx.beginPath();
+        ctx.moveTo(tx + ca * inner, ty + sa * inner * 0.62);
+        ctx.lineTo(tx + ca * (inner + outer) * 0.6 - sa * reach * 0.1, ty + sa * (inner + outer) * 0.6 * 0.62 + ca * reach * 0.06);
+        ctx.lineTo(tx + ca * outer, ty + sa * outer * 0.62);
+        ctx.stroke();
+      }
+      // Перечёркивание поверх — два движения крест-накрест, как помарка.
+      ctx.strokeStyle = `rgba(255, 196, 176, ${0.22 * power})`;
+      ctx.lineWidth = Math.max(1, cell * 0.011);
+      for (let i = 0; i < 2; i += 1) {
+        const angle = 0.6 + i * 1.55 + strokeNoise(slice * 19 + i * 7) * 0.4;
+        const ca = Math.cos(angle);
+        const sa = Math.sin(angle);
+        const arm = reach * 0.62;
+        ctx.beginPath();
+        ctx.moveTo(tx - ca * arm, ty - sa * arm * 0.62);
+        ctx.lineTo(tx + ca * arm, ty + sa * arm * 0.62);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
   }
 
@@ -4286,6 +4487,9 @@ export class GameRenderer {
    * край идёт к кубику. Кубик умирает ровно в тот кадр, когда волна до него
    * дошла (сервер ждёт те же `GAME_ENTITY_BEAM_MS + GAME_ENTITY_WAVE_MS`),
    * поэтому игрок успевает увидеть всю анимацию и только потом — спавн.
+   *
+   * Никаких колец: передний край волны — пучок царапин, а удар — звёздочка
+   * штрихов, которая рассыпается и тает.
    */
   private drawKillBeam(ex: number, ey: number, tx: number, ty: number, since: number, cell: number): void {
     const landed = GAME_ENTITY_BEAM_MS;
@@ -4316,41 +4520,17 @@ export class GameRenderer {
     this.drawLaserBeam(ex, ey, tipX, tipY, power, cell, wave);
 
     if (since < struck) {
-      // Пока волна летит — полое кольцо идёт вместе с её кончиком.
-      this.drawWaveFront(tipX, tipY, power, cell * WAVE_RING_START * (1 + k * 0.6));
+      // Пока волна летит, её кончик рвётся царапинами — ни одного кольца.
+      this.drawLaserCrest(tipX, tipY, power, cell, 1 + k * 0.5);
       return;
     }
 
-    // Волна дошла — и кольцо СЖИМАЕТСЯ В кубик: радиус падает до нуля, свет
-    // исчезает внутри цели. Так казнь читается как «втянуло», а не «хлопнуло».
-    this.drawLaserFlare(tx, ty, power, cell);
-    const t = clamp01((since - struck) / LASER_IMPLODE_MS);
-    this.drawWaveFront(tx, ty, power * (1 - t * 0.9), cell * WAVE_RING_START * 1.6 * (1 - t));
-  }
-
-  /**
-   * Полое кольцо волны: только обод и мягкое свечение вокруг него, без заливки.
-   * Кольцо — это и есть передний край света; дойдя до кубика, оно сжимается в
-   * него до нуля (`LASER_IMPLODE_MS`).
-   */
-  private drawWaveFront(x: number, y: number, power: number, radius: number): void {
-    if (power <= 0.02 || radius <= 0.6) return;
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    // Мягкое свечение вокруг обода — сам круг остаётся полым.
-    ctx.strokeStyle = `rgba(255, 84, 76, ${0.3 * power})`;
-    ctx.lineWidth = Math.max(3, radius * 0.42);
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.stroke();
-    // Сам обод: тонкая горячая линия.
-    ctx.strokeStyle = `rgba(255, 242, 238, ${0.85 * power})`;
-    ctx.lineWidth = Math.max(1.2, radius * 0.13);
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+    // Волна дошла: звезда штрихов в кубике и рваный крест поверх неё. Всё это
+    // за `LASER_BURST_MS` втягивается внутрь и тает — «втянуло», а не «хлопнуло».
+    const t = clamp01((since - struck) / LASER_BURST_MS);
+    const burst = power * (1 - t * 0.85);
+    this.drawLaserFlare(tx, ty, burst, cell * (1 - t * 0.65));
+    if (t < 0.6) this.drawLaserCrest(tx, ty, burst * 0.8, cell, 0.7 * (1 - t));
   }
 
   /**
